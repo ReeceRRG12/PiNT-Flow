@@ -1,0 +1,127 @@
+"""Single owner, concurrent bounded capture and cancellation of child processes."""
+
+import os
+import signal
+import subprocess
+import threading
+from collections.abc import Callable
+
+import psutil
+
+
+class Managed:
+    def __init__(self, args: list[str], on_line: Callable[[str], None] | None = None):
+        self.args = list(args)
+        self.callback = on_line
+        self.child = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._threads = []
+        self._out = bytearray()
+        self._err = bytearray()
+        self.truncated = False
+        self.error = ""
+
+    @property
+    def stdout(self):
+        return self._out.decode("utf8", "replace")
+
+    @property
+    def stderr(self):
+        return self._err.decode("utf8", "replace")
+
+    @property
+    def pid(self):
+        return self.child.pid if self.child else 0
+
+    def _read(self, stream, buf, limit, callback):
+        pending = b""
+        with stream:
+            while data := stream.read1(65536):
+                if len(buf) + len(data) > limit:
+                    self.truncated = True
+                buf.extend(data[: limit - len(buf)])
+                if callback:
+                    *lines, pending = (pending + data).split(b"\n")
+                    if len(pending) > 1048576:
+                        self.error = "Oversized engine event"
+                        callback = None
+                        continue
+                    for line in lines:
+                        try:
+                            callback(line.decode("utf8", "replace"))
+                        except Exception as exc:
+                            self.error = str(exc)
+                            callback = None
+                            break
+        if callback and pending:
+            try:
+                callback(pending.decode("utf8", "replace"))
+            except Exception as exc:
+                self.error = str(exc)
+
+    def start(self):
+        with self._lock:
+            if self.child or self._stop.is_set():
+                raise RuntimeError("Cancelled or already started")
+            opts = (
+                {
+                    "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                    | subprocess.CREATE_NO_WINDOW
+                }
+                if os.name == "nt"
+                else {"start_new_session": True}
+            )
+            self.child = subprocess.Popen(
+                self.args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                **opts,
+            )
+            for stream, buf, limit, cb in (
+                (self.child.stdout, self._out, 16 << 20, self.callback),
+                (self.child.stderr, self._err, 65536, None),
+            ):
+                t = threading.Thread(
+                    target=self._read, args=(stream, buf, limit, cb), daemon=True
+                )
+                t.start()
+                self._threads.append(t)
+        return self
+
+    def poll(self):
+        return self.child.poll() if self.child else None
+
+    def wait(self, timeout=None):
+        code = self.child.wait(timeout)
+        for t in self._threads:
+            t.join(0.5)
+        return code
+
+    def stop(self):
+        self._stop.set()
+        with self._lock:
+            if not self.child or self.poll() is not None:
+                return
+            try:
+                tree = psutil.Process(self.pid).children(recursive=True)
+            except psutil.Error:
+                tree = []
+            try:
+                if os.name == "nt":
+                    self.child.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    os.killpg(self.pid, signal.SIGINT)
+            except OSError:
+                self.child.terminate()
+            try:
+                self.child.wait(0.8)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+            for child in reversed(tree):
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            self.wait(2)

@@ -1,0 +1,11 @@
+{
+  "start": {
+    "version": "iperf 3.15",
+    "connected": [{"local_host": "2001:db8::1", "remote_host": "2001:db8::2"}],
+    "test_start": {"protocol": "TCP", "reverse": 1, "duration": 2}
+  },
+  "end": {
+    "sum_sent": {"seconds": 2, "bytes": 5300000, "sender": false},
+    "sum_received": {"seconds": 2, "bytes": 5000000, "sender": false}
+  }
+}

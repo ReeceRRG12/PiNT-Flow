@@ -1,0 +1,27 @@
+# Optional example only. Choose an authorised local bind address before use.
+[Unit]
+Description=PiNT Flow standalone iPerf3 listener
+After=network.target
+
+[Service]
+Type=simple
+User=pint-perf
+Group=pint-perf
+RuntimeDirectory=pint-perf
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/pint-perf
+ExecStart=/opt/pint-flow/.venv/bin/pint-flow-host --json server start --engine /usr/bin/iperf3 --bind 127.0.0.1 --port 5201 --mode persistent
+KillMode=mixed
+TimeoutStopSec=10
+Restart=no
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

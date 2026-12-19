@@ -1,0 +1,115 @@
+import os
+import socket
+import threading
+from dataclasses import replace
+
+import pytest
+
+from flow.comparison import compare
+from flow.engine import Engine, discover
+from flow.model import Plan, new_run, utc
+from flow.profiles import DEFAULTS
+from flow.runner import run
+from flow.server import Server
+from flow.storage import Store
+
+
+def record():
+    r = new_run(Plan(), Engine("", "fixture", frozenset()))
+    r.update(
+        source="simulated",
+        ended=utc(),
+        elapsed=0,
+        raw=[{"format": "json", "text": "{}", "truncated": False}],
+    )
+    return r
+
+
+def test_private_restart_duplicate_quota(tmp_path):
+    store = Store(tmp_path)
+    if os.name != "nt":
+        assert not store.path.stat().st_mode & 0o077
+    store.retention(1)
+    first, second = record(), record()
+    store.save(first)
+    store.save(second)
+    with pytest.raises(ValueError, match="already"):
+        store.save(first)
+    other = Store(tmp_path)
+    assert not other.read(first["id"])["raw"] and other.read(second["id"]) == second
+    assert store.endpoint == other.endpoint
+    store.retention(0)
+    assert not other.read(second["id"])["raw"]
+    store.LIMIT = 1
+    with pytest.raises(ValueError, match="limit"):
+        store.save(record())
+    assert len(other.list_runs()) == 2
+
+
+def test_interrupted_write(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+
+    def crash(db):
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(store, "_prune", crash)
+    with pytest.raises(RuntimeError):
+        store.save(record())
+    assert not Store(tmp_path).list_runs()
+
+
+def test_migration(tmp_path):
+    store = Store(tmp_path)
+    r = record()
+    store.save(r)
+    with store.db() as db:
+        db.execute("ALTER TABLE runs DROP COLUMN summary")
+        db.execute("DROP TABLE profiles")
+        db.execute("PRAGMA user_version=1")
+    upgraded = Store(tmp_path)
+    assert upgraded.list_runs()[0]["id"] == r["id"]
+    with store.db() as db:
+        db.execute("PRAGMA user_version=100")
+    with pytest.raises(ValueError, match="newer"):
+        Store(tmp_path)
+
+
+def test_profiles(tmp_path):
+    store = Store(tmp_path)
+    for name, p in DEFAULTS.items():
+        store.save_profile(name, p)
+    p = store.profiles()["Quick Test"]
+    old = store.save_profile("My profile", p)
+    changed = store.save_profile("My profile", replace(p, duration=2))
+    assert old != changed and Store(tmp_path).profiles()["My profile"].duration == 2
+
+
+def test_real_pair(tmp_path):
+    from flow.exchange import export, load
+
+    path = os.getenv("FLOW_TEST_ENGINE")
+    if not path:
+        pytest.skip("Set FLOW_TEST_ENGINE")
+    e = discover(path)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = Server(e, port=port, mode="timed", seconds=30)
+    store = Store(tmp_path)
+    store.save_profile("Test", Plan(port=port, rate=3, duration=2, probe="127.0.0.1", warmup=1))
+    ids = []
+    try:
+        server.start()
+        for _ in range(2):
+            r = run(store.profiles()["Test"], e, threading.Event(), endpoint_id=store.endpoint)
+            assert r["outcome"] == "completed", r["warnings"]
+            ids.append(store.save(r))
+    finally:
+        server.stop()
+    a, b = [Store(tmp_path).read(uid) for uid in ids]
+    assert a["intervals"][0]["start_utc"]
+    assert a["profile_revision"] == b["profile_revision"]
+    assert compare(a, b)["rows"][0]["delta"] is not None
+    f = tmp_path / "test.json"
+    export(a, f, "json")
+    assert load(f)["summaries"] == a["summaries"]

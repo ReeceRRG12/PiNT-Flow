@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pint-flow"
+dynamic = ["version"]
+description = "Standalone network path measurements and local session control"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["psutil>=6,<8", "cryptography>=44,<51"]
+
+[project.optional-dependencies]
+desktop = ["PySide6-Essentials>=6.8,<7", "pyobjc-core>=10; sys_platform == 'darwin'"]
+test = ["jsonschema>=4.17.3,<5", "pytest>=8,<10", "ruff>=0.12"]
+build = ["pyinstaller>=6,<7"]
+
+[project.scripts]
+pint-flow-host = "flow.cli:main"
+
+[project.gui-scripts]
+pint-flow = "flow.desktop:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "flow.brand.VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["flow*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 96
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

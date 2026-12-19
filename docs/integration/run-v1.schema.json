@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Network measurement run v1",
+  "description": "One endpoint record. Raw captures and control credentials are excluded.",
+  "type": "object",
+  "required": [
+    "schema", "id", "experiment_id", "group_id", "endpoint_id", "profile_revision",
+    "source", "clock", "role", "engine", "started", "ended", "elapsed", "units",
+    "config", "summaries", "intervals", "outcome"
+  ],
+  "properties": {
+    "schema": {"const": "network.run/1"},
+    "id": {"$ref": "#/$defs/id"},
+    "experiment_id": {"$ref": "#/$defs/id"},
+    "group_id": {"$ref": "#/$defs/id"},
+    "endpoint_id": {"$ref": "#/$defs/id"},
+    "profile_revision": {"$ref": "#/$defs/id"},
+    "source": {"enum": ["live", "simulated", "imported", "unknown"]},
+    "clock": {
+      "type": "object",
+      "required": ["method", "offset_ms", "uncertainty_ms", "samples"],
+      "properties": {
+        "method": {"type": "string"},
+        "offset_ms": {"type": ["number", "null"], "description": "Endpoint UTC minus controller UTC, milliseconds."},
+        "uncertainty_ms": {"$ref": "#/$defs/optionalNonnegative"},
+        "samples": {"$ref": "#/$defs/count"}
+      }
+    },
+    "role": {"enum": ["client", "server", "controller", "unknown"]},
+    "engine": {"type": "string"},
+    "started": {"$ref": "#/$defs/utc"},
+    "ended": {"$ref": "#/$defs/utc"},
+    "elapsed": {"$ref": "#/$defs/optionalNonnegative"},
+    "units": {"const": {"rate": "Mbps", "time": "s", "rtt": "ms", "transfer": "bytes"}},
+    "config": {"$ref": "#/$defs/config"},
+    "summaries": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/metric"}},
+    "intervals": {"type": "array", "maxItems": 60000, "items": {"$ref": "#/$defs/interval"}},
+    "outcome": {"enum": ["completed", "partial", "cancelled", "invalid", "failed", "stopped", "missing", "simulated"]},
+    "app": {"type": "string"},
+    "profile": {"type": "string"},
+    "label": {"type": "string"},
+    "notes": {"type": "string"},
+    "beacon_code": {"type": "string"},
+    "os": {"type": "string"},
+    "host": {"type": "string"},
+    "observed": {"type": "object"},
+    "path": {"type": "object"},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "legs": {"type": "array", "items": {"type": "object"}},
+    "phases": {"type": "array", "items": {"type": "object"}},
+    "latency": {"$ref": "#/$defs/latency"},
+    "redacted": {"type": "boolean"},
+    "raw": false
+  },
+  "if": {"properties": {"outcome": {"const": "completed"}}},
+  "then": {"properties": {"summaries": {"minItems": 1}}},
+  "$defs": {
+    "id": {
+      "type": "string", "format": "uuid",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+    },
+    "utc": {
+      "type": ["string", "null"], "format": "date-time", "maxLength": 40,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "count": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+    "nonnegative": {"type": "number", "minimum": 0},
+    "optionalNonnegative": {"type": ["number", "null"], "minimum": 0},
+    "optionalCount": {"type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807},
+    "address": {"type": "string", "maxLength": 255},
+    "config": {
+      "type": "object",
+      "description": "Snapshot of planned settings. Partial or empty for imported, unknown or redacted evidence. Never execute.",
+      "additionalProperties": false,
+      "properties": {
+        "host": {"$ref": "#/$defs/address"},
+        "port": {"$ref": "#/$defs/count"},
+        "bind": {"$ref": "#/$defs/address"},
+        "duration": {"$ref": "#/$defs/count"},
+        "rate": {"$ref": "#/$defs/nonnegative"},
+        "direction": {"enum": ["upload", "download", "sequential", "bidir"]},
+        "protocol": {"enum": ["TCP", "UDP"]},
+        "warmup": {"$ref": "#/$defs/count"},
+        "idle": {"$ref": "#/$defs/count"},
+        "recovery": {"$ref": "#/$defs/count"},
+        "interval": {"$ref": "#/$defs/nonnegative"},
+        "streams": {"$ref": "#/$defs/count"},
+        "repetitions": {"$ref": "#/$defs/count"},
+        "cooldown": {"$ref": "#/$defs/count"},
+        "payload": {"$ref": "#/$defs/count"},
+        "dscp": {"type": "integer", "minimum": -1, "maximum": 63},
+        "timeout": {"$ref": "#/$defs/count"},
+        "probe": {"$ref": "#/$defs/address"},
+        "probe_port": {"$ref": "#/$defs/count"}
+      }
+    },
+    "metric": {
+      "type": "object",
+      "required": ["direction", "role", "seconds", "bytes", "mbps"],
+      "properties": {
+        "direction": {"enum": ["upload", "download"]},
+        "role": {"enum": ["receiver", "sender"]},
+        "seconds": {"type": "number", "exclusiveMinimum": 0},
+        "bytes": {"$ref": "#/$defs/count"},
+        "mbps": {"$ref": "#/$defs/nonnegative"},
+        "repetition": {"$ref": "#/$defs/optionalCount"},
+        "retransmits": {"$ref": "#/$defs/optionalCount"},
+        "packets": {"$ref": "#/$defs/optionalCount"},
+        "lost_packets": {"$ref": "#/$defs/optionalCount"},
+        "loss_percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "jitter_ms": {"$ref": "#/$defs/optionalNonnegative"}
+      }
+    },
+    "interval": {
+      "allOf": [{"$ref": "#/$defs/metric"}],
+      "type": "object",
+      "required": ["start", "end", "start_utc", "end_utc", "omitted"],
+      "properties": {
+        "start": {"type": "number", "minimum": -86400},
+        "end": {"type": "number", "minimum": -86400},
+        "start_utc": {"$ref": "#/$defs/utc"},
+        "end_utc": {"$ref": "#/$defs/utc"},
+        "omitted": {"type": "boolean"},
+        "timing_source": {"enum": ["client-start", "receiver-window"]},
+        "timing_uncertainty_ms": {"$ref": "#/$defs/nonnegative"}
+      },
+      "dependentRequired": {
+        "timing_source": ["timing_uncertainty_ms"],
+        "timing_uncertainty_ms": ["timing_source"]
+      },
+      "if": {"properties": {"start_utc": {"type": "null"}}},
+      "then": {"properties": {"end_utc": {"type": "null"}}},
+      "else": {"properties": {"end_utc": {"type": "string"}}}
+    },
+    "latency": {
+      "type": "object",
+      "properties": {
+        "method": {"type": "string"},
+        "source": {"type": ["string", "null"]},
+        "destination": {"type": ["string", "null"]},
+        "interval_s": {"$ref": "#/$defs/nonnegative"},
+        "stats": {"type": "object"},
+        "samples": {
+          "type": "array", "maxItems": 60000,
+          "items": {
+            "type": "object",
+            "required": ["time", "phase", "status", "rtt_ms"],
+            "properties": {
+              "time": {"$ref": "#/$defs/nonnegative"},
+              "interval_s": {"$ref": "#/$defs/optionalNonnegative"},
+              "phase": {"enum": ["setup", "idle", "warm-up", "measured", "cooldown", "recovery", "finalising"]},
+              "status": {"enum": ["ok", "timeout", "below_resolution", "error"]},
+              "rtt_ms": {"$ref": "#/$defs/optionalNonnegative"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

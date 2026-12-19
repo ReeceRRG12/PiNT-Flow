@@ -1,0 +1,80 @@
+import queue
+import time
+
+import pytest
+
+from flow.transport import Gate, join
+
+HOST = "127.0.0.1"
+
+
+@pytest.fixture
+def pair():
+    peers = queue.Queue()
+    gate = Gate(HOST, 0, peers.put)
+    try:
+        yield gate, peers
+    finally:
+        gate.close()
+
+
+def test_approve_once_and_revoke(pair):
+    gate, peers = pair
+    ticket = gate.invite()
+    endpoint = join(HOST, gate.port, ticket)
+    try:
+        peer = peers.get(timeout=3)
+        assert peer.address == HOST and peer._sock.version() == "TLSv1.3"
+        with pytest.raises(ValueError) as error:
+            join(HOST, gate.port, ticket)
+        assert ticket.split(".")[1] not in str(error.value)
+        with pytest.raises(TimeoutError):
+            peer.receive(0.02)
+        endpoint.send({"event": "data", "samples": "x" * 130000})
+        endpoint.send({"event": "end"})
+        assert len(peer.receive()["samples"]) == 130000
+        assert peer.receive() == {"event": "end"}
+        peer.send({"ok": True})
+        assert endpoint.receive() == {"ok": True}
+        gate.close()
+        with pytest.raises(ConnectionError):
+            endpoint.receive(1)
+        with pytest.raises(ValueError):
+            gate.invite()
+    finally:
+        endpoint.close()
+
+
+def test_wrong_pin_expiry_and_denial(pair):
+    gate, peers = pair
+    invitation = gate.invite()
+    pin, token = invitation.split(".")
+    for invalid in ("f" * 64 + "." + token, pin + "." + "a" * 43, "junk"):
+        with pytest.raises(ValueError):
+            join(HOST, gate.port, invalid)
+    expired = gate.invite(0.01)
+    time.sleep(0.04)
+    with pytest.raises(ValueError):
+        join(HOST, gate.port, expired)
+    assert peers.empty()
+    client = join(HOST, gate.port, invitation)
+    peers.get(timeout=1).close()
+    with pytest.raises(ConnectionError):
+        client.receive(1)
+    client.close()
+
+
+def test_frame_bounds(pair):
+    gate, peers = pair
+    client = join(HOST, gate.port, gate.invite())
+    try:
+        peer = peers.get(timeout=1)
+        with pytest.raises(ValueError):
+            client.send({"x": float("nan")})
+        with pytest.raises(ValueError):
+            client.send({"x": "x" * (8 << 20)})
+        client._sock.send((9 << 20).to_bytes(4, "big"))
+        with pytest.raises(ConnectionError):
+            peer.receive(1)
+    finally:
+        client.close()

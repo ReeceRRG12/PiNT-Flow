@@ -1,0 +1,118 @@
+"""Like-for-like run comparisons. All changes are relative to the baseline."""
+
+from math import isclose, isfinite
+from statistics import median
+
+
+def _number(value):
+    return type(value) in (float, int) and 0 <= value <= 1e15 and isfinite(value)
+
+
+def summarise(record: dict) -> dict:
+    """Return separate medians and ranges for each direction and measurement role."""
+    rows = {}
+    summaries = record.get("summaries") or []
+    for direction in ("upload", "download"):
+        for role in ("receiver", "sender"):
+            group = [
+                s
+                for s in summaries
+                if s.get("direction") == direction and s.get("role") == role
+            ]
+            if not group:
+                continue
+            rates = [s["mbps"] for s in group if _number(s.get("mbps"))]
+            rows[direction, role] = {
+                "count": len(rates),
+                "missing": len(group) - len(rates),
+                "median": median(rates) if rates else None,
+                "low": min(rates, default=None),
+                "high": max(rates, default=None),
+                "seconds": [s.get("seconds") for s in group],
+            }
+    return rows
+
+
+def _reasons(a, b):
+    if any(r.get("outcome") != "completed" for r in (a, b)):
+        yield "Only completed tests can be compared."
+    if (a.get("source") == "simulated") != (b.get("source") == "simulated"):
+        yield "Simulation and measured data cannot be compared."
+    left, right = a.get("config") or {}, b.get("config") or {}
+    for key in ("protocol", "direction", "duration", "warmup"):
+        if left.get(key) is None or right.get(key) is None:
+            yield f"Unknown {key}."
+        elif left[key] != right[key]:
+            yield f"Different {key}."
+
+
+def _conditions(r):
+    fields = {**(r.get("config") or {})}
+    for key in (
+        "engine",
+        "os",
+        "endpoint_id",
+        "profile_revision",
+        "label",
+        "source",
+        "group_id",
+        "experiment_id",
+    ):
+        fields[key] = r.get(key)
+    for key in ("interface", "kind", "source", "destination", "speed_mbps", "wifi"):
+        fields["path " + key] = (r.get("path") or {}).get(key)
+    for key in ("source", "destination"):
+        fields["observed " + key] = (r.get("observed") or {}).get(key)
+    return fields
+
+
+def compare(baseline: dict, selected: dict) -> dict:
+    """Allow timer jitter of 50 ms or 1% against the same planned window.
+
+    Never pool the two records, opposite directions, or sender and receiver values.
+    """
+    a, b = _conditions(baseline), _conditions(selected)
+    changes = {
+        k: (a.get(k), b.get(k)) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)
+    }
+    reasons = list(_reasons(baseline, selected))
+    left, right = summarise(baseline), summarise(selected)
+    rows = []
+    for key in sorted(left.keys() | right.keys()):
+        old, new = left.get(key), right.get(key)
+        delta = percent = None
+        reason = ""
+        if not old or not new or old["missing"] or new["missing"]:
+            reason = "Missing measurement"
+        elif not reasons:
+            duration = a.get("duration")
+            seconds = old["seconds"] + new["seconds"]
+            if (
+                not _number(duration)
+                or duration == 0
+                or not all(
+                    _number(s) and s > 0 and isclose(duration, s, abs_tol=0.05, rel_tol=0.01)
+                    for s in seconds
+                )
+            ):
+                reason = "Incompatible measured windows"
+            else:
+                delta = new["median"] - old["median"]
+                if old["median"]:
+                    percent = 100 * delta / old["median"]
+                else:
+                    reason = "Zero baseline"
+        rows.append(
+            {
+                "direction": key[0],
+                "role": key[1],
+                "baseline": old,
+                "selected": new,
+                "delta": delta,
+                "percent": percent,
+                "reason": reason,
+            }
+        )
+    if not rows:
+        reasons.append("No measured throughput summaries.")
+    return {"rows": rows, "changes": changes, "reasons": reasons}

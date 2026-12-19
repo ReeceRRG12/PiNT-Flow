@@ -1,0 +1,78 @@
+name: Verify Linux and build Windows for a draft
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Numeric ID of the existing, unpublished Beta 4 pre-release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build and install the universal host without a desktop
+        run: |
+          python -m pip install 'setuptools>=77' wheel
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
+          python scripts/package_headless.py
+          tar xzf dist/*-Linux-headless.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/PiNT-Flow-*-Linux-headless
+          sha256sum -c SHA256SUMS
+          python -m pip install --only-binary=:all: ./*.whl
+          python -m pip check
+          python -c 'from importlib.util import find_spec; assert find_spec("PySide6") is None'
+          pint-flow-host --json version
+          pint-flow-host --json interfaces > /dev/null
+          pint-flow-host --json matrix | python -c 'import sys,json; assert len(json.load(sys.stdin)["rows"]) == 100'
+          uname -m
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Install build dependencies and test the desktop without an engine
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install '.[desktop,test,build]'
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
+          python -m pytest -q tests/test_contract.py tests/test_metrics.py tests/test_ui.py -k 'not live and not real'
+      - name: Build and smoke-test the per-user installer
+        run: ./scripts/build_windows.ps1 -SmokeTest
+      - name: Attach only to the matching unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          if ($env:RELEASE_ID -notmatch '^[0-9]+$') { throw 'Invalid release ID' }
+          $path = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
+          $draft = gh api $path | ConvertFrom-Json
+          if (!$draft.draft -or !$draft.prerelease -or $draft.tag_name -ne 'v0.1.0-beta.4' -or $draft.target_commitish -ne $env:GITHUB_SHA) { throw 'No matching draft for this commit' }
+          $file = Get-Item 'dist/PiNT-Flow-0.1.0-beta.4-Windows-x64.exe'
+          $url = "https://uploads.github.com/$path/assets?name=$($file.Name)"
+          gh api --method POST $url --header 'Content-Type: application/octet-stream' --input $file.FullName --jq '[.name,.size,.digest]'
+          if ($LASTEXITCODE -ne 0) { throw 'Draft upload failed' }

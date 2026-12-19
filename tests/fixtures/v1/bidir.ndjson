@@ -1,0 +1,4 @@
+{"event":"start","data":{"connected":[{"local_host":"192.0.2.1","remote_host":"192.0.2.2"}],"test_start":{"protocol":"TCP","bidir":1,"reverse":0,"omit":1,"duration":1}}}
+{"event":"interval","data":{"sum":{"start":0,"end":1,"seconds":1,"bytes":50000,"sender":true,"omitted":true},"sum_bidir_reverse":{"start":0,"end":1,"seconds":1,"bytes":40000,"sender":false,"omitted":true}}}
+{"event":"interval","data":{"sum":{"start":0,"end":1,"seconds":1,"bytes":10000000,"sender":true,"omitted":false},"sum_bidir_reverse":{"start":0,"end":1,"seconds":1,"bytes":11250000,"sender":false,"omitted":false}}}
+{"event":"end","data":{"sum_sent":{"seconds":1,"bytes":10000000,"sender":true},"sum_received":{"seconds":1,"bytes":10000000,"sender":true},"sum_sent_bidir_reverse":{"seconds":1,"bytes":11250000,"sender":false},"sum_received_bidir_reverse":{"seconds":1,"bytes":11250000,"sender":false}}}

@@ -1,0 +1,93 @@
+{
+  "schema": "network.run/1",
+  "id": "3b4c2ab1-1e11-5b2e-a661-6a3010e6af91",
+  "experiment_id": "52d23470-b8f0-54f6-a838-cdb9d513e1c2",
+  "group_id": "2d175ac3-4b85-561e-a29e-b4111339a162",
+  "endpoint_id": "5089cbb7-2524-5338-be8c-8f4df0213f17",
+  "profile_revision": "36cc6dd5-7555-50bc-9566-abe81802681e",
+  "source": "simulated",
+  "clock": {
+    "method": "simulated",
+    "offset_ms": 2,
+    "uncertainty_ms": 0.5,
+    "samples": 5
+  },
+  "started": "2026-01-01T00:00:00.002000+00:00",
+  "ended": "2026-01-01T00:00:02.002000+00:00",
+  "elapsed": 2,
+  "units": {
+    "rate": "Mbps",
+    "time": "s",
+    "rtt": "ms",
+    "transfer": "bytes"
+  },
+  "role": "client",
+  "engine": "SIMULATED",
+  "config": {
+    "host": "192.0.2.10",
+    "port": 5202,
+    "bind": "",
+    "duration": 2,
+    "rate": 100,
+    "direction": "upload",
+    "protocol": "TCP",
+    "warmup": 0,
+    "idle": 0,
+    "recovery": 0,
+    "interval": 1,
+    "streams": 1,
+    "repetitions": 1,
+    "cooldown": 1,
+    "payload": 1200,
+    "dscp": -1,
+    "timeout": 5,
+    "probe": "",
+    "probe_port": 0
+  },
+  "summaries": [
+    {
+      "direction": "upload",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 2,
+      "bytes": 22500000,
+      "mbps": 90
+    }
+  ],
+  "intervals": [
+    {
+      "direction": "upload",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 1,
+      "bytes": 11250000,
+      "mbps": 90,
+      "start": 0,
+      "end": 1,
+      "start_utc": "2026-01-01T00:00:00.002000+00:00",
+      "end_utc": "2026-01-01T00:00:01.002000+00:00",
+      "omitted": false
+    },
+    {
+      "direction": "upload",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 1,
+      "bytes": 11250000,
+      "mbps": 90,
+      "start": 1,
+      "end": 2,
+      "start_utc": "2026-01-01T00:00:01.002000+00:00",
+      "end_utc": "2026-01-01T00:00:02.002000+00:00",
+      "omitted": false
+    }
+  ],
+  "outcome": "completed",
+  "profile": "SIMULATED TCP example",
+  "label": "SIMULATED AP-B",
+  "notes": "Fictional fixture. No physical test or network traffic.",
+  "beacon_code": "EXAMPLE-001",
+  "warnings": [
+    "SIMULATED receiver intervals. No physical device measurements."
+  ]
+}

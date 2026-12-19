@@ -1,0 +1,397 @@
+"""Version 1 control plane. No discovery, command strings or remote paths."""
+
+import threading
+import time
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+import psutil
+
+from .aggregate import aggregate
+from .endpoint import FIELDS, PROTOCOL, limits, uid
+from .endpoint import Endpoint as Endpoint
+from .exchange import validate
+from .transport import Gate
+
+
+class Peer:
+    def __init__(self, ch):
+        self.ch = ch
+        self.lock = threading.Lock()
+        info = ch.receive(5, limit=8192)
+        self.id = uid(info["id"])
+        if info["protocol"] != PROTOCOL or info["role"] not in ("client", "server"):
+            raise ValueError("Unsupported peer")
+        for k in (
+            "code",
+            "name",
+            "label",
+            "role",
+            "os",
+            "interface",
+            "kind",
+            "engine",
+            "version",
+        ):
+            if not isinstance(info[k], str) or len(info[k]) > 256:
+                raise ValueError("Invalid metadata")
+        if not info["code"].isdigit() or len(info["code"]) != 6:
+            raise ValueError("Missing verification code")
+        self.info = {
+            **info,
+            "state": "Pending",
+            "address": ch.address,
+            "uncertainty_ms": None,
+            "progress": "",
+        }
+        self.expires = time.monotonic() + 120
+        self.approved = False
+
+    def call(self, action, **kw):
+        with self.lock:
+            try:
+                self.ch.send(dict(action=action, **kw))
+                answer = self.ch.receive(8 if action == "prepare" else 4)
+            except (OSError, ValueError):
+                self.info["state"] = "Missing"
+                self.ch.close()
+                raise ConnectionError(f"{self.info['name']} disconnected") from None
+            if "error" in answer:
+                raise ValueError(f"{self.info['name']} declined. {answer['error']}")
+            return answer
+
+    def sync(self):
+        samples = []
+        for _ in range(5):
+            wall = time.time()
+            start = time.monotonic()
+            remote = self.call("ping")["wall"]
+            rtt = time.monotonic() - start
+            samples.append((rtt * 500, (remote - wall - rtt / 2) * 1000))
+        uncertainty, offset = min(samples)
+        self.info["uncertainty_ms"] = uncertainty
+        self.clock = dict(
+            method="minimum-rtt", samples=5, offset_ms=offset, uncertainty_ms=uncertainty
+        )
+        if uncertainty > 500:
+            raise ValueError("Excess clock uncertainty")
+
+
+class Controller:
+    def __init__(self, bind, port, store, ttl=3600):
+        self.store = store
+        self.members = {}
+        self.lock = threading.RLock()
+        self.closed = threading.Event()
+        self.stop = threading.Event()
+        self.records = {}
+        self.expires = time.monotonic() + ttl
+        self.status = "Listening"
+        self.report = {}
+        self.job = None
+        self.active = []
+        self.gate = Gate(bind, port, self._register)
+        self.port = self.gate.port
+        threading.Thread(target=self._monitor, daemon=True).start()
+
+    def invite(self):
+        return self.gate.invite()
+
+    def _register(self, ch):
+        p = Peer(ch)
+        with self.lock:
+            old = self.members.get(p.id)
+            if self.closed.is_set() or (old and old.info["state"] != "Missing"):
+                raise ValueError("Duplicate endpoint")
+            self.members[p.id] = p
+
+    def peers(self):
+        with self.lock:
+            return [dict(p.info) for p in self.members.values()]
+
+    def approve(self, id):
+        p = self.members[id]
+        if p.info["state"] != "Pending" or time.monotonic() > p.expires:
+            raise ValueError("Approval expired")
+        p.call("approve")
+        p.approved = True
+        p.info.update(state="Ready", code="")
+
+    def revoke(self, id):
+        with self.lock:
+            p = self.members.pop(id)
+        try:
+            if p.approved:
+                p.call("cancel")
+        except (ValueError, OSError):
+            pass
+        finally:
+            p.ch.close()
+
+    def _monitor(self):
+        while not self.closed.wait(2):
+            if time.monotonic() >= self.expires:
+                self.close()
+                self.status = "Expired"
+                return
+            with self.lock:
+                peers = list(self.members.values())
+            for p in peers:
+                if p.info["state"] == "Missing":
+                    continue
+                if not p.approved and time.monotonic() > p.expires:
+                    p.ch.close()
+                    p.info["state"] = "Missing"
+                    continue
+                try:
+                    p.call("ping")
+                except (OSError, ValueError):
+                    pass
+
+    def start(self, plan, client_ids, baseline_mbps=0, experiment="", notes=""):
+        if self.closed.is_set() or (self.job and self.job.is_alive()):
+            raise ValueError("Session closed or busy")
+        if len(client_ids) != len(set(client_ids)):
+            raise ValueError("Duplicate participant")
+        limits(plan, len(client_ids))
+        with self.lock:
+            servers = [
+                p
+                for p in self.members.values()
+                if p.info["role"] == "server" and p.approved and p.info["state"] != "Missing"
+            ]
+            clients = [self.members.get(k) for k in client_ids]
+        if len(servers) != 1:
+            raise ValueError("Approve exactly one available wired server")
+        if any(
+            not p
+            or not p.approved
+            or p.info["role"] != "client"
+            or p.info["state"] == "Missing"
+            for p in clients
+        ):
+            raise ValueError("Missing client. Cancel or explicitly choose a smaller set.")
+        self.server = servers[0]
+        self.active = [self.server, *clients]
+        self.clients = clients
+        self.group = str(uuid4())
+        self.experiment = (
+            str(uuid5(NAMESPACE_URL, "network.experiment/1/" + experiment))
+            if experiment
+            else self.group
+        )
+        self.notes = notes[:256]
+        self.records = {}
+        self.report = {}
+        self.stop.clear()
+        self.status = "Preparing"
+        self.planned = None
+        self.plan = plan
+        self.assignments = {}
+        self.warnings = []
+        self.baseline = baseline_mbps
+        self.load = plan.load * len(clients)
+        speed = self.server.info.get("speed_mbps")
+        if (
+            not baseline_mbps
+            or self.load >= baseline_mbps * 0.85
+            or (isinstance(speed, (float, int)) and self.load >= speed * 0.85)
+        ):
+            self.warnings.append(
+                "Wired headroom uncertain. Check link and host capacity before attributing a plateau to Wi-Fi."
+            )
+        if self.server.info["kind"] != "Ethernet":
+            self.warnings.append("Wired server connection unconfirmed.")
+        if psutil.virtual_memory().percent > 90 or psutil.cpu_percent() > 90:
+            self.warnings.append("Controller resources under pressure.")
+        for p in clients:
+            if p.info["kind"] != "Wi-Fi":
+                self.warnings.append(
+                    f"{p.info['name']} uses {p.info['kind']}. Verify association."
+                )
+        self.job = threading.Thread(target=self._coordinate, args=(plan,), daemon=True)
+        self.job.start()
+
+    def _check(self):
+        if self.stop.is_set():
+            raise InterruptedError("Group stopped")
+
+    def _coordinate(self, plan):
+        try:
+            settings = {k: getattr(plan, k) for k in FIELDS}
+            for index, p in enumerate(self.active):
+                self._check()
+                p.sync()
+                config = {**settings, "port": plan.port + max(0, index - 1)}
+                reply = p.call(
+                    "prepare",
+                    plan=config,
+                    group=self.group,
+                    experiment=self.experiment,
+                    count=len(self.clients),
+                    clock=p.clock,
+                )
+                if not reply.get("ready"):
+                    raise ValueError("Readiness barrier failed")
+                if index:
+                    self.assignments[p.id] = (dict(p.clock), dict(config), p.info["label"])
+                if not index and reply["ports"] != list(
+                    range(plan.port, plan.port + len(self.clients))
+                ):
+                    raise ValueError("Listener reservation mismatch")
+                p.info.update(state="Ready", progress="Prepared")
+            at = time.time() + 2 + plan.idle
+            self.planned = at
+            for p in self.clients:
+                self._check()
+                if not p.call("arm", at=at, group=self.group).get("ok"):
+                    raise ValueError("Missing acknowledgement")
+            for p in self.clients:
+                self._check()
+                if not p.call("go", group=self.group).get("ok"):
+                    raise ValueError("Start refused")
+                p.info["state"] = "Running"
+            self.status = "Running"
+            end = time.monotonic() + plan.estimate + 15
+            pending = list(self.clients)
+            while pending and time.monotonic() < end:
+                if self.stop.is_set():
+                    for p in pending:
+                        try:
+                            p.call("cancel")
+                        except (OSError, ValueError):
+                            pass
+                    end = min(end, time.monotonic() + 3)
+                for p in pending[:]:
+                    try:
+                        reply = p.call("poll", group=self.group)
+                        p.info["progress"] = str(reply["progress"])[:128]
+                        if reply.get("record"):
+                            self._accept(p, reply["record"])
+                        elif reply["state"] not in ("Failed", "Stopped"):
+                            continue
+                        else:
+                            p.info["state"] = reply["state"]
+                    except (ValueError, KeyError, TypeError, OSError) as e:
+                        self.warnings.append(str(e))
+                        p.info["state"] = "Missing"
+                    pending.remove(p)
+                time.sleep(0.15)
+            for p in pending:
+                p.info["state"] = "Missing"
+            self.status = (
+                "Stopped"
+                if self.stop.is_set()
+                else "Completed"
+                if all(p.info["state"] == "Completed" for p in self.clients)
+                else "Partial"
+            )
+        except Exception as exc:
+            self.status = "Stopped" if self.stop.is_set() else "Failed"
+            self.warnings.append(str(exc))
+        finally:
+            for p in self.active:
+                try:
+                    p.call("cancel")
+                except (OSError, ValueError):
+                    pass
+                if p.info["state"] == "Running":
+                    p.info["state"] = "Stopped"
+            self._report()
+
+    def _accept(self, p, r):
+        validate(r)
+        if (
+            r["source"] != "live"
+            or r["group_id"] != self.group
+            or r["endpoint_id"] != p.id
+            or r["experiment_id"] != self.experiment
+            or r.get("raw")
+        ):
+            raise ValueError("Unexpected result identity")
+        if p.id not in self.assignments:
+            raise ValueError("No approved assignment for this group")
+        clock, settings, label = self.assignments[p.id]
+        if r["clock"] != clock or r["role"] != "client":
+            raise ValueError("Clock or role mismatch")
+        if (
+            any(r["config"].get(k) != v for k, v in settings.items())
+            or r.get("label") != label
+            or r["config"].get("repetitions") != 1
+            or r.get("planned_controller_utc_s") != self.planned
+        ):
+            raise ValueError("Result differs from the approved group settings")
+        if p.id in self.records:
+            if self.records[p.id]["id"] != r["id"]:
+                raise ValueError("Conflicting run")
+            return
+        r["notes"] = self.notes
+        if p.id != self.store.endpoint:
+            self.store.save(r)
+        self.records[p.id] = r
+        p.info["state"] = {"completed": "Completed", "cancelled": "Stopped"}.get(
+            r["outcome"], "Failed"
+        )
+
+    def _report(self):
+        ids = [p.id for p in self.clients]
+        try:
+            result = aggregate(list(self.records.values()), ids)
+        except ValueError as exc:
+            self.warnings.append(f"Cannot align group. {exc}")
+            result = {
+                "expected": ids,
+                "missing": [i for i in ids if i not in self.records],
+                "directions": {},
+            }
+        clients = {}
+        for p in self.clients:
+            r = self.records.get(p.id, {})
+            clients[p.id] = dict(
+                name=p.info["name"],
+                run_id=r.get("id"),
+                state=p.info["state"],
+                summaries=r.get("summaries", []),
+                actual=[leg.get("engine_utc", leg.get("utc")) for leg in r.get("legs", [])],
+                clock=r.get("clock"),
+                label=r.get("label", p.info["label"]),
+            )
+        self.report = dict(
+            schema="network.group/1",
+            source="live",
+            notes=self.notes,
+            settings={k: getattr(self.plan, k) for k in FIELDS},
+            server_id=self.server.id,
+            server_clock=getattr(self.server, "clock", None),
+            group_id=self.group,
+            experiment_id=self.experiment,
+            planned_controller_utc_s=getattr(self, "planned", None),
+            target_mbps=self.load,
+            baseline_mbps=self.baseline,
+            warnings=self.warnings[:],
+            clients=clients,
+            **result,
+        )
+
+    def recover(self, id):
+        if not self.report or id not in self.report["expected"]:
+            raise ValueError("Select a participant from the last group.")
+        p = self.members[id]
+        if not p.approved:
+            raise ValueError("Approve the new connection first")
+        r = p.call("recover", group=self.group)["record"]
+        self._accept(p, r)
+        self.clients = [p if old.id == id else old for old in self.clients]
+        if all(item.info["state"] == "Completed" for item in self.clients):
+            self.status = "Completed"
+        self._report()
+
+    def cancel(self):
+        self.stop.set()
+
+    def close(self):
+        self.closed.set()
+        self.cancel()
+        if self.job and self.job.is_alive():
+            self.job.join(4)
+        self.gate.close()
+        self.status = "Closed"

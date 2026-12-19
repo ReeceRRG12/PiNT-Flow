@@ -1,0 +1,15 @@
+{
+  "start": {
+    "version": "iperf 3.22.2",
+    "connected": [{"local_host": "192.0.2.1", "remote_host": "192.0.2.2"}],
+    "test_start": {"protocol": "TCP", "reverse": 0, "num_streams": 2, "duration": 10}
+  },
+  "intervals": [{
+    "streams": [{"bytes": 63000000}, {"bytes": 63000000}],
+    "sum": {"start": 0, "end": 10, "seconds": 10, "bytes": 126000000, "sender": true, "retransmits": 3}
+  }],
+  "end": {
+    "sum_sent": {"seconds": 10, "bytes": 126000000, "sender": true, "retransmits": 3},
+    "sum_received": {"seconds": 10, "bytes": 125000000, "sender": true, "bits_per_second": 100000000}
+  }
+}

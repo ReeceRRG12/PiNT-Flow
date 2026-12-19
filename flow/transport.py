@@ -1,0 +1,285 @@
+"""Session-only TLS. The peer must still be approved before any test actions."""
+
+import hashlib
+import json
+import math
+import re
+import secrets
+import select
+import socket
+import ssl
+import tempfile
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from time import monotonic
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from .network import validate_bind
+
+_MAX = 8 << 20
+
+
+def _identity():
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Local session")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.num_tickets = 0
+    with tempfile.TemporaryDirectory() as folder:
+        pem = Path(folder) / "identity.pem"
+        pem.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+            + cert.public_bytes(serialization.Encoding.PEM)
+        )
+        context.load_cert_chain(pem)
+    return context, cert.fingerprint(hashes.SHA256()).hex()
+
+
+def _object(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError
+        obj[k] = v
+    return obj
+
+
+def _finite(text):
+    n = float(text)
+    if not math.isfinite(n):
+        raise ValueError
+    return n
+
+
+class Channel:
+    def __init__(self, sock: ssl.SSLSocket):
+        self.address = sock.getpeername()[0]
+        self._sock = sock
+        self._buf = bytearray()
+        self._write = threading.Lock()
+        self._io = threading.Lock()
+        self._read = threading.Lock()
+
+    def _transfer(self, deadline, send=None):
+        while True:
+            if monotonic() >= deadline:
+                raise TimeoutError("Control channel timed out")
+            try:
+                with self._io:
+                    return self._sock.recv(65536) if send is None else self._sock.send(send)
+            except ssl.SSLWantReadError:
+                read = True
+            except ssl.SSLWantWriteError:
+                read = False
+            except OSError:
+                raise ConnectionError("Control channel closed") from None
+            try:
+                select.select(
+                    [self._sock] if read else [],
+                    [] if read else [self._sock],
+                    [],
+                    max(0, deadline - monotonic()),
+                )
+            except (ValueError, OSError):
+                raise ConnectionError("Control channel closed") from None
+
+    def send(self, message: dict):
+        if not isinstance(message, dict):
+            raise ValueError("Expected an object")
+        try:
+            data = json.dumps(
+                message, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Invalid control message") from None
+        if len(data) > _MAX:
+            raise ValueError("Control message too large")
+        with self._write:
+            deadline = monotonic() + 15
+            view = memoryview(len(data).to_bytes(4, "big") + data)
+            try:
+                while view:
+                    size = self._transfer(deadline, view)
+                    if not size:
+                        raise ConnectionError("Control channel closed")
+                    view = view[size:]
+            except OSError:
+                self.close()
+                raise
+
+    def receive(self, timeout=15, *, limit=_MAX) -> dict:
+        deadline = monotonic() + timeout
+        with self._read:
+            try:
+                while True:
+                    if self._sock.fileno() < 0:
+                        raise ConnectionError("Control channel closed")
+                    if len(self._buf) >= 4:
+                        size = int.from_bytes(self._buf[:4], "big")
+                        if size > min(limit, _MAX):
+                            raise ValueError
+                        if len(self._buf) >= 4 + size:
+                            raw = self._buf[4 : 4 + size]
+                            del self._buf[: 4 + size]
+                            obj = json.loads(
+                                raw.decode(),
+                                object_pairs_hook=_object,
+                                parse_float=_finite,
+                                parse_constant=_finite,
+                            )
+                            if not isinstance(obj, dict):
+                                raise ValueError
+                            return obj
+                    chunk = self._transfer(deadline)
+                    if not chunk:
+                        raise ConnectionError("Control channel closed")
+                    self._buf.extend(chunk)
+            except (ValueError, RecursionError):
+                self.close()
+                raise ConnectionError("Invalid control frame") from None
+
+    def close(self):
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._sock.close()
+
+
+class Gate:
+    def __init__(self, bind: str, port: int, on_peer: Callable[[Channel], None]):
+        address = validate_bind(bind)
+        self._context, self._pin = _identity()
+        self._lock = threading.Lock()
+        self._tickets = {}
+        self._active = set()
+        self._closed = False
+        self._callback = on_peer
+        self._listener = socket.create_server(
+            (address, port),
+            family=socket.AF_INET6 if ":" in address else socket.AF_INET,
+            backlog=12,
+        )
+        self.port = self._listener.getsockname()[1]
+        self._listener.settimeout(0.25)
+        self._thread = threading.Thread(target=self._accept, daemon=True)
+        self._thread.start()
+
+    def invite(self, ttl: float = 120) -> str:
+        if not 0 < ttl <= 300:
+            raise ValueError("Invitation lifetime must be within five minutes")
+        with self._lock:
+            now = monotonic()
+            self._tickets = {k: v for k, v in self._tickets.items() if v > now}
+            if self._closed or len(self._tickets) >= 32:
+                raise ValueError("No invitations available")
+            token = secrets.token_urlsafe(32)
+            self._tickets[token] = now + ttl
+            return f"{self._pin}.{token}"
+
+    def _accept(self):
+        while not self._closed:
+            try:
+                raw, _ = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with self._lock:
+                self._active = {s for s in self._active if s.fileno() >= 0}
+                if self._closed or len(self._active) >= 16:
+                    raw.close()
+                    continue
+                try:
+                    sock = self._context.wrap_socket(
+                        raw, server_side=True, do_handshake_on_connect=False
+                    )
+                except OSError:
+                    raw.close()
+                    continue
+                self._active.add(sock)
+            threading.Thread(target=self._pair, args=(sock,), daemon=True).start()
+
+    def _pair(self, sock):
+        try:
+            sock.settimeout(5)
+            sock.do_handshake()
+            sock.setblocking(False)
+            peer = Channel(sock)
+            auth = peer.receive(5, limit=256)
+            token = auth.get("ticket")
+            with self._lock:
+                if (
+                    not isinstance(token, str)
+                    or self._closed
+                    or self._tickets.pop(token, 0) <= monotonic()
+                ):
+                    raise ValueError
+            peer.send({"paired": True})
+            self._callback(peer)
+        except Exception:
+            # Never echo registration data to peers or logs.
+            sock.close()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._tickets.clear()
+            self._listener.close()
+            for sock in self._active:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                sock.close()
+            self._active.clear()
+        self._thread.join(1)
+
+
+def join(host: str, port: int, invite: str) -> Channel:
+    target = validate_bind(host)
+    if not isinstance(invite, str) or not re.fullmatch(
+        r"[a-f0-9]{64}\.[A-Za-z0-9_-]{43}", invite
+    ):
+        raise ValueError("Invalid invitation")
+    pin, token = invite.split(".")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    # Offline endpoint identity comes exclusively from the trusted invitation.
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    sock = socket.create_connection((target, port), timeout=5)
+    try:
+        sock = context.wrap_socket(sock)
+        digest = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
+        if not secrets.compare_digest(pin, digest):
+            raise ValueError
+        sock.setblocking(False)
+        channel = Channel(sock)
+        channel.send({"ticket": token})
+        if channel.receive(5, limit=256) != {"paired": True}:
+            raise ValueError
+        return channel
+    except (OSError, ValueError):
+        sock.close()
+        raise ValueError("Identity verification or invitation failed") from None

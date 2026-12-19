@@ -1,0 +1,173 @@
+import threading
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+)
+
+
+def label(text="", kind="", wrap=False):
+    w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)
+    w.setObjectName(kind)
+    w.setWordWrap(wrap)
+    w.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    return w
+
+
+def button(text, action, kind=""):
+    b = QPushButton(text)
+    b.setObjectName(kind)
+    b.clicked.connect(lambda: action())
+    b.setCursor(Qt.PointingHandCursor)
+    return b
+
+
+def panel():
+    w = QFrame()
+    w.setObjectName("panel")
+    layout = QVBoxLayout(w)
+    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setSpacing(12)
+    return w, layout
+
+
+def row(*items):
+    layout = QHBoxLayout()
+    layout.setSpacing(10)
+    for w in items:
+        if w is None:
+            layout.addStretch()
+        elif isinstance(w, QHBoxLayout | QVBoxLayout):
+            layout.addLayout(w)
+        else:
+            layout.addWidget(w)
+    return layout
+
+
+def field(text, w):
+    w.setAccessibleName(text)
+    layout = QVBoxLayout()
+    layout.setSpacing(5)
+    layout.addWidget(label(text, "muted"))
+    layout.addWidget(w)
+    return layout
+
+
+def combo(items):
+    w = QComboBox()
+    w.addItems(items)
+    return w
+
+
+def spin(low, high, value, unit=""):
+    w = QDoubleSpinBox() if isinstance(low, float) else QSpinBox()
+    w.setRange(low, high)
+    w.setValue(value)
+    w.setSuffix(unit)
+    return w
+
+
+class Task(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+    event = Signal(str, object)
+
+    def start(self, fn, done, failed, event=None):
+        self.done.connect(done)
+        self.failed.connect(failed)
+        if event:
+            self.event.connect(event)
+
+        def work():
+            try:
+                self.done.emit(fn(self.event.emit))
+            except Exception as e:
+                self.failed.emit(str(e))
+
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.thread.start()
+        return self
+
+
+def mark(size=88):
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(size / 48, size / 48)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#124495"))
+    p.drawRoundedRect(0, 0, 48, 48, 12, 12)
+    for y, c in [(17, "#90d9ff"), (25, "white"), (33, "#63aaff")]:
+        path = QPainterPath()
+        path.moveTo(8, y + 2)
+        path.cubicTo(20, y + 2, 20, y - 6, 29, y - 6)
+        path.lineTo(40, y - 6)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(c), 3.4, Qt.SolidLine, Qt.RoundCap))
+        p.drawPath(path)
+    p.end()
+    return pix
+
+
+def theme(light):
+    bg, side, panel, raised, border, fg, muted, selection, accent = (
+        (
+            "#F0F4F9",
+            "#F9FBFE",
+            "#FFFFFF",
+            "#F2F6FC",
+            "#CCD7E5",
+            "#14243A",
+            "#475E77",
+            "#DDEBFF",
+            "#125BB7",
+        )
+        if light
+        else (
+            "#0E1621",
+            "#101B29",
+            "#152233",
+            "#1D2D41",
+            "#30445B",
+            "#F1F5FB",
+            "#A3B4C9",
+            "#19395E",
+            "#82BDFF",
+        )
+    )
+    return f"""
+    * {{color:{fg};font-size:14px;}}
+    QMainWindow,QWidget#base,QStackedWidget,QScrollArea,QScrollArea>QWidget>QWidget {{background:{bg};border:0;}}
+    QFrame#side,QStatusBar {{background:{side};border-right:1px solid {border};}}
+    QLabel {{background:transparent;}}
+    QLabel#heading {{font-size:27px;font-weight:700;}}
+    QLabel#brand {{font-size:19px;font-weight:700;}}
+    QLabel#metric {{font-size:25px;font-weight:700;color:{accent};}}
+    QLabel#subtitle {{font-size:16px;font-weight:600;}}
+    QLabel#muted {{font-size:13px;color:{muted};}}
+    QLabel#eyebrow {{font-size:11px;font-weight:700;letter-spacing:1.4px;color:{accent};}}
+    QFrame#panel {{background:{panel};border:1px solid {border};border-radius:12px;}}
+    QPushButton,QLineEdit,QComboBox,QAbstractSpinBox,QTextEdit,QPlainTextEdit,QTableView,QListView,QTreeView,QHeaderView::section {{
+       background:{raised};border:1px solid {border};border-radius:7px;padding:6px 9px;min-height:20px;selection-background-color:{selection};selection-color:{fg};}}
+    QPushButton {{padding:7px 14px;font-weight:600;}}
+    QPushButton#primary {{background:#1768CE;color:white;border-color:#3385E6;}}
+    QPushButton#primary:hover {{background:#145DB8;}}
+    QPushButton#nav {{text-align:left;padding:11px 12px;background:transparent;border-color:transparent;}}
+    QPushButton#nav:checked {{background:{selection};color:{accent};border-left:3px solid {accent};}}
+    QPushButton:hover,QPushButton#nav:hover {{background:{selection};}}
+    QPushButton:disabled,QPushButton#primary:disabled {{background:{raised};color:{muted};border-color:{border};}}
+    QAbstractItemView {{gridline-color:{border};alternate-background-color:{panel};}}
+    QToolTip,QMenu,QComboBox QAbstractItemView {{background:{panel};color:{fg};}}
+    QCheckBox {{spacing:6px;}}
+    QPushButton:focus,QPushButton#primary:focus,QPushButton#nav:focus,QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QCheckBox:focus,QAbstractItemView:focus {{border:2px solid {accent};}}
+    """

@@ -1,0 +1,164 @@
+"""Only local socket selection and synthetic adapter data."""
+
+import json
+import socket
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from flow import network as n
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "-J",
+        "::",
+        "ff02::2",
+        "127.000.0.3",
+        "x%",
+        "192.168.0.1;echo",
+        "10.0.1",
+        "239.1.1.1",
+        "fe80::abcd",
+        "::1%bad",
+        "fe80::1%3/1",
+        "x\x00",
+        "10" * 200,
+        None,
+    ],
+)
+def test_reject_invalid_host(host):
+    with pytest.raises(ValueError):
+        n.validate_host(host)
+
+
+def test_validate_bind():
+    assert n.validate_host("my-pc.test.") == "my-pc.test."
+    assert n.validate_bind("::", allow_any=True) == "::"
+    for addr in ("not-an-ip", "0.0.0.0", False, ""):
+        with pytest.raises(ValueError):
+            n.validate_bind(addr)
+    for port in (0, 65536, True, 3.5):
+        with pytest.raises(ValueError):
+            n.inspect_path("localhost", port)
+
+
+def test_denied_wifi(monkeypatch):
+    def denied():
+        raise PermissionError
+
+    monkeypatch.setattr(n.sys, "platform", "darwin")
+    monkeypatch.setattr(n, "_mac_wifi", denied)
+    monkeypatch.setattr(n, "_output", lambda *_: "Hardware Port: Wi-Fi\nDevice: en0\n")
+    monkeypatch.setattr(
+        n.psutil,
+        "net_if_stats",
+        lambda: {
+            "en0": SimpleNamespace(speed=99, mtu=1500, isup=True),
+            "en1": SimpleNamespace(speed=0, mtu=1500, isup=False),
+        },
+    )
+    monkeypatch.setattr(
+        n.psutil,
+        "net_if_addrs",
+        lambda: {"en0": [SimpleNamespace(family=socket.AF_INET6, address="fe80::f")]},
+    )
+    monkeypatch.setattr(n.socket, "if_nametoindex", lambda name: 4)
+    active, inactive = n.interfaces()
+    assert active["kind"] == "Wi-Fi" and not active["wifi"] and active["speed_mbps"] is None
+    assert active["addresses"] == ["fe80::f%4"] and not inactive["up"]
+    assert json.loads(json.dumps(active)) == active
+
+
+def test_windows_wifi(monkeypatch):
+    monkeypatch.setattr(n, "_system_dir", lambda: "system")
+    monkeypatch.setattr(
+        n,
+        "_output",
+        lambda *_: (
+            "Name : Wi-Fi\nSSID : office\nBSSID : aa:bb:11:22:cc:dd\nSignal : 90%\nChannel : 36\nTransmit rate (Mbps) : 144.4\n"
+        ),
+    )
+    assert n._windows_wifi()["Wi-Fi"] == {
+        "ssid": "office",
+        "bssid": "aa:bb:11:22:cc:dd",
+        "channel": 36,
+        "phy_mbps": 144.4,
+    }
+
+
+def test_ambiguous_route(monkeypatch):
+    probe = MagicMock()
+    probe.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 32400)
+    monkeypatch.setattr(
+        n.socket,
+        "getaddrinfo",
+        lambda *_: [
+            (socket.AF_INET, 1, 6, "", (ip, 5201)) for ip in ("127.0.0.1", "127.0.0.2")
+        ],
+    )
+    monkeypatch.setattr(n.socket, "socket", lambda *_: probe)
+    monkeypatch.setattr(
+        n,
+        "interfaces",
+        lambda: [{"name": name, "addresses": ["127.0.0.1"]} for name in ("lo", "lo1")],
+    )
+    monkeypatch.setattr(n, "_route_interface", lambda _: None)
+    result = n.inspect_path("localhost", 5201)
+    assert len(result["candidates"]) == 2 and result["interface"] == "Unknown"
+    assert any("ambiguous" in msg for msg in result["warnings"])
+    probe.__enter__.return_value.send.assert_not_called()
+    probe.__enter__.return_value.connect.side_effect = OSError("Unreachable")
+    with pytest.raises(OSError, match="Unreachable"):
+        n.inspect_path("localhost", 5201)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_local_route(host):
+    try:
+        result = n.inspect_path(host, 5201, host)
+    except OSError as exc:
+        if isinstance(exc.__cause__, PermissionError) or (
+            host == "::1" and not socket.has_ipv6
+        ):
+            pytest.skip(f"Requires local socket access. {exc}")
+        raise
+    assert result["source"] == result["destination"] == host
+    assert result["kind"] == "Loopback"
+    assert any("physical network" in msg for msg in result["warnings"])
+    assert any("Binding" in msg for msg in result["warnings"])
+    assert not n.path_warnings(result, host, host, result)
+    json.dumps(result)
+
+
+def test_route_changes_and_observed_endpoints():
+    before = {
+        "interface": "wlan0",
+        "source": "127.0.0.1",
+        "destination": "127.0.0.2",
+        "wifi": {"bssid": "a"},
+    }
+    after = {**before, "interface": "tun0", "wifi": {"bssid": "b"}}
+    assert not n.path_warnings(before, "::ffff:127.0.0.1", "127.0.0.2")
+    warnings = n.path_warnings(before, "127.0.0.2", "", after)
+    for item in ("differs", "unknown", "interface", "roaming"):
+        assert any(item in msg for msg in warnings)
+
+
+def test_link_local_normalisation(monkeypatch):
+    monkeypatch.setattr(socket, "if_indextoname", lambda _: "wlan0")
+    monkeypatch.setattr(socket, "if_nametoindex", lambda _: 4)
+    assert n.validate_host("fe80::1%wlan0") == "fe80::1%4"
+    assert n._same("fe80::1%wlan0", "fe80::1%4")
+    assert not n._same("fe80::1%wlan0", "fe80::1%5")
+    assert n._scoped(("fe80::a", 5201, 0, 4)) == "fe80::a%4"
+
+
+@pytest.mark.parametrize(
+    "addr", ["::ffff:0.0.0.0", "::ffff:224.0.0.1", "::ffff:255.255.255.255"]
+)
+def test_reject_mapped_non_unicast(addr):
+    with pytest.raises(ValueError):
+        n.validate_host(addr)

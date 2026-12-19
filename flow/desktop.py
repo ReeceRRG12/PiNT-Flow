@@ -1,0 +1,293 @@
+"""Desktop shell. Nothing listens until the operator explicitly starts a role."""
+
+import socket
+import sys
+
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QScrollArea,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .brand import NAME, VERSION
+from .client_ui import Client
+from .controller_ui import ControllerPage
+from .engine import discover
+from .history_ui import History
+from .model import Plan
+from .network import interfaces
+from .server_ui import ServerPage
+from .storage import Store, home
+from .widgets import button, label, mark, panel, row, spin, theme
+
+
+class Window(QMainWindow):
+    def __init__(self, engine_path=""):
+        super().__init__()
+        self.setWindowTitle(NAME)
+        self.setWindowIcon(QIcon(mark(256)))
+        self.resize(1140, 810)
+        self.setMinimumSize(800, 540)
+        self.store = Store()
+        self.config = QSettings(str(home() / "preferences.ini"), QSettings.IniFormat)
+        self.engine = None
+        self.pages = QStackedWidget()
+        self.group = QButtonGroup(self)
+        self.group.idClicked.connect(self.navigate)
+        base = QWidget()
+        base.setObjectName("base")
+        self.setCentralWidget(base)
+        outer = QHBoxLayout(base)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        side = QFrame()
+        side.setFixedWidth(202)
+        side.setObjectName("side")
+        self.nav = nav = QVBoxLayout(side)
+        nav.setContentsMargins(14, 24, 14, 18)
+        nav.setSpacing(6)
+        icon = label()
+        icon.setPixmap(mark(44))
+        nav.addLayout(row(icon, label(NAME, "brand"), None))
+        nav.addSpacing(24)
+        nav.addWidget(label("WORKSPACE", "eyebrow"))
+        nav.addSpacing(4)
+        outer.addWidget(side)
+        body = QVBoxLayout()
+        body.setContentsMargins(26, 22, 26, 12)
+        body.setSpacing(16)
+        self.title = label("Client", "heading")
+        self.health = label("", "muted")
+        self.health.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        body.addLayout(row(self.title, None, self.health))
+        body.addWidget(self.pages)
+        outer.addLayout(body, 1)
+        self.client = Client(self)
+        self.server = ServerPage(self)
+        self.add("Client", self.client)
+        self.add("Server", self.server)
+        self.controller = ControllerPage(self)
+        self.add("Controller", self.controller)
+        self.history = History(self)
+        self.add("History", self.history)
+        nav.addStretch()
+        nav.addWidget(label("SYSTEM", "eyebrow"))
+        self.add("Interfaces", self.adapters())
+        self.add("Settings", self.settings(engine_path))
+        self.group.button(0).setChecked(True)
+        self.statusBar().addPermanentWidget(label(f"{NAME}  {VERSION}   ", "muted"))
+        self.notice(f"Local host   {socket.gethostname()}")
+
+    def add(self, name, widget):
+        b = button(name, lambda: None, "nav")
+        b.setCheckable(True)
+        self.nav.addWidget(b)
+        s = QScrollArea()
+        s.setWidgetResizable(True)
+        s.setWidget(widget)
+        self.group.addButton(b, self.pages.addWidget(s))
+
+    def navigate(self, i):
+        self.pages.setCurrentIndex(i)
+        self.title.setText(self.group.button(i).text())
+
+        if self.pages.currentWidget().widget() is self.history:
+            self.history.refresh()
+
+    def reuse(self, r):
+        if not self.client.start.isEnabled():
+            self.notice("Finish the active test before loading settings.")
+            return
+        try:
+            if set(r["config"]) != set(Plan.__dataclass_fields__):
+                raise ValueError("Incomplete settings. Review this report without replay.")
+            p = Plan(**r["config"])
+            p.validate()
+            self.group.button(0).click()
+            self.client.apply(p)
+            self.client.advance.setChecked(True)
+            self.client.code.setText(r.get("beacon_code", ""))
+            self.client.label_input.setText(r.get("label", ""))
+            self.client.notes.clear()
+            self.notice("Settings copied. Check the authorised destination before Start.")
+        except (ValueError, TypeError) as exc:
+            self.notice(str(exc))
+
+    def notice(self, text):
+        self.statusBar().showMessage(text)
+
+    def adapters(self):
+        w, layout = panel()
+        info = QPlainTextEdit()
+        info.setReadOnly(True)
+
+        def refresh():
+            lines = []
+            for i in interfaces():
+                lines.append(
+                    f"{i['name']}  ·  {i['kind']}  ·  {'Up' if i['up'] else 'Down'}  ·  Index {i['index']}  ·  MTU {i['mtu'] or 'unknown'}"
+                )
+                lines.append("    " + (", ".join(i["addresses"]) or "No assigned address"))
+                if i.get("speed_mbps"):
+                    lines.append(f"    Ethernet line rate {i['speed_mbps']} Mbps")
+                if i.get("phy_mbps"):
+                    lines.append(f"    Wi-Fi PHY {i['phy_mbps']} Mbps")
+                if i.get("wifi"):
+                    lines.append(
+                        "    " + "  ·  ".join(f"{k} {v}" for k, v in i["wifi"].items())
+                    )
+                lines.append("")
+            info.setPlainText("\n".join(lines))
+
+        layout.addLayout(
+            row(label(socket.gethostname(), "subtitle"), None, button("Refresh", refresh))
+        )
+        layout.addWidget(
+            label(
+                "Line and PHY rates are distinct from measured goodput. Wi-Fi details depend on permissions.",
+                "muted",
+                True,
+            )
+        )
+        layout.addWidget(info)
+        refresh()
+        return w
+
+    def settings(self, path):
+        w, layout = panel()
+        self.engine_note = label("", "muted", True)
+        self.file = QLineEdit(path or self.config.value("engine", ""))
+
+        def browse():
+            f, _ = QFileDialog.getOpenFileName(self, "Choose trusted local iPerf3")
+            if f:
+                self.file.setText(f)
+                self.load_engine(True)
+
+        layout.addWidget(label("Measurement engine", "subtitle"))
+        layout.addWidget(
+            label(
+                "Only select an executable you trust. Checking it runs its version and help commands. Leave blank to check system locations.",
+                "muted",
+                True,
+            )
+        )
+        layout.addLayout(
+            row(
+                self.file,
+                button("Browse…", browse),
+                button("Check and use", lambda: self.load_engine(True), "primary"),
+            )
+        )
+        layout.addWidget(self.engine_note)
+        light = QCheckBox("Light appearance")
+        light.setChecked(self.config.value("light", False, type=bool))
+
+        def apply(value):
+            self.setStyleSheet(theme(value))
+            self.client.chart.set_light(value)
+            self.history.chart.set_light(value)
+            self.config.setValue("light", value)
+
+        light.toggled.connect(apply)
+        self.setStyleSheet(theme(light.isChecked()))
+        self.client.chart.set_light(light.isChecked())
+        self.history.chart.set_light(light.isChecked())
+        layout.addWidget(light)
+        layout.addWidget(
+            label(
+                "Motion is reduced by default. Windows engine execution is experimental.",
+                "muted",
+                True,
+            )
+        )
+        layout.addWidget(label("Local evidence", "subtitle"))
+        retain = spin(0, 50, self.store.retention(), " runs")
+
+        def prune():
+            count = retain.value()
+            if (
+                count < self.store.retention()
+                and QMessageBox.question(
+                    self,
+                    "Reduce raw retention",
+                    "Permanently discard older raw captures? Summaries will remain.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+            self.store.retention(count)
+            self.notice("Raw capture limit saved.")
+
+        layout.addLayout(
+            row(label("Keep raw output for the latest"), retain, button("Apply", prune), None)
+        )
+        layout.addWidget(
+            label(
+                f"Raw limit 64 MiB. Use zero to disable and purge raw captures. Local archive   {self.store.path}",
+                "muted",
+                True,
+            )
+        )
+        layout.addStretch()
+        self.settings_box = layout
+        self.load_engine()
+        return w
+
+    def load_engine(self, save=False):
+        try:
+            self.engine = discover(self.file.text().strip())
+            self.health.setText(self.engine.version.split(" (")[0] + "  ·  Ready")
+            self.engine_note.setText(
+                self.engine.path
+                + "\n"
+                + self.engine.version
+                + "\n"
+                + "  ".join(sorted(self.engine.flags))
+            )
+            if save:
+                self.config.setValue("engine", self.file.text().strip())
+        except ValueError as e:
+            self.engine = None
+            self.health.setText("iPerf3 unavailable  ·  Open Settings")
+            self.engine_note.setText(str(e))
+
+        self.client.preview()
+
+    def closeEvent(self, event):
+        self.client.cancel.set()
+        self.server.shutdown()
+        self.controller.shutdown()
+        if self.client.job and self.client.job.thread.is_alive():
+            event.ignore()
+            QTimer.singleShot(100, self.close)
+            return
+        event.accept()
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(prog=NAME)
+    parser.add_argument("--engine", default="", help="Absolute path to a trusted local iPerf3")
+    args = parser.parse_args()
+    app = QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    window = Window(args.engine)
+    window.show()
+    return app.exec()

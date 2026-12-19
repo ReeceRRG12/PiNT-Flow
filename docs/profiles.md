@@ -1,0 +1,21 @@
+# Profiles and evidence
+
+Select a profile on Client, open Advanced, adjust the destination and controls, then choose Duplicate to save a named variant or Save changes to update your local preset. The exact settings have a deterministic revision ID. Start is always separate. Enter the same experiment code across repeats for a common experiment ID. Labels and notes are operator claims. For Latency Under Load, verify the separately displayed authorised target after changing the destination.
+
+| Preset | Starting assumption |
+| --- | --- |
+| Quick Test | Two consecutive 3 s TCP legs at 20 Mbps each |
+| Maximum Throughput | 10 s of uncapped TCP, requires confirmation |
+| Latency Under Load | 100 s idle, 120 s at 20 Mbps, 100 s recovery, independent ICMP |
+| Network Stability | Five 15 s runs at 10 Mbps with 5 s cooldowns |
+| Wi-Fi Contention | 2 Mbps UDP, 256 B payload, 3 s omitted then 30 s measured |
+| Voice | 80 kbps, 200 B UDP payload, approximately 50 datagrams/s, requested DSCP 46 |
+| Audio | 1.536 Mbps, 960 B UDP payload, approximately 200 datagrams/s, requested DSCP 34 |
+| Video | 10 Mbps, 1,200 B UDP payload, approximately 1,042 datagrams/s, requested DSCP 34 |
+| WAN Performance | Two 30 s legs at 5 Mbps, 3 s omitted each, 15 s connection timeout when available |
+
+Media patterns run for 15 s and exclude protocol overhead. They approximate fixed offered loads. They cannot establish codec behaviour, multicast delivery, PTP accuracy, QoS guarantees or Dante, AES67 or NVX compliance.
+
+History stores individual runs and settings in a private SQLite archive. Choose a baseline and another compatible run to compare receiver or sender medians, ranges, counts and changed conditions. A zero baseline has no percentage delta. Reusing settings copies fields to Client. Always check the destination and probe. Opening or importing a record cannot start traffic. Stock imports have unverified origin. Keep simulations separate.
+
+Export JSON for integration, summaries or intervals for spreadsheets, HTML for print and raw captures for engineering. Multiple original captures use a ZIP. Redaction removes identifying fields, notes and raw data and assigns fresh IDs. Timing and performance can still identify an experiment. Review before sharing. Keep secrets out of notes. Settings limits retained raw runs to 0–50 with a 64 MiB ceiling. The archive permits 512 MiB of encoded results and indexes excluding raw and database overhead. Export and remove older runs to recover capacity. Permissions and backups remain the operator's responsibility.

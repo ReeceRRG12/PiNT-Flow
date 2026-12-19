@@ -1,0 +1,346 @@
+"""Session participant. A controller may only request a subset of local authority."""
+
+import platform
+import secrets
+import threading
+import time
+from dataclasses import replace
+from ipaddress import ip_address
+from uuid import UUID
+
+from .brand import VERSION
+from .network import inspect_path, interfaces
+from .runner import arguments, run
+from .server import Server
+from .transport import join
+
+PROTOCOL = "network.control/1"
+FIELDS = (
+    "host",
+    "port",
+    "protocol",
+    "direction",
+    "streams",
+    "duration",
+    "warmup",
+    "rate",
+    "interval",
+    "idle",
+    "recovery",
+    "payload",
+    "dscp",
+)
+
+
+def uid(x):
+    if not isinstance(x, str) or str(UUID(x)) != x:
+        raise ValueError("Invalid identifier")
+    return x
+
+
+def limits(p, slots):
+    p.validate()
+    ip = ip_address(p.host)
+    if (
+        ip.is_unspecified
+        or ip.is_multicast
+        or not 1 <= slots <= 4
+        or not 1024 <= p.port <= 65536 - slots
+    ):
+        raise ValueError("Select one unicast IP and 1 to 4 available high ports.")
+    if not p.rate or p.direction == "sequential" or p.repetitions != 1:
+        raise ValueError(
+            "Managed sessions need a finite rate, one repetition and upload, download or simultaneous mode."
+        )
+
+
+class Endpoint:
+    def __init__(self, engine, store, name, label, plan, slots=4, *, server=False, ttl=3600):
+        limits(plan, slots)
+        if not engine or not name.strip() or not 1 <= ttl <= 86400:
+            raise ValueError("Check engine, endpoint name and expiry.")
+        self.engine, self.store, self.name, self.label = engine, store, name[:64], label[:64]
+        self.allowed, self.slots, self.server = plan, slots, server
+        self.expires = time.monotonic() + ttl
+        self.channel = None
+        self.closed = threading.Event()
+        self.cancelled = threading.Event()
+        self.listeners = []
+        self.thread = None
+        self.status = "Disconnected"
+        self.code = ""
+        self.group = ""
+        self.progress = ""
+        self.result = None
+        self.spent = set()
+        self.lock = threading.RLock()
+        self.approved = False
+
+    def _info(self):
+        p = self.allowed
+        if self.server:
+            nic = next((i for i in interfaces() if p.host in i["addresses"]), {})
+            if not nic:
+                raise ValueError("Choose an assigned server IP.")
+            interface = nic["name"]
+        else:
+            nic = inspect_path(p.host, p.port, p.bind)
+            interface = nic["interface"]
+        return dict(
+            protocol=PROTOCOL,
+            id=self.store.endpoint,
+            name=self.name,
+            role="server" if self.server else "client",
+            label=self.label,
+            os=platform.system(),
+            engine=self.engine.version,
+            interface=interface,
+            kind=nic.get("kind", "unknown"),
+            speed_mbps=nic.get("speed_mbps"),
+            version=VERSION,
+            slots=self.slots,
+            code=self.code,
+            features=sorted(self.engine.flags),
+        )
+
+    def connect(self, host, port, invite):
+        if self.channel or self.closed.is_set():
+            raise ValueError("Create a fresh endpoint to join.")
+        self.code = f"{secrets.randbelow(1000000):06d}"
+        info = self._info()
+        ch = join(host, port, invite)
+        if self.closed.is_set():
+            ch.close()
+            return
+        self.channel = ch
+        self.status = "Pending"
+        ch.send(info)
+        self.worker = threading.Thread(target=self._listen, daemon=True)
+        self.worker.start()
+
+    def _listen(self):
+        try:
+            while not self.closed.is_set():
+                left = self.expires - time.monotonic()
+                if left <= 0:
+                    break
+                try:
+                    msg = self.channel.receive(timeout=min(left, 12))
+                except TimeoutError:
+                    break
+                try:
+                    reply = self._dispatch(msg)
+                except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                    reply = {"error": str(exc)[:300]}
+                self.channel.send(reply)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.channel.close()
+            if self.expires <= time.monotonic():
+                self.cancel()
+                self.status = "Expired"
+            elif self.server or self.status != "Running":
+                self.cancel()
+                self.status = "Disconnected"
+            # A committed, finite client run retains its own deadline and saves locally.
+            self.closed.set()
+
+    def _dispatch(self, m):
+        action = m["action"]
+        if action == "ping":
+            return {"wall": time.time(), "state": self.status, "progress": self.progress}
+        if action == "approve" and not self.approved:
+            self.approved = True
+            self.status = "Ready"
+            return {"ok": True}
+        if not self.approved:
+            raise ValueError("Peer approval required")
+        if action == "cancel":
+            self.cancel()
+            return {"ok": True}
+        if action == "prepare":
+            with self.lock:
+                return self._prepare(m)
+        if action == "recover" and not self.server:
+            group = uid(m["group"])
+            if self.result and self.result["group_id"] == group:
+                return {"record": self.result}
+            # Only the endpoint's own most recent managed result can be requested.
+            item = next(
+                (
+                    x
+                    for x in self.store.list_runs()
+                    if x["endpoint_id"] == self.store.endpoint and x["profile"] == "Managed"
+                ),
+                None,
+            )
+            if not item or item["group_id"] != group:
+                raise ValueError("No matching recent result")
+            return {"record": self._public(self.store.read(item["id"]))}
+        if m.get("group") != self.group or not self.group:
+            raise ValueError("Invalid group")
+        if action == "poll":
+            return {"state": self.status, "progress": self.progress, "record": self.result}
+        if action == "arm" and self.status == "Prepared":
+            delay = m["at"] + self.clock["offset_ms"] / 1000 - time.time()
+            if not self.plan.idle + 0.1 <= delay <= self.plan.idle + 15:
+                raise ValueError("Start deadline missed")
+            self.start_at = time.monotonic() + delay
+            self.planned = m["at"]
+            self.status = "Armed"
+            return {"ok": True}
+        if action == "go" and self.status == "Armed" and not self.server:
+            if self.start_at - time.monotonic() <= self.plan.idle:
+                raise ValueError("Barrier deadline missed")
+            self.status = "Running"
+            self.thread = threading.Thread(target=self._measure, daemon=True)
+            self.thread.start()
+            return {"ok": True}
+        raise ValueError("Unknown or out-of-order test action")
+
+    def _prepare(self, m):
+        if (
+            self.closed.is_set()
+            or self.status not in ("Ready", "Completed", "Stopped", "Failed")
+            or (self.thread and self.thread.is_alive())
+        ):
+            raise ValueError("Endpoint busy")
+        if uid(m["group"]) in self.spent:
+            raise ValueError("Group already requested")
+        cfg = m["plan"]
+        if set(cfg) != set(FIELDS):
+            raise ValueError("Unexpected configuration")
+        a = self.allowed
+        p = replace(a, **cfg)
+        p.validate()
+        if (
+            p.host != a.host
+            or not a.port <= p.port < a.port + self.slots
+            or p.protocol != a.protocol
+            or p.direction != a.direction
+            or p.rate <= 0
+            or p.dscp != a.dscp
+            or p.interval < a.interval
+            or p.payload != a.payload
+            or any(
+                getattr(p, k) > getattr(a, k)
+                for k in ("rate", "streams", "duration", "warmup", "idle", "recovery")
+            )
+        ):
+            raise ValueError("Requested test exceeds local approval")
+        if self.expires - time.monotonic() < p.estimate + 25:
+            raise ValueError("Session expires too soon")
+        self.clock = m["clock"]
+        if (
+            set(self.clock) != {"method", "samples", "offset_ms", "uncertainty_ms"}
+            or self.clock["method"] != "minimum-rtt"
+            or self.clock["samples"] != 5
+            or not 0 <= self.clock["uncertainty_ms"] <= 500
+            or not abs(self.clock["offset_ms"]) < 86400000
+        ):
+            raise ValueError("Invalid clock estimate")
+        self.experiment = uid(m["experiment"])
+        self.group = m["group"]
+        self.spent.add(self.group)
+        self.plan = p
+        self.cancelled.clear()
+        self.result = None
+        self.progress = ""
+        if self.server:
+            count = m["count"]
+            if type(count) is not int or not 1 <= count <= self.slots or p.port != a.port:
+                raise ValueError("Port pool exhausted")
+            try:
+                for i in range(count):
+                    s = Server(
+                        self.engine,
+                        p.host,
+                        p.port + i,
+                        "once",
+                        p.estimate + 25,
+                        json_output=True,
+                        max_duration=(p.duration + p.warmup + 1)
+                        if self.engine.supports("--server-max-duration")
+                        else 0,
+                    )
+                    s.start()
+                    self.listeners.append(s)
+            except Exception:
+                self.cancel()
+                raise
+        else:
+            arguments(p, self.engine, p.host)
+            if inspect_path(p.host, p.port, p.bind)["destination"] != p.host:
+                raise ValueError("Unapproved destination")
+        self.status = "Prepared"
+        return {"ready": True, "ports": [s.port for s in self.listeners]}
+
+    @staticmethod
+    def _public(r):
+        return {k: v for k, v in r.items() if k not in ("raw", "notes", "beacon_code")}
+
+    def _measure(self):
+        try:
+
+            def barrier():
+                wait = self.start_at - time.monotonic()
+                if wait < -0.5:
+                    raise ValueError("Start window missed")
+                self.cancelled.wait(max(0, wait))
+
+            def update(k, v):
+                if k == "phase":
+                    self.progress = v["name"]
+                if k == "interval":
+                    self.progress = f"{v['direction']} {v['mbps']:.2f} Mbps"
+
+            self.cancelled.wait(
+                max(0, self.start_at - self.plan.idle - time.monotonic() - 0.85)
+            )
+            r = run(
+                self.plan,
+                self.engine,
+                self.cancelled,
+                update,
+                approved_ip=self.plan.host,
+                before_load=barrier,
+                endpoint_id=self.store.endpoint,
+                managed=True,
+            )
+            r.update(
+                group_id=self.group,
+                experiment_id=self.experiment,
+                profile="Managed",
+                clock=self.clock,
+                label=self.label,
+                planned_controller_utc_s=self.planned,
+            )
+            self.result = self._public(r)
+            try:
+                self.store.save(r)
+            except (ValueError, OSError) as exc:
+                self.result["warnings"].append(f"Local archive unavailable. {exc}")
+            self.status = {"completed": "Completed", "cancelled": "Stopped"}.get(
+                r["outcome"], "Failed"
+            )
+        except Exception as exc:
+            self.progress = str(exc)[:200]
+            self.status = "Failed"
+
+    def cancel(self):
+        self.cancelled.set()
+        with self.lock:
+            for listener in self.listeners:
+                listener.stop()
+            self.listeners.clear()
+            if self.status in ("Armed", "Prepared", "Running"):
+                self.status = "Stopped"
+
+    def close(self):
+        self.closed.set()
+        self.cancel()
+        if self.channel:
+            self.channel.close()
+        if self.thread:
+            self.thread.join(3)

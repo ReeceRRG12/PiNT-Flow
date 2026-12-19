@@ -1,0 +1,84 @@
+"""Local unsigned test build using the active virtual environment."""
+
+import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+sys.path.insert(0, str(ROOT))
+from flow.brand import NAME  # noqa: E402
+
+
+def app_icon():
+    """Render the same local mark as the desktop sidebar, at native icon sizes."""
+    from PySide6.QtWidgets import QApplication
+
+    from flow.widgets import mark
+
+    app = QApplication(["icon", "-platform", "offscreen"])
+    base = ROOT / "build" / "app"
+    if sys.platform == "darwin":
+        folder = base.with_suffix(".iconset")
+        folder.mkdir(exist_ok=True)
+        for size in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                name = f"icon_{size}x{size}" + ("@2x" if scale == 2 else "") + ".png"
+                if not mark(size * scale).save(str(folder / name)):
+                    raise RuntimeError("Cannot render app icon")
+        dest = base.with_suffix(".icns")
+        subprocess.run(
+            ["/usr/bin/iconutil", "-c", "icns", str(folder), "-o", str(dest)], check=True
+        )
+    else:
+        dest = base.with_suffix(".ico")
+        if not mark(256).save(str(dest), "ICO"):
+            raise RuntimeError("Cannot render Windows icon")
+    app.quit()
+    return str(dest)
+
+
+if __name__ == "__main__":
+    if (sys.platform, platform.machine().lower()) not in {
+        ("darwin", "arm64"),
+        ("win32", "amd64"),
+    }:
+        raise SystemExit("Use Apple Silicon macOS or Windows x64 for this native build")
+    os.environ.setdefault("PYINSTALLER_CONFIG_DIR", str(ROOT / ".local" / "pyinstaller"))
+    import PyInstaller.__main__
+
+    Path("build").mkdir(exist_ok=True)
+    flags = [
+        "--windowed",
+        "--icon",
+        app_icon(),
+        "--add-data",
+        str(ROOT / "LICENSE") + ":.",
+        "--add-data",
+        str(ROOT / "THIRD_PARTY.md") + ":.",
+        "--onedir",
+        "--name",
+        NAME,
+        "--specpath",
+        "build",
+        "--log-level",
+        "WARN",
+        "--copy-metadata",
+        "psutil",
+        "--copy-metadata",
+        "cryptography",
+        "--copy-metadata",
+        "PySide6-Essentials",
+        "--copy-metadata",
+        "shiboken6",
+    ]
+    if sys.platform == "darwin":
+        flags += [
+            "--osx-bundle-identifier",
+            "com.pinetworktools.measurements",
+            "--hidden-import",
+            "objc",
+        ]
+    PyInstaller.__main__.run([*flags, str(ROOT / "run.py")])

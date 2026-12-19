@@ -1,0 +1,333 @@
+"""Bounded standard-mode tests. Control messages never supply argv."""
+
+import json
+import time
+from datetime import datetime, timedelta
+
+from .latency import Probe
+from .metrics import Stream, parse
+from .model import new_run, utc
+from .network import inspect_path, path_warnings
+from .process import Managed
+
+
+def arguments(plan, engine, destination, direction=None):
+    from .network import validate_host
+
+    plan.validate()
+    validate_host(destination)
+    direction = direction or plan.legs[0]
+    if direction not in plan.legs:
+        raise ValueError("Direction differs from approved plan")
+    args = [engine.path]
+
+    def add(flag, value=None):
+        engine.require(flag)
+        args.append(flag)
+        if value is not None:
+            args.append(str(value))
+
+    add("-c", destination)
+    add("-p", plan.port)
+    add("-t", plan.duration)
+    add("-i", f"{plan.interval:g}")
+    if plan.streams > 1:
+        add("-P", plan.streams)
+    if plan.warmup:
+        add("-O", plan.warmup)
+    if plan.bind:
+        add("-B", plan.bind)
+    if plan.protocol == "UDP":
+        add("-u")
+        add("-l", plan.payload)
+    if plan.rate:
+        add("-b", plan.per_stream)
+    if direction == "download":
+        add("-R")
+    if direction == "bidir":
+        add("--bidir")
+    if plan.dscp >= 0:
+        add("--dscp", plan.dscp)
+    if engine.supports("--connect-timeout"):
+        add("--connect-timeout", plan.timeout * 1000)
+    if engine.supports("--json-stream"):
+        add("--json-stream")
+        if engine.supports("--forceflush"):
+            add("--forceflush")
+    else:
+        add("-J")
+    return args
+
+
+def receiver_bounds(entry, intervals, warmup):
+    """Bracket the actual measurement origin on the client monotonic clock.
+
+    The engine cannot measure before launch, and the last receiver interval
+    must finish before its report arrives. Only the local receiver also has
+    a directly observed client start event. Keep sender estimates separate.
+    """
+    bounds = {}
+    for side in ("upload", "download"):
+        rows = [
+            r
+            for r in intervals
+            if r["direction"] == side and r["role"] == "receiver" and not r["omitted"]
+        ]
+        if not rows or "output_at" not in entry:
+            continue
+        lower = entry["launch_at"] + warmup
+        upper = entry["output_at"] - max(r["end"] for r in rows)
+        method = "receiver-window"
+        if (
+            not warmup
+            and side == "download"
+            and entry.get("engine_start", float("inf")) < upper
+        ):
+            upper = entry["engine_start"]
+            method = "client-start"
+        if upper >= lower:
+            bounds[side] = dict(
+                origin=(upper + lower) / 2, uncertainty_ms=(upper - lower) * 500, method=method
+            )
+    return bounds
+
+
+class Cancelled(Exception):
+    pass
+
+
+def run(
+    plan,
+    engine,
+    cancel,
+    emit=lambda *_: None,
+    *,
+    approved_ip="",
+    before_load=None,
+    endpoint_id=None,
+    managed=False,
+):
+    record = new_run(plan, engine)
+    if endpoint_id:
+        record["endpoint_id"] = endpoint_id
+    anchor = datetime.fromisoformat(record["started"])
+    start = time.monotonic()
+    phase_name = "setup"
+    probe = None
+
+    def elapsed():
+        return time.monotonic() - start
+
+    def check():
+        if cancel.is_set():
+            raise Cancelled
+
+    def phase(name):
+        nonlocal phase_name
+        phase_name = name
+        entry = {"name": name, "at": elapsed(), "utc": utc()}
+        record["phases"].append(entry)
+        emit("phase", entry)
+        check()
+
+    def pause(name, seconds):
+        if not seconds:
+            return
+        phase(name)
+        if cancel.wait(seconds):
+            raise Cancelled
+
+    def route():
+        check()
+        data = inspect_path(plan.host, plan.port, plan.bind)
+        if approved_ip and data["destination"] != approved_ip:
+            raise ValueError("Destination no longer matches local approval.")
+        check()
+        return data
+
+    def leg(direction, rep, path):
+        args = arguments(plan, engine, path["destination"], direction)
+        if managed and engine.supports("--get-server-output"):
+            args.append("--get-server-output")
+        first = len(record["intervals"])
+        stream = "--json-stream" in args
+        reader = Stream(direction)
+        entry = {
+            "direction": direction,
+            "repetition": rep,
+            "args": args[1:],
+            "start": elapsed(),
+            "utc": utc(),
+            "path": path,
+        }
+        record["legs"].append(entry)
+
+        def stamp(point):
+            offset = entry.get("engine_start", entry["start"]) + plan.warmup
+            evidence = {}
+            if point["role"] == "receiver" and not point["omitted"]:
+                bound = entry.get("receiver_timing", {}).get(point["direction"])
+                if bound:
+                    offset = bound["origin"]
+                    evidence = {
+                        "timing_source": bound["method"],
+                        "timing_uncertainty_ms": bound["uncertainty_ms"],
+                    }
+            return {
+                **point,
+                **evidence,
+                "start": point["start"] + offset,
+                "end": point["end"] + offset,
+                "start_utc": (anchor + timedelta(seconds=point["start"] + offset)).isoformat(),
+                "end_utc": (anchor + timedelta(seconds=point["end"] + offset)).isoformat(),
+                "repetition": rep,
+            }
+
+        def feed(line):
+            entry["output_at"] = elapsed()
+            if stream:
+                points = reader.feed(line)
+                if reader.start and "engine_start" not in entry:
+                    entry["engine_start"] = elapsed()
+                    entry["engine_utc"] = utc()
+                for point in points:
+                    emit("interval", stamp(point))
+
+        phase("warm-up" if plan.warmup else "measured")
+        entry["launch_at"] = elapsed()
+        proc = Managed(args, feed).start()
+        observed = []
+        next_path = entry["start"] + 5
+        deadline = entry["start"] + plan.duration + plan.warmup + plan.timeout + 4
+        try:
+            while proc.poll() is None:
+                check()
+                now = elapsed()
+                if (
+                    phase_name == "warm-up"
+                    and now >= entry.get("engine_start", entry["start"]) + plan.warmup
+                ):
+                    phase("measured")
+                if now >= deadline:
+                    raise TimeoutError("Engine exceeded its deadline")
+                if now >= next_path:
+                    next_path = now + 5
+                    try:
+                        current = inspect_path(path["destination"], plan.port, plan.bind)
+                        observed.extend(
+                            path_warnings(path, path["source"], path["destination"], current)
+                        )
+                    except (OSError, ValueError):
+                        observed.append("Path unavailable during test.")
+                cancel.wait(0.045)
+        finally:
+            if proc.poll() is None:
+                proc.stop()
+            entry["exit"] = proc.wait()
+            entry["end"] = elapsed()
+            if proc.stderr:
+                record["warnings"].append(proc.stderr[:2048])
+            if proc.truncated:
+                record["warnings"].append("Engine output exceeded the capture limit.")
+            raw = proc.stdout
+            if sum(len(item["text"]) for item in record["raw"]) + len(raw) <= 16 << 20:
+                record["raw"].append(
+                    {
+                        "format": "ndjson" if stream else "json",
+                        "text": raw,
+                        "truncated": proc.truncated,
+                    }
+                )
+            else:
+                record["warnings"].append("Raw retention limit reached.")
+            record["intervals"].extend(stamp(i) for i in reader.intervals)
+        if proc.error:
+            raise ValueError(proc.error)
+        if proc.truncated:
+            raise ValueError("Incomplete engine output")
+        if not raw.strip():
+            raise ValueError(proc.stderr or "No engine output")
+        data = reader.finish() if stream else parse(json.loads(raw), direction)
+        entry["receiver_timing"] = receiver_bounds(entry, data["intervals"], plan.warmup)
+        if stream:
+            record["intervals"][first:] = [stamp(i) for i in data["intervals"]]
+        if not stream:
+            for point in data["intervals"]:
+                record["intervals"].append(stamp(point))
+                emit("interval", stamp(point))
+        if entry["exit"] != 0:
+            raise ValueError(proc.stderr or "Engine failed")
+        if not data["summaries"]:
+            raise ValueError("No final summary")
+        entry["observed"] = record["observed"] = d = data["observed"]
+        try:
+            current = inspect_path(plan.host, plan.port, plan.bind)
+        except (OSError, ValueError):
+            current = None
+            observed.append("Path unavailable after test.")
+        observed.extend(
+            path_warnings(path, d.get("source", ""), d.get("destination", ""), current)
+        )
+        record["warnings"] += list(dict.fromkeys(observed + data["warnings"]))
+        for item in data["summaries"]:
+            r = {**item, "repetition": rep}
+            record["summaries"].append(r)
+            emit("summary", r)
+        check()
+
+    try:
+        plan.validate()
+        check()
+        for direction in plan.legs:
+            arguments(plan, engine, plan.host, direction)
+        path = record["path"] = route()
+        emit("path", path)
+        if plan.dscp >= 0:
+            record["warnings"].append(
+                "DSCP requested only. Reverse marking and network treatment are unverified."
+            )
+        if plan.protocol == "UDP" and (not path.get("mtu") or plan.payload + 48 > path["mtu"]):
+            record["warnings"].append("Datagrams may fragment. End-to-end MTU is unknown.")
+        if not engine.supports("--connect-timeout"):
+            record["warnings"].append(
+                "Engine lacks connection timeout. Overall deadline applies."
+            )
+        if plan.probe:
+            try:
+                p = Probe(
+                    plan.probe,
+                    plan.bind,
+                    plan.probe_port,
+                    listener=(path["destination"], plan.port),
+                )
+                p.start(start, lambda: phase_name, lambda d: emit("sample", d))
+                probe = p
+            except (ValueError, OSError, RuntimeError) as exc:
+                record["warnings"].append(f"Latency unavailable. {exc}")
+        for rep in range(1, plan.repetitions + 1):
+            if rep > 1:
+                pause("cooldown", plan.cooldown)
+            pause("idle", plan.idle)
+            for direction in plan.legs:
+                path = route()
+                if before_load:
+                    before_load()
+                leg(direction, rep, path)
+            pause("recovery", plan.recovery)
+        phase("finalising")
+        record["outcome"] = "completed"
+    except Cancelled:
+        record["outcome"] = "cancelled"
+    except Exception as exc:
+        record["warnings"].append(str(exc) or type(exc).__name__)
+        record["outcome"] = (
+            "partial" if record["summaries"] or record["intervals"] else "invalid"
+        )
+    finally:
+        if probe:
+            record["latency"] = probe.stop()
+            record["warnings"] += record["latency"]["warnings"]
+        record.update(ended=utc(), elapsed=elapsed())
+        if cancel.is_set():
+            record["outcome"] = "cancelled"
+    return record

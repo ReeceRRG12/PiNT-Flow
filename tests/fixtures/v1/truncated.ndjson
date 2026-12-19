@@ -1,0 +1,3 @@
+{"event":"start","data":{"test_start":{"protocol":"TCP"}}}
+{"event":"interval","data":{"sum":{"start":0,"end":1,"seconds":1,"bytes":512,"sender":true}}}
+{"event":"end","data":{"sum_received":
