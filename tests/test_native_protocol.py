@@ -281,10 +281,8 @@ def test_stop_during_payload(reason, error):
 @pytest.mark.parametrize("failure", [False, True])
 def test_mac_frame_timer_is_one_shot_and_closed(monkeypatch, failure):
     from types import SimpleNamespace
-    from unittest.mock import MagicMock
 
-    timer = MagicMock()
-    timer.__enter__.return_value = timer
+    timer = Mock()
     timer.control.return_value = [SimpleNamespace(flags=4 if failure else 0)]
     apple = SimpleNamespace(
         kqueue=Mock(return_value=timer),
@@ -304,4 +302,4 @@ def test_mac_frame_timer_is_one_shot_and_closed(monkeypatch, failure):
             wait(0.005)
     apple.kevent.assert_called_once_with(1, filter=-7, flags=3, fflags=0x24, data=5_000_000)
     timer.control.assert_called_once_with(["tick"], 1, p.POLL)
-    timer.__exit__.assert_called_once()
+    timer.close.assert_called_once()

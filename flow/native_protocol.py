@@ -9,7 +9,7 @@ import ssl
 import struct
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
 # Network byte order. The TLS pin is verified before a client writes this request.
@@ -112,7 +112,7 @@ def frame_timer(guard):
     flags = getattr(select, "KQ_NOTE_NSECONDS", 0x04) | getattr(
         select, "KQ_NOTE_CRITICAL", 0x20
     )
-    with select.kqueue() as timer:
+    with closing(select.kqueue()) as timer:
 
         def wait(delay):
             event = select.kevent(
