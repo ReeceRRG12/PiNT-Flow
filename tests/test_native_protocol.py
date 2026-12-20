@@ -49,7 +49,6 @@ class Frames:
         return bytes(part)
 
 
-TOKEN = b"a" * 43
 ENDPOINTS = ("192.0.2.50", "192.0.2.51", 5202)
 TERMS = p.Terms("sequential", 2, 1_000_000)
 
@@ -57,7 +56,6 @@ TERMS = p.Terms("sequential", 2, 1_000_000)
 def hello(**changes):
     fields = dict(
         version=p.MAGIC,
-        token=TOKEN,
         client=b"\xc0\x00\x02\x32",
         server=b"\xc0\x00\x02\x33",
         port=5202,
@@ -74,7 +72,7 @@ def hello(**changes):
     "changes",
     [
         dict(version=b"PNTF\x02"),
-        dict(token=b"b" * 43),
+        dict(version=b"PNTF\x01"),
         dict(client=bytes(4)),
         dict(server=bytes(4)),
         dict(port=5201),
@@ -89,33 +87,33 @@ def hello(**changes):
 def test_no_load_or_approval_on_wrong_terms(changes):
     f = Frames(hello(**changes))
     with pytest.raises(ValueError):
-        p.serve(f.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+        p.serve(f.wire, ENDPOINTS, 1_000_000, 2, 5)
     assert not f.output
 
 
 def test_exact_terms_both_sides_and_fresh_approval():
     approval = b"Y" + p._TERMS.pack(*TERMS.fields())
     client = Frames(approval)
-    p.request(client.wire, TOKEN, ENDPOINTS, TERMS, 5)
+    p.request(client.wire, ENDPOINTS, TERMS, 5)
     assert client.output == hello() + b"G"
     server = Frames(client.output)
-    assert p.approve(server.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5) == TERMS
+    assert p.approve(server.wire, ENDPOINTS, 1_000_000, 2, 5) == TERMS
     assert server.output == approval
     for bad in (b"", b"N" + approval[1:], approval[:-1] + b"\x00"):
         client = Frames(bad)
         with pytest.raises((ValueError, ConnectionError)):
-            p.request(client.wire, TOKEN, ENDPOINTS, TERMS, 5)
+            p.request(client.wire, ENDPOINTS, TERMS, 5)
         assert client.output == hello()
     closed = Frames(hello())
     with pytest.raises(ConnectionError):
-        p.serve(closed.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+        p.serve(closed.wire, ENDPOINTS, 1_000_000, 2, 5)
     assert closed.output == approval
 
 
 def test_insufficient_server_lifetime_before_or_after_approval():
     f = Frames(hello(), lifetime=4)
     with pytest.raises(TimeoutError):
-        p.serve(f.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+        p.serve(f.wire, ENDPOINTS, 1_000_000, 2, 5)
     assert not f.output
     f = Frames(hello() + b"G", lifetime=5)
     receive = f.recv
@@ -127,7 +125,7 @@ def test_insufficient_server_lifetime_before_or_after_approval():
 
     f.recv = slow
     with pytest.raises(TimeoutError):
-        p.serve(f.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+        p.serve(f.wire, ENDPOINTS, 1_000_000, 2, 5)
     assert f.output == b"Y" + p._TERMS.pack(*TERMS.fields())
 
 

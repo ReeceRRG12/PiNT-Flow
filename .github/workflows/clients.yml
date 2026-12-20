@@ -1,0 +1,101 @@
+name: Flow IP test with Desktop and Beacon
+on:
+  push:
+    branches: ['release/0.4']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clients:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ReeceRRG12/PiNT-Desktop
+          ref: 064bb03d5cef5aabac6ecb0788924f1951f520b1
+          path: desktop
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ReeceRRG12/PiNT-Beacon
+          ref: 6a240ff9a3d0971512ac965a2ec7b4c89dde9eb2
+          path: beacon
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Check both clients ship the exact server engine
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          cmp desktop/vendor/pint_flow-*.whl beacon/vendor/pint_flow-*.whl
+          python -I - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          with ZipFile(next(Path("desktop/vendor").glob("pint_flow-*.whl"))) as wheel:
+              assert {n: wheel.read(n) for n in wheel.namelist() if n.startswith("flow/")} == {
+                  str(p): p.read_bytes() for p in Path("flow").rglob("*.py")
+              }
+          PY
+          cd desktop
+          python -m pip install -r requirements.txt pytest
+          cd ../beacon
+          python -m pip install -r requirements.txt
+          python -m pip check
+      - name: Exercise Desktop and Beacon controls and record exchange offline
+        env:
+          PINT_FLOW_OFFLINE: '1'
+        run: |
+          python -I -B scripts/check_interop_offline.py --desktop desktop --beacon beacon
+          (cd desktop && python -I -B scripts/check_flow_memory.py)
+          cd beacon
+          python -m pytest -q tests/test_flow.py tests/test_flow_control.py tests/test_flow_native.py
+          for suite in native import control analysis; do node "tests/flow_$suite.cjs"; done
+      - name: Test each production client against a fresh server on an isolated link
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          py=$(command -v python)
+          trap 'sudo ip netns del client || true; sudo ip netns del server || true' EXIT
+          sudo ip netns add client
+          sudo ip netns add server
+          sudo ip link add client netns client type veth peer name server netns server
+          sudo ip -n client addr add 192.0.2.50/24 dev client
+          sudo ip -n server addr add 192.0.2.51/24 dev server
+          for side in server client; do
+            sudo ip -n "$side" link set lo up
+            sudo ip -n "$side" link set "$side" up
+          done
+          run_side() {
+            local side="$1"
+            shift
+            sudo ip netns exec "$side" sudo -u "$(id -un)" env \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              timeout 45 "$py" -I -B scripts/check_clients_hosted.py "$@"
+          }
+          for app in desktop beacon; do
+            ready="$RUNNER_TEMP/$app-ready"
+            run_side server server "$ready" &
+            pid=$!
+            for i in {1..100}; do
+              if test -f "$ready"; then break; fi
+              kill -0 "$pid"
+              sleep 0.1
+            done
+            test -f "$ready"
+            run_side client "$app"
+            wait "$pid"
+          done

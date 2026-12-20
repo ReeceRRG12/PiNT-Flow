@@ -10,10 +10,16 @@ from . import native_io as io
 from . import native_protocol as protocol
 from . import network
 from .model import Plan, new_run, utc
-from .native_io import NAME, PORT, NativeServer, validate_invite
+from .native_io import NAME, PORT, NativeServer
 from .safety import require_live
 
-__all__ = ["NAME", "PORT", "NativeServer", "run_native", "validate_invite", "validate_plan"]
+__all__ = [
+    "NAME",
+    "PORT",
+    "NativeServer",
+    "run_ip",
+    "validate_plan",
+]
 
 
 def validate_plan(plan: Plan):
@@ -102,9 +108,8 @@ def _append(record, direction, report, terms, start, emit):
     emit("summary", summary)
 
 
-def _client(plan, invite, cancel, emit, *, endpoint_id=None, simulation=None):
+def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
     validate_plan(plan)
-    validate_invite(invite)
     simulated = simulation is not None
     record = new_run(plan, NAME, simulated=simulated)
     record["profile"] = NAME
@@ -142,7 +147,8 @@ def _client(plan, invite, cancel, emit, *, endpoint_id=None, simulation=None):
         )
         if not simulated and ipaddress.IPv4Address(plan.host).is_loopback:
             record["warnings"].append("Loopback bypasses the physical network.")
-        _, pin, token = invite.split(".")
+        if not simulated:
+            record["warnings"].append("IP test. Peer identity was not verified.")
         endpoints = (plan.bind, plan.host, plan.port)
 
         def verify():
@@ -156,8 +162,8 @@ def _client(plan, invite, cancel, emit, *, endpoint_id=None, simulation=None):
         guard.check(deadline)
         connection = (simulation if simulated else io.connect)(plan, path, guard, deadline)
         with connection as wire:
-            io.authenticate(wire, pin, deadline)
-            protocol.request(wire, token.encode(), endpoints, terms, deadline)
+            wire.perform(wire.tls.do_handshake, deadline)
+            protocol.request(wire, endpoints, terms, deadline)
             record["observed"] = dict(
                 source=plan.bind,
                 destination=plan.host,
@@ -188,6 +194,7 @@ def _client(plan, invite, cancel, emit, *, endpoint_id=None, simulation=None):
     return record
 
 
-def run_native(plan, invite, cancel, emit=lambda *_: None, *, endpoint_id=None):
+def run_ip(plan, cancel, emit=lambda *_: None, *, endpoint_id=None):
+    """Run one capped test against an explicitly selected, unverified IP peer."""
     require_live()
-    return _client(plan, invite, cancel, emit, endpoint_id=endpoint_id)
+    return _client(plan, cancel, emit, endpoint_id=endpoint_id)

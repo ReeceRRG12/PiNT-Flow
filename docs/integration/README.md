@@ -4,11 +4,23 @@ This guide covers the Flow producer, controller and portable result contracts. F
 
 ## Flow 0.4 engine choice
 
-[PiNT Flow TCP/1](../native.md) is the default for one native client and one native server. The session uses a private invitation and TCP 5202 by default. Both parties must support this protocol. The measurement connection and invitation are separate from `network.control/1`. Existing managed groups and stock peers use iPerf3. No engine fallback takes place.
+[PiNT Flow TCP/1](../native.md) is the default for one native client and one native server. Desktop and Beacon use `flow.native.run_ip` with a numeric IPv4 address and TCP 5202 by default. The Flow server must use **IP test** for this mode. Standalone Flow clients use the same test. It runs independently of `network.control/1`. Existing managed groups and stock peers use iPerf3. No engine fallback takes place.
 
 Native and stock results use [network.run/1](run-v1.schema.json). Identify the native engine by `engine` equal to `PiNT Flow TCP/1`. Keep `config.protocol` as `TCP`. Check the record source and outcome independently. Both a successful native simulation and an interrupted one have `source` equal to `simulated`. A live native run can be partial if only one direction completed. Keep results from different engines separate.
 
-The CLI defaults to native capabilities. The [headless guide](../headless.md#operation) covers private invitation handling, limits and status. Use `PINT_FLOW_OFFLINE=1` before starting the process for offline verification and review. An importer must never use a file to select an executable, supply an invitation or start a connection.
+The CLI defaults to native capabilities. The [headless guide](../headless.md#operation) covers IP tests, limits and status. Use `PINT_FLOW_OFFLINE=1` before starting the process for offline verification and review. An importer must never use a file to select an executable, supply an invitation or start a connection.
+
+## Check Flow, Desktop and Beacon offline
+
+From a Flow source checkout with the test dependencies installed, use trusted local copies of the matching Beacon and Desktop integration changes. The check imports the two file readers directly. It never runs an installed application or starts a listener.
+
+```sh
+python -I -B scripts/check_interop_offline.py \
+  --beacon /path/to/PiNT-Beacon \
+  --desktop /path/to/PiNT-Desktop
+```
+
+The script enables the offline hold and installs Flow’s Python audit guard before loading any product modules. It compares the schemas and saved simulation, runs a fresh simulation in memory, exports records through Desktop, then checks the original and returned JSON in Beacon and Flow. The cases also cover partial, cancelled, redacted and stock evidence. The readers must reject conflicting origins, private invitations, unsupported versions and invalid configuration. Imported settings must stay inert.
 
 ## Choose the boundary
 
@@ -35,7 +47,7 @@ python -m flow.cli --json server stop --instance bench
 
 Version advertises the supported contracts. Both doctor responses use `network.capabilities/1`. The native response includes application version, engine name, port, supported operations, one-client limit, live availability and a notice. With `--engine`, the response describes the stock engine path, version, discovered flags, control protocol and maximum managed client count. Gate features on actual flags. Missing engines and invalid arguments must leave offline evidence readable.
 
-Exit 0 means success, 1 execution error, 2 CLI syntax error and 3 inactive instance. Standard `network.server/1` status contains state, running, bind, port, mode, elapsed and remaining_s in seconds, client, error, example, addresses, limits and engine. The native CLI presents its invitation only on the controlling terminal. Status messages omit it. Inactive has just state and running plus schema. A persistent stock listener has null remaining_s. A timed or one-off host stops even mid-test at expiry. Preserve the final event because the next status query can report Inactive.
+Exit 0 means success, 1 execution error, 2 CLI syntax error and 3 inactive instance. Standard `network.server/1` status contains state, running, bind, port, mode, elapsed and remaining_s in seconds, client, error, example, addresses, limits and engine. Inactive has just state and running plus schema. A persistent stock listener has null remaining_s. A timed or one-off host stops even mid-test at expiry. Preserve the final event because the next status query can report Inactive.
 
 ```json
 {"schema":"network.server/1","state":"Inactive","running":false}
@@ -45,7 +57,7 @@ For multiple endpoints, select iPerf3 in Client on the controller and participat
 
 ## Authenticated control
 
-This section applies only to managed iPerf3 sessions. Native invitations and controller invitations are incompatible.
+This section applies only to managed iPerf3 sessions. Controller invitations do not apply to native IP tests.
 
 Keep the stock port pool separate from any native listener on the same host. For example, two managed clients starting at TCP 5201 also use TCP 5202, the default native port.
 

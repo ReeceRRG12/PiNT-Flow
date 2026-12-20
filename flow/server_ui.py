@@ -48,7 +48,6 @@ class ServerPage(QWidget):
         self.cancel = Event()
         self.addresses = []
         self.adapters = []
-        self.copied = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(16)
@@ -72,12 +71,11 @@ class ServerPage(QWidget):
 
         self.setup, setup = panel()
         root.addWidget(self.setup)
-        self.transport = combo([native.NAME, "iPerf3"])
+        self.transport = combo(["IP test", "iPerf3"])
         self.transport.setAccessibleName("Server engine")
         setup.addWidget(self.transport)
         self.bind = QComboBox()
         self.bind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.bind.addItem("127.0.0.1   ·   Loopback", "127.0.0.1")
         self.port = spin(1, 65535, native.PORT)
         self.mode = QComboBox()
         self.lifetime = spin(1, 300, 120, " s")
@@ -134,27 +132,6 @@ class ServerPage(QWidget):
             self.start.setToolTip(OFFLINE_NOTICE)
         setup.addWidget(self.start, 0, Qt.AlignRight)
 
-        self.invitation, invitation = panel()
-        root.addWidget(self.invitation)
-        invitation.addWidget(_label("Private invitation", "subtitle"))
-        self.invite = QLineEdit()
-        self.invite.setReadOnly(True)
-        self.invite.setEchoMode(QLineEdit.Password)
-        self.invite.setAccessibleName("One-use server invitation")
-        self.invite.setPlaceholderText("Available once this server is ready")
-        self.copy_invite = button("Copy invitation", self._copy_invite)
-        self.copy_invite.setEnabled(False)
-        row = QHBoxLayout()
-        row.addWidget(self.invite, 1)
-        row.addWidget(self.copy_invite)
-        invitation.addLayout(row)
-        invitation.addWidget(
-            _label(
-                "Share the invitation privately with one client. Copying puts it on your "
-                "clipboard. Start a new session for each test."
-            )
-        )
-
         self.example_panel, example = panel()
         root.addWidget(self.example_panel)
         example.addWidget(_label("Connect with stock iPerf3", "subtitle"))
@@ -190,9 +167,8 @@ class ServerPage(QWidget):
 
     def _switch(self):
         use_native = self.is_native
-        self._set_invite("")
+        self.bind.setCurrentIndex(-1)
         self.example_panel.setVisible(not use_native)
-        self.invitation.setVisible(use_native)
         self.native_limits.setVisible(use_native)
         self.advanced.setChecked(False)
         self.advanced.setVisible(not use_native)
@@ -252,11 +228,18 @@ class ServerPage(QWidget):
         entries = {"127.0.0.1": "Loopback", "::1": "Loopback"}
         for adapter in adapters:
             if adapter["up"]:
+                name, kind = adapter["name"], adapter.get("kind")
+                if kind and kind not in ("Unknown", name):
+                    name = f"{name} ({kind})"
                 for address in adapter["addresses"]:
-                    entries.setdefault(address, adapter["name"])
+                    entries.setdefault(address, name)
         self.addresses = list(entries)
+        if self.is_native:
+            self.bind.addItem("Select a LAN interface")
         for address, name in entries.items():
-            if self.is_native and ":" in address:
+            if self.is_native and (
+                ":" in address or address == "0.0.0.0" or ip_address(address).is_loopback
+            ):
                 continue
             self.bind.addItem(f"{address}   ·   {name}", address)
         if not self.is_native:
@@ -267,7 +250,6 @@ class ServerPage(QWidget):
         self._preview()
 
     def _preview(self):
-        address = ip_address(self.bind.currentData())
         reserved = self.is_native and self.port.value() == 5201
         self.start.setEnabled(not OFFLINE_NOTICE and not reserved)
         if reserved:
@@ -275,6 +257,11 @@ class ServerPage(QWidget):
                 f"Port 5201 is reserved for iPerf3. Use TCP {native.PORT} for PiNT Flow."
             )
             return
+        if self.bind.currentData() is None:
+            self.start.setEnabled(False)
+            self.exposure.setText("Choose the LAN address to enter on the client.")
+            return
+        address = ip_address(self.bind.currentData())
         if address.is_unspecified:
             exposure = f"All IPv{address.version} interfaces, including new ones."
             targets = [a for a in self.addresses if ip_address(a).version == address.version]
@@ -295,12 +282,11 @@ class ServerPage(QWidget):
         )
         if self.is_native:
             self.exposure.setText(
-                f"{exposure} One invited client on TCP {self.port.value()}. {expiry}"
+                f"Enter {address} in Desktop, Beacon or Flow (TCP {self.port.value()}). "
+                f"Any reachable client can take the one test slot. {expiry}"
             )
             return
-        self.exposure.setText(
-            f"{exposure} Any reachable iPerf3 client can test without pairing. {expiry}"
-        )
+        self.exposure.setText(f"{exposure} Any reachable iPerf3 client can test. {expiry}")
         self._examples(targets)
 
     def _examples(self, targets):
@@ -333,27 +319,11 @@ class ServerPage(QWidget):
         self.copy.setText("Copied")
         QTimer.singleShot(1200, self.copy, lambda: self.copy.setText("Copy command"))
 
-    def _copy_invite(self):
-        if self.invite.text():
-            QApplication.clipboard().setText(self.invite.text())
-            self.copied = True
-            self.copy_invite.setText("Copied")
-
-    def _set_invite(self, value):
-        if self.invite.text() == value:
-            return
-        if self.copied:
-            clipboard = QApplication.clipboard()
-            if clipboard.text() == self.invite.text():
-                clipboard.clear()
-            self.copied = False
-        self.invite.setText(value)
-        self.copy_invite.setEnabled(bool(value))
-        self.copy_invite.setText("Copy invitation")
-
     def _start(self):
         if OFFLINE_NOTICE:
             self.owner.notice(OFFLINE_NOTICE)
+            return
+        if not self.start.isEnabled():
             return
         engine = None if self.is_native else self.owner.stock_engine()
         if not self.is_native and not engine:
@@ -394,7 +364,6 @@ class ServerPage(QWidget):
             self.server.start()
 
     def _stop(self):
-        self._set_invite("")
         self.stop.setEnabled(False)
         self.state.setText("Stopping")
         self.cancel.set()
@@ -426,9 +395,6 @@ class ServerPage(QWidget):
         client = status.get("client") if active else None
         self.client.setText(f"Current client   {client}" if client else "No client connected")
         error = status.get("error") or str(self.task.exception() or "")
-        self._set_invite(
-            status.get("invite", "") if self.is_native and active and state == "Ready" else ""
-        )
         if active:
             if not self.is_native:
                 self._examples(status["addresses"])
@@ -446,7 +412,6 @@ class ServerPage(QWidget):
                 self.owner.notice(error)
 
     def shutdown(self):
-        self._set_invite("")
         self.timer.stop()
         self.cancel.set()
         if self.server:

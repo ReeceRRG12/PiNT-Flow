@@ -207,3 +207,41 @@ def test_simulated_and_invalid_nested_data(tmp_path):
     ):
         with pytest.raises(ValueError):
             validate({**data, **change})
+
+
+def test_native_simulation_is_portable_and_inert(tmp_path):
+    example = FIX.parents[1] / "flow-04-offline-example.json"
+    record = load(example)
+    assert record["engine"] == "PiNT Flow TCP/1"
+    assert record["source"] == record["outcome"] == "simulated"
+    assert [row["bytes"] for row in record["summaries"]] == [250_000, 248_750]
+    dest = tmp_path / "run.json"
+    export(record, dest, "json")
+    assert json.loads(dest.read_bytes()) == json.loads(example.read_bytes())
+    for status in ("cancelled", "partial", "failed"):
+        export({**record, "outcome": status}, dest, "json")
+        assert load(dest)["source"] == "simulated"
+
+
+def test_reject_private_invitations_and_contradictory_origin(tmp_path):
+    record = load(FIX.parents[1] / "flow-04-offline-example.json")
+    invitation = "PF1." + "0" * 64 + "." + "z" * 43
+    dest = tmp_path / "run.json"
+    for change in (
+        {"notes": "Do not export " + invitation},
+        {"extension": {invitation: 1}},
+        {"extension": [{"invite": "private"}]},
+        {"source": "live"},
+        {"source": "live", "outcome": "partial"},
+        {"source": "live", "outcome": "failed", "os": "unknown"},
+        {"source": "live", "outcome": "cancelled", "path": {}},
+        {"config": {**record["config"], "protocol": "UDP"}},
+    ):
+        altered = {**record, **change}
+        dest.write_text("unmodified")
+        with pytest.raises(ValueError):
+            export(altered, dest, "json")
+        assert dest.read_text() == "unmodified"
+        dest.write_text(json.dumps(altered))
+        with pytest.raises(ValueError):
+            load(dest)

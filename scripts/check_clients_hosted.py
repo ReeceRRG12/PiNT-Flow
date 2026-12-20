@@ -1,0 +1,110 @@
+"""Real client/server transfers, restricted to a dedicated pair of hosted Linux namespaces."""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE, SERVER = "192.0.2.50", "192.0.2.51"
+
+
+def verify_environment(side):
+    if (
+        not sys.platform.startswith("linux")
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or os.environ.get("PINT_FLOW_OFFLINE") == "1"
+        or (ROOT / ".local/offline-only").exists()
+        or not __debug__
+        or os.geteuid() == 0
+    ):
+        raise SystemExit("Requires the isolated GitHub-hosted integration job.")
+    import socket
+
+    import psutil
+
+    assert set(os.listdir("/sys/class/net")) == {"lo", side}
+    assert not any(
+        row.split()[1] == "00000000"
+        for row in Path("/proc/net/route").read_text().splitlines()[1:]
+    )
+    ips = [r.address for r in psutil.net_if_addrs()[side] if r.family == socket.AF_INET]
+    assert ips == [SERVER if side == "server" else SOURCE]
+
+
+def listen(ready):
+    # Use the checked-out server and the clients' installed wheel in separate processes.
+    sys.path.insert(0, str(ROOT))
+    from flow.native import NativeServer
+
+    server = NativeServer(SERVER, seconds=35)
+    server.start()
+    try:
+        status = server.status()
+        assert status["state"] == "Ready" and status["addresses"] == [SERVER]
+        assert status["port"] == 5202 and "invite" not in status
+        ready.touch(exist_ok=False)
+        while server.status()["running"]:
+            time.sleep(0.05)
+        status = server.status()
+        assert status["state"] == "Completed" and status["client"] == SOURCE, status
+        print("One IP test completed, listener closed.")
+    finally:
+        server.stop()
+
+
+def test_client(name):
+    sys.path.insert(0, str(ROOT / name))
+    if name == "desktop":
+        from network import flow_client, flow_path, flow_source
+
+        def current():
+            return flow_path.snapshot("client", native=True)
+
+        review = flow_source.prepare(current(), SOURCE, SERVER, "5202")
+        result = flow_client.NativeJob.server(review, current).run()
+        assert result.status == "completed" and result.adapter == "client", result.warnings
+        doc = result.native
+        assert [leg.receiver_mbps for leg in result.legs] == [
+            r["mbps"] for r in doc["summaries"]
+        ]
+    else:
+        from app import Desktop
+
+        beacon = Desktop(lab=True)
+        assert {"address": SOURCE, "interface": "client"} in beacon.flow_native_sources()
+        doc = beacon.flow_native_run(SOURCE, SERVER, 5202, 1, True, False)
+
+    assert doc["source"] == "live" and doc["outcome"] == "completed"
+    assert doc["engine"] == "PiNT Flow TCP/1"
+    assert doc["observed"] == {"source": SOURCE, "destination": SERVER, "port": 5202}
+    assert doc["path"]["interface"] == "client"
+    assert [r["direction"] for r in doc["summaries"]] == ["upload", "download"]
+    assert len(doc["intervals"]) == 4
+    for row in doc["summaries"]:
+        assert row["role"] == "receiver" and 0 < row["bytes"] <= 250_000
+        assert (
+            0 < row["mbps"]
+            and abs(row["mbps"] - 8 * row["bytes"] / row["seconds"] / 1e6) < 1e-5
+        )
+        print(
+            name,
+            row["direction"],
+            row["bytes"],
+            "received bytes,",
+            round(row["mbps"], 3),
+            "Mbps",
+        )
+
+
+if __name__ == "__main__":
+    target = sys.argv[1]
+    if target == "server":
+        verify_environment("server")
+        listen(Path(sys.argv[2]))
+    elif target in {"beacon", "desktop"}:
+        verify_environment("client")
+        test_client(target)
+    else:
+        raise SystemExit("Unknown test role.")

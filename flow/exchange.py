@@ -51,8 +51,10 @@ _BOUNDARIES = (
 _PHASES = ("idle", "measured", "warm-up", "cooldown", "recovery", "finalising", "setup")
 _CONFIG = tuple(Plan.__dataclass_fields__)
 _SENSITIVE = re.compile(
-    r"(?:credential|passw|secret|pairing|private_key|token|invitation|certificate)", re.I
+    r"(?:credential|passw|secret|pairing|private_key|token|invitation|^invite$|certificate)",
+    re.I,
 )
+_INVITATION = re.compile(r"PF1\.[a-f0-9]{64}\.[A-Za-z0-9_-]{43}")
 
 
 def _check(ok, field: str) -> None:
@@ -94,6 +96,7 @@ def _tree(value, depth=0):
                 isinstance(key, str)
                 and len(key) <= 128
                 and not _SENSITIVE.search(key)
+                and not _INVITATION.search(key)
                 and key.casefold() != "raw",
                 "field name",
             )
@@ -105,6 +108,8 @@ def _tree(value, depth=0):
             _tree(child, depth + 1)
     elif isinstance(value, str):
         _check(len(value) <= 65536 and "\x00" not in value, "text")
+        if _INVITATION.search(value):
+            raise ValueError("Remove private invitations from performance evidence.")
         value.encode("utf-8")
     elif type(value) in (int, float):
         _check(-1e20 <= value <= 1e20, "finite number")
@@ -239,6 +244,10 @@ def validate(r: dict) -> None:
         "outcome",
     )
     _check(isinstance(r.get("engine"), str), "engine version")
+    _check(
+        r["outcome"] != "simulated" or r["source"] == "simulated",
+        "simulated source",
+    )
     _check(isinstance(r.get("redacted", False), bool), "redaction flag")
     for key in ("app", "profile", "label", "notes", "host", "os", "beacon_code"):
         _check(key not in r or isinstance(r[key], str), key)
@@ -271,6 +280,11 @@ def validate(r: dict) -> None:
     )
     for key in ("path", "observed"):
         _check(key not in r or isinstance(r[key], dict), key)
+    if r["engine"] == "PiNT Flow TCP/1":
+        _check(r["config"].get("protocol") != "UDP", "native TCP protocol")
+        # Failed and interrupted simulations have ordinary failure outcomes.
+        if r.get("os") == "In memory" or r.get("path", {}).get("kind") == "Simulation":
+            _check(r["source"] == "simulated", "simulated source")
     for key in ("legs", "phases", "warnings"):
         _check(
             isinstance(r.get(key, []), list)

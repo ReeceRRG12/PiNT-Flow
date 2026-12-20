@@ -1,6 +1,6 @@
 # Headless host
 
-PiNT Flow 0.4 provides a native TCP client and single-session server. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
+This revision of PiNT Flow 0.4 provides a native TCP client and single-session server by IPv4 address. Use matching IP test builds at both ends. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
 
 ## Offline installation from source
 
@@ -30,7 +30,7 @@ pint-flow-host --json simulate
 * `simulate` runs a fixed example in memory. Success gives `source` and `outcome` both set to `simulated`. History stays unchanged.
 * `interfaces` lists local addresses and adapters. Keep identifying details private.
 
-Set `PINT_FLOW_OFFLINE=1` before launching Flow to block live sessions, loopback tests, pairing and iPerf3 execution. The same setting applies to desktop and CLI processes on macOS, Windows and Linux. Check that `doctor` reports `live` as `false` in that environment.
+Set `PINT_FLOW_OFFLINE=1` before launching Flow to block live sessions, loopback tests and iPerf3 execution. The same setting applies to desktop and CLI processes on macOS, Windows and Linux. Check that `doctor` reports `live` as `false` in that environment.
 
 Source checkouts can also have a local offline restriction. Check the native doctor’s `notice` field before attempting live operation.
 
@@ -38,21 +38,19 @@ Source checkouts can also have a local offline restriction. Check the native doc
 
 The following commands use real loopback sockets on one machine. They exercise the two endpoints without measuring a physical link. For a LAN test, use two authorised computers. Replace the first bind and the client host with the server’s assigned IPv4 address. Replace the client bind with the client’s own IPv4 address. Choose the same TCP port on both sides.
 
-In a private, unrecorded terminal start the server in the foreground.
+Only use a trusted network. The IP test does not verify peer identity. Any reachable native client can use the session within the server limits. Start the server in the foreground.
 
 ```sh
 pint-flow-host --json server start --instance bench --bind 127.0.0.1 --port 5202
 ```
 
-Wait for **Ready**. The one-use invitation appears only on the controlling terminal. A native server requires access to a private `/dev/tty`. The public JSON and local status socket omit the invitation. Transfer it privately and keep it out of command arguments, environment variables, shell history and logs.
-
-In the second terminal start the client. Paste the invitation at the hidden prompt.
+Wait for **Ready**. In the second terminal start the client with the matching server address and port.
 
 ```sh
 pint-flow-host --json client --host 127.0.0.1 --bind 127.0.0.1 --port 5202
 ```
 
-The client accepts a single invitation line from a private input pipe when standard input is non-interactive. Check the resulting `network.run/1` record for `outcome`, observed endpoints, receiver figures and warnings. The CLI writes the record to standard output. Preserve it privately if needed.
+Neither command needs interactive input. Check the resulting `network.run/1` record for `outcome`, observed endpoints, receiver figures and warnings. The CLI writes the record to standard output. Preserve it privately if needed.
 
 | Setting | Default | Options |
 | --- | --- | --- |
@@ -61,7 +59,7 @@ The client accepts a single invitation line from a private input pipe when stand
 | Mbps per direction | 1 | Client `--rate` and server `--max-rate-mbps` from 0.1 to 100 |
 | Listener lifetime | 120 seconds | Server `--seconds` from 1 to 300, including active transfers |
 
-The server accepts one connection and enforces both limits. A failed pairing, expiry or separate TCP connection check can consume the session. Start a fresh listener for another attempt. See [native operation and evidence](native.md).
+The server accepts one connection and enforces both limits. A failed handshake, expiry or separate TCP connection check can consume the session. Start a fresh listener for another attempt. See [native operation and evidence](native.md).
 
 ## Status and stop
 
@@ -89,4 +87,4 @@ Connect with a standard iPerf3 client or select **iPerf3** in the Flow desktop c
 
 For a [managed group](managed.md), choose iPerf3 in Client before opening Advanced or Controller. The wired host uses `join` with an explicit engine. Keep the controller port and test ports separate. Protect stock ports independently.
 
-The optional [systemd example](../packaging/flow.service) runs a persistent stock server on loopback. It requires the specified account, paths and iPerf3 installation. Review those settings and the listener exposure before using it. Installation of the wheel does not install or enable the service. The native invitation requires an interactive server terminal.
+The optional [systemd example](../packaging/flow.service) runs a persistent stock server on loopback. It requires the specified account, paths and iPerf3 installation. Review those settings and the listener exposure before using it. Installation of the wheel does not install or enable the service.

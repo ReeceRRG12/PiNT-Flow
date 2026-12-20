@@ -19,8 +19,6 @@ from flow.model import Plan
 SOURCE, HOST = "192.0.2.50", "192.0.2.51"
 PLAN = Plan(host=HOST, bind=SOURCE, port=native.PORT, duration=2, rate=1)
 PIN = hashlib.sha256(b"server").hexdigest()
-TOKEN = "x" * 43
-INVITE = f"PF1.{PIN}.{TOKEN}"
 
 
 @pytest.fixture
@@ -67,7 +65,7 @@ def transport(monkeypatch):
 def check_failure(result):
     assert result["outcome"] == "failed" and not result["summaries"]
     assert result["phases"][0]["name"] == "setup" and len(result["phases"]) == 1
-    assert PIN not in json.dumps(result) and TOKEN not in json.dumps(result)
+    assert PIN not in json.dumps(result)
 
 
 @pytest.mark.parametrize(
@@ -76,7 +74,7 @@ def check_failure(result):
 def test_mac_permission_or_route_failure_does_not_retry(transport, response):
     sock, context, _ = transport
     sock.connect_ex.return_value = response
-    result = native.run_native(PLAN, INVITE, threading.Event())
+    result = native.run_ip(PLAN, threading.Event())
     check_failure(result)
     assert "Local Network" in result["warnings"][-1]
     network.bind_device.assert_called_once_with(sock, "en0", SOURCE)
@@ -111,7 +109,7 @@ def test_pending_connection_never_moves_to_measurement(transport, monkeypatch, r
         return [], [sock], []
 
     monkeypatch.setattr(io.select, "select", select)
-    result = native.run_native(PLAN, INVITE, cancel)
+    result = native.run_ip(PLAN, cancel)
     if reason == "cancel":
         assert result["outcome"] == "cancelled"
     else:
@@ -121,22 +119,12 @@ def test_pending_connection_never_moves_to_measurement(transport, monkeypatch, r
     sock.__exit__.assert_called_once()
 
 
-def test_wrong_pin_withholds_ticket_and_load(transport):
-    sock, context, tls = transport
-    tls.getpeercert.return_value = b"unexpected identity"
-    result = native.run_native(PLAN, INVITE, threading.Event())
-    check_failure(result)
-    assert "identity" in result["warnings"][-1]
-    tls.send.assert_not_called()
-    context.wrap_socket.return_value.__exit__.assert_called_once()
-    sock.__exit__.assert_called_once()
-
-
 def test_rejected_terms_never_send_payload(transport):
     _, _, tls = transport
     tls.send.side_effect = lambda data: len(data)
     tls.recv.return_value = b"N" + bytes(protocol._TERMS.size)
-    result = native.run_native(PLAN, INVITE, threading.Event())
+    result = native.run_ip(PLAN, threading.Event())
+    tls.getpeercert.assert_not_called()
     check_failure(result)
     tls.send.assert_called_once()
     assert len(tls.send.call_args.args[0]) == protocol._REQUEST.size
@@ -155,7 +143,7 @@ def test_new_listener_failure_retires_ticket(monkeypatch, transport, fault):
     with pytest.raises(OSError):
         server.start()
     status = server.status()
-    assert status["state"] == "Failed" and not status["running"] and not status["invite"]
+    assert status["state"] == "Failed" and not status["running"] and "invite" not in status
     if fault != "identity":
         sock.close.assert_called_once()
     server.stop()
@@ -187,7 +175,7 @@ def test_server_cancellation_during_startup(transport, monkeypatch):
     socket.socket.assert_not_called()
 
 
-def test_one_invite_consumed_even_for_failed_handshake(transport, monkeypatch):
+def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
     listener, context, tls = transport
     server = native.NativeServer(SOURCE)
     connection = MagicMock()
@@ -203,7 +191,7 @@ def test_one_invite_consumed_even_for_failed_handshake(transport, monkeypatch):
     monkeypatch.setattr(io.select, "select", accept)
 
     def fail():
-        assert not server.status()["invite"] and server.status()["state"] == "Pairing"
+        assert "invite" not in server.status() and server.status()["state"] == "Handshake"
         listener.__exit__.assert_called_once()
         raise ssl.SSLError("Handshake terminated")
 
@@ -211,11 +199,11 @@ def test_one_invite_consumed_even_for_failed_handshake(transport, monkeypatch):
     server.start()
     status = server.status()
     assert status["state"] == "Ready"
-    native.validate_invite(status["invite"])
+    assert "invite" not in status
     can_accept.set()
     server._thread.join(1)
     status = server.status()
-    assert status["state"] == "Failed" and not status["running"] and not status["invite"]
+    assert status["state"] == "Failed" and not status["running"] and "invite" not in status
     assert "Handshake terminated" in status["error"]
     listener.accept.assert_called_once()
     tls.send.assert_not_called()
@@ -243,7 +231,7 @@ def test_listener_expiry_releases_resources(transport, monkeypatch):
     server._thread.join(1)
     listener.accept.assert_not_called()
     listener.__exit__.assert_called_once()
-    assert server.status()["state"] == "Expired" and not server.status()["invite"]
+    assert server.status()["state"] == "Expired" and "invite" not in server.status()
 
 
 def test_stop_ready_is_idempotent(transport, monkeypatch):
@@ -256,12 +244,12 @@ def test_stop_ready_is_idempotent(transport, monkeypatch):
 
     monkeypatch.setattr(io.select, "select", idle)
     server.start()
-    assert server.status()["invite"]
+    assert server.status()["state"] == "Ready"
     server.stop()
     server.stop()
     listener.accept.assert_not_called()
     listener.__exit__.assert_called_once()
-    assert server.status()["state"] == "Stopped" and not server.status()["invite"]
+    assert server.status()["state"] == "Stopped" and "invite" not in server.status()
 
 
 @pytest.mark.parametrize(
@@ -294,23 +282,14 @@ def test_stop_ready_is_idempotent(transport, monkeypatch):
 )
 def test_no_socket_for_invalid_plans(transport, change):
     with pytest.raises(ValueError):
-        native.run_native(replace(PLAN, **change), INVITE, threading.Event())
-    socket.socket.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "invite", [None, "", INVITE[4:], INVITE + "\n", INVITE[:-1], "x" * 4096]
-)
-def test_invalid_invitation_rejected_before_connection(transport, invite):
-    with pytest.raises(ValueError):
-        native.run_native(PLAN, invite, threading.Event())
+        native.run_ip(replace(PLAN, **change), threading.Event())
     socket.socket.assert_not_called()
 
 
 def test_connected_socket_loses_device_scope(transport):
     sock, context, _ = transport
     sock.getsockopt.return_value = 5
-    result = native.run_native(PLAN, INVITE, threading.Event())
+    result = native.run_ip(PLAN, threading.Event())
     check_failure(result)
     context.wrap_socket.assert_not_called()
     assert "did not retain" in result["warnings"][-1]
@@ -319,7 +298,7 @@ def test_connected_socket_loses_device_scope(transport):
 def test_refusal_is_not_reported_as_permission_failure(transport):
     sock, context, _ = transport
     sock.connect_ex.return_value = errno.ECONNREFUSED
-    result = native.run_native(PLAN, INVITE, threading.Event())
+    result = native.run_ip(PLAN, threading.Event())
     check_failure(result)
     assert "Local Network" not in result["warnings"][-1]
     assert str(errno.ECONNREFUSED) in result["warnings"][-1]
@@ -331,7 +310,7 @@ def test_missing_ready_does_not_claim_measurement(transport):
     terms = protocol.Terms("upload", 2, 1_000_000)
     tls.send.side_effect = lambda data: len(data)
     tls.recv.side_effect = [b"Y" + protocol._TERMS.pack(*terms.fields()), b""]
-    result = native.run_native(PLAN, INVITE, threading.Event())
+    result = native.run_ip(PLAN, threading.Event())
     check_failure(result)
     assert tls.send.call_count == 2
 

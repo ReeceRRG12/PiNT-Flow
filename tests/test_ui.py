@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QPushButton
 
 from flow import client_ui, controller_ui, desktop, engine, native, server_ui
 from flow.desktop import Window
@@ -20,8 +20,14 @@ def offline_ui(monkeypatch, notice="Offline test"):
     """Isolate every UI test double from the host's interfaces and live operations."""
     for module in (client_ui, controller_ui, desktop, server_ui):
         monkeypatch.setattr(module, "OFFLINE_NOTICE", notice)
-    for module in (client_ui, desktop, server_ui):
-        monkeypatch.setattr(module, "interfaces", lambda: [])
+    monkeypatch.setattr(desktop, "interfaces", lambda: [])
+    for module, address in ((client_ui, "192.0.2.50"), (server_ui, "192.0.2.51")):
+        adapters = [
+            dict(name="en0", up=True, kind="Wi-Fi", addresses=[address]),
+            dict(name="lo0", up=True, addresses=["127.0.0.1", "::1"]),
+            dict(name="en1", up=False, addresses=["192.0.2.49"]),
+        ]
+        monkeypatch.setattr(module, "interfaces", lambda rows=adapters: rows)
 
 
 def wait_for(app, condition):
@@ -50,21 +56,33 @@ def test_desktop(tmp_path, monkeypatch):
         assert w.engine is None and client.check is None and not server.server
         assert client.is_native and server.is_native
         assert client.plan() == Plan(
-            port=native.PORT, bind="127.0.0.1", direction="sequential", rate=1, duration=2
+            host="", port=native.PORT, direction="sequential", rate=1, duration=2
         )
         assert (server.port.value(), server.lifetime.value()) == (native.PORT, 120)
-        assert server.bind.findData("0.0.0.0") < 0 and server.bind.findData("::1") < 0
+        wait_for(app, lambda: server.scan is None)
+        for page in (client, server):
+            assert [page.transport.itemText(i) for i in range(page.transport.count())] == [
+                "IP test",
+                "iPerf3",
+            ]
+            assert page.bind.currentData() is None and page.bind.count() == 2
+            assert "Wi-Fi" in page.bind.itemText(1)
+            assert page.bind.findData("127.0.0.1") < 0
+            assert page.bind.findData("0.0.0.0") < 0 and page.bind.findData("::1") < 0
+        client.host.setText("192.0.2.51")
+        client.bind.setCurrentIndex(1)
+        server.bind.setCurrentIndex(1)
         assert not client.start.isEnabled() and not server.start.isEnabled()
         assert (
             not w.controller.listen.isEnabled() and not w.controller.connect_button.isEnabled()
         )
-        assert client.invite.echoMode() == server.invite.echoMode() == QLineEdit.Password
-        assert client.inspect_button.isEnabled() and not client.invite.isEnabled()
+        assert client.inspect_button.isEnabled()
         client.transport.setCurrentText("iPerf3")
         server.transport.setCurrentText("iPerf3")
         assert client.port.value() == server.port.value() == 5201
         assert not client.inspect_button.isEnabled() and not client.start.isEnabled()
         assert not server.start.isEnabled() and server.mode.currentData() == "timed"
+        assert server.bind.currentData() == "127.0.0.1"
         assert server.bind.findData("0.0.0.0") >= 0
         assert w.stock_engine() is None
         assert not client.is_native and not server.is_native
@@ -91,9 +109,9 @@ def test_simulation_and_source_preview_are_offline(tmp_path, monkeypatch, outcom
         return dict(
             source=bind,
             destination=host,
-            interface="lo0",
+            interface="en0",
             family="IPv4",
-            kind="Loopback",
+            kind="Unknown",
             warnings=["No connection"],
         )
 
@@ -114,9 +132,13 @@ def test_simulation_and_source_preview_are_offline(tmp_path, monkeypatch, outcom
     w = Window()
     try:
         assert not calls
+        w.client.host.setText("192.0.2.51")
+        w.client.bind.setCurrentIndex(w.client.bind.findData("192.0.2.50"))
+        assert not calls
         w.client.inspect_button.click()
         wait_for(app, lambda: "No connection" in w.client.path.text())
-        assert calls == [("127.0.0.1", native.PORT, "127.0.0.1")]
+        assert calls == [("192.0.2.51", native.PORT, "192.0.2.50")]
+        assert "Wi-Fi" in w.client.path.text()
         w.client.demo.click()
         wait_for(app, lambda: w.client.demo.isEnabled())
         assert w.client.state.text() == label
@@ -168,17 +190,16 @@ def test_rate_limits_and_history_stay_with_chosen_engine(tmp_path, monkeypatch):
         w.reuse(record)
         assert not c.is_native and c.plan() == stock
         assert w.engine is None and not c.start.isEnabled()
-        c.transport.setCurrentText(native.NAME)
+        c.transport.setCurrentText("IP test")
         assert c.is_native and c.plan() == first
     finally:
         w.close()
         app.processEvents()
 
 
-def test_native_ticket_and_history_with_inert_peer(tmp_path, monkeypatch):
+def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch):
     offline_ui(monkeypatch, notice="")
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
-    private = "private-invitation-double"
     calls = []
 
     class Listener:
@@ -193,16 +214,16 @@ def test_native_ticket_and_history_with_inert_peer(tmp_path, monkeypatch):
                 "state": "Ready" if self.running else "Stopped",
                 "running": self.running,
                 "engine": native.NAME,
-                "invite": private,
-                "client": "" if self.running else "127.0.0.1",
+                "client": "" if self.running else "192.0.2.50",
                 "limits": ["One session"],
             }
 
         def stop(self):
             self.running = False
 
-    def measure(plan, invite, cancel, emit, *, endpoint_id):
-        assert invite == private and not cancel.is_set()
+    def measure(plan, cancel, emit, *, endpoint_id):
+        assert not cancel.is_set()
+        assert (plan.bind, plan.host, plan.port) == ("192.0.2.50", "192.0.2.51", native.PORT)
         result = new_run(plan, SimpleNamespace(version=native.NAME))
         result.update(
             endpoint_id=endpoint_id, ended=result["started"], elapsed=0, outcome="cancelled"
@@ -210,8 +231,7 @@ def test_native_ticket_and_history_with_inert_peer(tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(native, "NativeServer", Listener)
-    monkeypatch.setattr(native, "validate_invite", lambda _: None)
-    monkeypatch.setattr(native, "run_native", measure)
+    monkeypatch.setattr(native, "run_ip", measure)
     monkeypatch.setattr(
         desktop, "discover", lambda _: pytest.fail("Unexpected stock discovery")
     )
@@ -219,31 +239,39 @@ def test_native_ticket_and_history_with_inert_peer(tmp_path, monkeypatch):
     w = Window()
     try:
         client, server = w.client, w.server
+        wait_for(app, lambda: server.scan is None)
+        assert not server.start.isEnabled() and not client.start.isEnabled()
+        server.start.click()
+        assert not calls and server.task is None
+        server.bind.setCurrentIndex(server.bind.findData("192.0.2.51"))
         server.port.setValue(5201)
         assert not server.start.isEnabled() and "reserved" in server.exposure.text()
         server.port.setValue(native.PORT)
         server.start.click()
-        wait_for(app, lambda: server.copy_invite.isEnabled())
+        wait_for(app, lambda: server.state.text() == "Ready")
         assert calls == [
             dict(
-                bind="127.0.0.1", port=native.PORT, seconds=120, max_duration=2, max_rate_mbps=1
+                bind="192.0.2.51",
+                port=native.PORT,
+                seconds=120,
+                max_duration=2,
+                max_rate_mbps=1,
             )
         ]
-        assert private not in server.detail.text()
-        client.invite.setText(server.invite.text())
+        assert "192.0.2.51" in server.exposure.text()
+        client.host.setText("192.0.2.51")
+        assert not client.start.isEnabled()
+        client.bind.setCurrentIndex(client.bind.findData("192.0.2.50"))
+        assert client.start.isEnabled()
         client.start.click()
-        assert not client.invite.text()
         wait_for(app, lambda: client.start.isEnabled())
         assert client.state.text() == "Cancelled", client.detail.text()
         record = w.store.read(client.last["id"])
-        assert private not in str(record) and record["engine"] == native.NAME
+        assert record["engine"] == native.NAME and record["config"] == asdict(client.plan())
         server.stop.click()
-        assert not server.invite.text() and not server.copy_invite.isEnabled()
         wait_for(app, lambda: server.start.isEnabled())
         assert server.client.text() == "No client connected"
-        client.invite.setText(private)
         client.transport.setCurrentText("iPerf3")
-        assert not client.invite.text()
         w.reuse(record)
         assert not client.is_native
         assert "Select" in w.statusBar().currentMessage()
@@ -362,15 +390,19 @@ def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
         window.show()
         client, server = window.client, window.server
         assert client.is_native and server.is_native and window.engine is None
-        server.port.setValue(port)
-        client.port.setValue(port)
+        wait_for(app, lambda: server.scan is None)
+        # Only this hosted fixture offers loopback in the LAN selectors.
+        for page in (client, server):
+            page.bind.addItem("Loopback", "127.0.0.1")
+            page.bind.setCurrentIndex(page.bind.findData("127.0.0.1"))
+            page.port.setValue(port)
+        client.host.setText("127.0.0.1")
         assert server.bind.currentData() == "127.0.0.1"
         assert client.plan() == Plan(
             port=port, bind="127.0.0.1", rate=1, duration=2, direction="sequential"
         )
         server.start.click()
-        wait_for(app, lambda: server.copy_invite.isEnabled())
-        client.invite.setText(server.invite.text())
+        wait_for(app, lambda: server.state.text() == "Ready")
         client.start.click()
         deadline = time.monotonic() + 14
         while not client.start.isEnabled() and time.monotonic() < deadline:
@@ -379,9 +411,8 @@ def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
         assert client.state.text() == "Completed", client.detail.text()
         wait_for(app, lambda: server.start.isEnabled())
         assert server.state.text() == "Completed"
-        assert not server.invite.text() and not client.invite.text()
         run = window.store.read(client.last["id"])
-        assert run["engine"] == native.NAME and "PF1." not in str(run)
+        assert run["engine"] == native.NAME
         assert [s["direction"] for s in run["summaries"]] == ["upload", "download"]
         assert all(0 < s["bytes"] <= 250_000 for s in run["summaries"])
     finally:

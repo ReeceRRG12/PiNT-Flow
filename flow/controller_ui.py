@@ -38,7 +38,7 @@ class ControllerPage(QWidget):
         layout.addWidget(
             label(
                 "Managed sessions use iPerf3. Choose iPerf3 in Client to set the plan. "
-                "For an invited PiNT Flow test, use Client and Server directly.",
+                "For an IP test, use Client and Server directly.",
                 "muted",
                 True,
             )

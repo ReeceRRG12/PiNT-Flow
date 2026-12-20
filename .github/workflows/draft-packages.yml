@@ -1,5 +1,7 @@
-name: Verify Linux and build Windows for a draft
+name: Verify Linux and Windows packages
 on:
+  push:
+    branches: ['release/0.4']
   workflow_dispatch:
     inputs:
       release_id:

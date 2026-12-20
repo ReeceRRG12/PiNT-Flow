@@ -1,6 +1,6 @@
 # PiNT Flow 0.4 | Headless Linux host
 
-The default **PiNT Flow TCP/1** client and server use one rate-limited connection with a private invitation. Native operation needs no iPerf3 installation, GUI, system service or other PiNT application. Choose a separate trusted iPerf3 installation for stock servers and managed groups.
+The default **PiNT Flow TCP/1** client and server use one rate-limited connection to the selected IPv4 address. Native operation needs no iPerf3 installation, GUI, system service or other PiNT application. Choose a separate trusted iPerf3 installation for stock servers and managed groups.
 
 This archive targets Debian and Ubuntu on x86-64 and ARM64, including 64-bit Raspberry Pi OS. The Python wheel is architecture-independent. Its runtime dependencies must match the target machine. Physical hardware and LAN verification remain separate.
 
@@ -31,7 +31,7 @@ pint-flow-host --json simulate
 
 Look for version `0.4`, engine `PiNT Flow TCP/1` and a result with both `source` and `outcome` set to `simulated`. Set `PINT_FLOW_OFFLINE=1` before launch to block live operation, including loopback. In that environment the native doctor reports `live` as `false`.
 
-For a live test, follow the [two-terminal walkthrough](docs/headless.md#native-test-in-two-terminals). Start with TCP 5202, one private invitation, a 120-second server lifetime and 1 Mbps for two seconds each way. The native server requires a private terminal. The client accepts the invitation at a hidden prompt. Keep credentials out of arguments and logs.
+For a live test, follow the [two-terminal walkthrough](docs/headless.md#native-test-in-two-terminals). Start with TCP 5202, a 120-second server lifetime and 1 Mbps for two seconds each way. Use a trusted network. Any reachable client can take the single connection. If replacing an earlier 0.4 wheel, install in a fresh virtual environment.
 
 See the [native protocol](docs/native.md) for limits and [stock iPerf3 setup](docs/headless.md#optional-stock-iperf3) for compatibility. The sample systemd unit targets an optional stock server. The wheel leaves it inactive.
 

@@ -114,7 +114,7 @@ class Client(QWidget):
         self.layout_box = layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
-        self.host = QLineEdit("127.0.0.1")
+        self.host = QLineEdit()
         self.port = spin(1, 65535, native.PORT)
         self.bind = combo([])
         self.bind.setMinimumWidth(164)
@@ -128,7 +128,7 @@ class Client(QWidget):
             for addr in nic["addresses"]
         }
         self.setup, self.form = panel()
-        self.transport = combo([native.NAME, "iPerf3"])
+        self.transport = combo(["IP test", "iPerf3"])
         self.transport.setAccessibleName("Client engine")
         self.saved = window.store.profiles()
         self.profile = combo(list(DEFAULTS) + [k for k in self.saved if k not in DEFAULTS])
@@ -179,12 +179,6 @@ class Client(QWidget):
         self.native_rate = spin(0.1, 100.0, 1.0, " Mbps")
         self.native_rate.setDecimals(6)
         self.native_rate.setSingleStep(0.1)
-        self.invite = QLineEdit()
-        self.invite.setEchoMode(QLineEdit.Password)
-        self.invite.setPlaceholderText("Paste the one-use invitation from Server")
-        if OFFLINE_NOTICE:
-            self.invite.setEnabled(False)
-            self.invite.setPlaceholderText("Live invitations are disabled in offline mode")
         options.addLayout(
             row(
                 field("Direction", self.native_direction),
@@ -192,12 +186,11 @@ class Client(QWidget):
                 field("Rate limit", self.native_rate),
             )
         )
-        options.addLayout(field("Private invitation", self.invite))
         options.addWidget(
             label(
-                "Choose the server’s IPv4 address and your local source. "
-                "Use one TCP stream and stay within the server limits. "
-                "For stock servers or UDP, select iPerf3.",
+                "On the other computer, open Server and start an IP test. "
+                "Keep your rate and duration within its limits. Use a trusted network. "
+                "The IP test does not verify the other computer’s identity.",
                 "muted",
                 True,
             )
@@ -292,7 +285,6 @@ class Client(QWidget):
         self.native_direction.currentIndexChanged.connect(self.preview)
         self.native_duration.valueChanged.connect(self.preview)
         self.native_rate.valueChanged.connect(self.preview)
-        self.start.setEnabled(not OFFLINE_NOTICE)
         if OFFLINE_NOTICE:
             self.start.setToolTip(OFFLINE_NOTICE)
         self._switch()
@@ -309,7 +301,6 @@ class Client(QWidget):
 
     def _switch(self):
         use_native = self.is_native
-        self.invite.setText("")
         self.chart.clear()
         self.state.setText("Offline" if OFFLINE_NOTICE else "Ready")
         self.result.setText("Awaiting first test")
@@ -325,19 +316,21 @@ class Client(QWidget):
         self.profile.setVisible(not use_native)
         self.inspect_button.setEnabled(use_native or not OFFLINE_NOTICE)
         self.inspect_button.setText("Check source" if use_native else "Check path")
+        self.host.setPlaceholderText("Server IPv4" if use_native else "IP address or hostname")
+        if use_native:
+            self.host.clear()
+        elif not self.host.text():
+            self.host.setText("127.0.0.1")
         self.bind.blockSignals(True)
         self.bind.clear()
-        if not use_native:
-            self.bind.addItem("Automatic route")
+        self.bind.addItem("Select a LAN interface" if use_native else "Automatic route")
         for (name, addr), kind in self.sources.items():
-            if use_native and ":" in addr:
+            if use_native and (
+                ":" in addr or addr == "0.0.0.0" or ip_address(addr).is_loopback
+            ):
                 continue
             device = f"{name} ({kind})" if kind and kind not in ("Unknown", name) else name
             self.bind.addItem(f"{device}  ·  {addr}", addr)
-        if use_native:
-            if self.bind.findData("127.0.0.1") < 0:
-                self.bind.insertItem(0, "Loopback  ·  127.0.0.1", "127.0.0.1")
-            self.bind.setCurrentIndex(self.bind.findData("127.0.0.1"))
         self.bind.blockSignals(False)
         self.port.setValue(native.PORT if use_native else 5201)
         if not use_native:
@@ -345,9 +338,7 @@ class Client(QWidget):
         focus = [self.transport, self.profile, self.advance, self.host, self.port, self.bind]
         focus.append(self.inspect_button)
         if use_native:
-            focus.extend(
-                (self.native_direction, self.native_duration, self.native_rate, self.invite)
-            )
+            focus.extend((self.native_direction, self.native_duration, self.native_rate))
         focus.extend((self.demo, self.start, self.stop))
         for first, second in zip(focus, focus[1:]):
             QWidget.setTabOrder(first, second)
@@ -398,7 +389,6 @@ class Client(QWidget):
             self.window.notice(str(exc))
 
     def changed(self, *_):
-        self.invite.setText("")
         self.bind.setToolTip(self.bind.currentText())
         self.path.setText(
             "Check the selected local source without contacting the server."
@@ -440,7 +430,6 @@ class Client(QWidget):
             native.validate_plan(plan)
             if plan.timeout != Plan.timeout:
                 raise ValueError("The native desktop client uses a five-second timeout.")
-            self.invite.setText("")
         self.host.setText(plan.host)
         self.port.setValue(plan.port)
         index = self.bind.findData(plan.bind) if plan.bind else 0
@@ -474,7 +463,16 @@ class Client(QWidget):
 
     def preview(self, *_):
         p = self.plan()
+        self.start.setEnabled(
+            not OFFLINE_NOTICE
+            and self.setup.isEnabled()
+            and not self.bind.currentText().startswith("Unavailable")
+        )
         self.controls["payload"][1].setEnabled(p.protocol == "UDP")
+        if self.is_native and not (p.host and p.bind):
+            self.start.setEnabled(False)
+            self.estimate.setText("Enter the server’s IPv4 address and choose a source.")
+            return
         try:
             p.validate()
             if self.is_native:
@@ -496,6 +494,8 @@ class Client(QWidget):
                 else "Check iPerf3 in Settings to preview the commands."
             )
         except ValueError as e:
+            if self.is_native:
+                self.start.setEnabled(False)
             self.estimate.setText(str(e))
             self.commands.clear()
 
@@ -561,19 +561,12 @@ class Client(QWidget):
             self.fail("Select a trusted iPerf3 executable in Settings.")
             return
         p = self.plan()
-        invite = self.invite.text().strip() if use_native else ""
         try:
             p.validate()
             if self.bind.currentText().startswith("Unavailable"):
                 raise ValueError("Select an available interface")
             if use_native:
                 native.validate_plan(p)
-                try:
-                    native.validate_invite(invite)
-                except ValueError:
-                    self.fail("Paste a valid one-use invitation from Server.")
-                    self.invite.setFocus()
-                    return
             else:
                 for d in p.legs:
                     arguments(p, engine, p.host, d)
@@ -592,7 +585,6 @@ class Client(QWidget):
                 != QMessageBox.Yes
             ):
                 return
-        self.invite.setText("")
         self._prepare(
             "Preparing",
             "Waiting for engine results."
@@ -609,9 +601,7 @@ class Client(QWidget):
 
         def measure(emit):
             if use_native:
-                record = native.run_native(
-                    p, invite, self.cancel, emit, endpoint_id=store.endpoint
-                )
+                record = native.run_ip(p, self.cancel, emit, endpoint_id=store.endpoint)
             else:
                 record = run(p, engine, self.cancel, emit, endpoint_id=store.endpoint)
             record.update(metadata)
@@ -656,10 +646,10 @@ class Client(QWidget):
 
     def unlock(self):
         self.timer.stop()
-        self.start.setEnabled(not OFFLINE_NOTICE)
         self.demo.setEnabled(True)
         self.stop.setEnabled(False)
         self.setup.setEnabled(True)
+        self.preview()
 
     def fail(self, msg):
         self.unlock()

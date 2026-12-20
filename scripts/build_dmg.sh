@@ -33,11 +33,10 @@ or notarisation. Follow your organisation's policy if macOS blocks it.
 PiNT Flow TCP/1 is the default engine. Use Run simulation in Client
 for the fixed example. No network performance is measured.
 
-For native tests use two Flow peers, an explicit IPv4 source and a
-private one-use invitation. Only test authorised paths. macOS may
-request Local Network access. Check the selected interface first.
-For stock peers choose iPerf3 explicitly. The included iPerf3 is
-independent of native pairing and does not require an invitation.
+For an IP test, select a LAN interface on the Flow server and enter
+its IPv4 address in Desktop, Beacon or Flow. Use a trusted network.
+Any reachable client can use the single test slot. macOS may request
+Local Network access. For stock peers choose iPerf3 explicitly.
 See LICENSE and THIRD_PARTY.md.
 EOF
 hdiutil create -quiet -srcfolder "$stage" -fs HFS+ -format UDZO \

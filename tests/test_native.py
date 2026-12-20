@@ -54,8 +54,8 @@ def test_offline_mode_covers_low_level_entry_points(monkeypatch):
     listener = native.NativeServer("127.0.0.1")
     for operation in (
         listener.start,
+        lambda: native.run_ip(client, threading.Event()),
         Server(stock).start,
-        lambda: native.run_native(client, "", threading.Event()),
         lambda: Managed(["fixture"]).start(),
         lambda: probe("/ignored", "--version"),
         lambda: transport.Gate("127.0.0.1", 0, None),
@@ -68,7 +68,7 @@ def test_offline_mode_covers_low_level_entry_points(monkeypatch):
     with pytest.raises(ValueError) as caught, pilot.lab(stock):
         pytest.fail("The offline lab must refuse before entering")
     assert str(caught.value) == safety.OFFLINE_NOTICE
-    assert listener.status()["state"] == "Idle" and not listener.status()["invite"]
+    assert listener.status()["state"] == "Idle" and "invite" not in listener.status()
 
 
 def test_clock_and_legacy_results_cannot_be_mixed():
@@ -109,17 +109,17 @@ def test_cancel_during_tls_simulation(monkeypatch):
 
 
 def test_non_native_protocol_is_never_a_fallback(monkeypatch):
-    from flow import native_io, process
+    from flow import native_protocol, process
 
     monkeypatch.setattr(process.Managed, "start", lambda *_: pytest.fail("Fallback to stock"))
 
     def refuse(*_):
-        raise ValueError("Identity rejected")
+        raise ValueError("Request rejected")
 
-    monkeypatch.setattr(native_io, "authenticate", refuse)
+    monkeypatch.setattr(native_protocol, "request", refuse)
     result = simulation.simulate()
     assert result["outcome"] == "failed" and result["source"] == "simulated"
-    assert "Identity rejected" in result["warnings"]
+    assert "Request rejected" in result["warnings"]
     assert not result["summaries"]
 
 

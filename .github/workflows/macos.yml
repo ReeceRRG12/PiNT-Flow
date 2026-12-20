@@ -39,7 +39,7 @@ jobs:
           PINT_FLOW_OFFLINE: '1'
         run: |
           python -m pytest -q tests/test_chart.py tests/test_ui.py tests/test_comparison.py::test_history_offline_inspect_compare_replay_and_export -k 'not test_live'
-      - name: Check native pairing before capped loopback traffic
+      - name: Check native IP test limits on hosted loopback
         run: python -I -B scripts/check_native_hosted.py
       - name: Test native desktop with a real capped loopback peer
         run: python -m pytest -q tests/test_ui.py::test_live_native_desktop_on_hosted_runner

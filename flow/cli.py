@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import re
 import signal
 import socket
 import sys
-import warnings
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 
@@ -25,9 +23,9 @@ from .server import Server
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
-        # Avoid echoing a private invitation supplied as an unsupported argument.
+        # Avoid echoing unexpected arguments, including secrets from older clients.
         if message.startswith("unrecognized arguments"):
-            message = "Unknown arguments. Supply private invitations through stdin only."
+            message = "Unknown arguments. Check the command help."
         super().error(message)
 
 
@@ -43,8 +41,8 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_parser("interfaces", help="list local network adapters")
     client = cmd.add_parser(
         "client",
-        help="run one native TCP test with a private invitation from stdin",
-        description="Supply the one-use invitation on stdin. Keep it out of command history.",
+        help="run one native TCP test by IPv4 address",
+        description="Use a trusted network. The IP test does not verify peer identity.",
     )
     client.add_argument("--host", required=True, help="server IPv4 address")
     client.add_argument("--bind", required=True, help="local IPv4 address")
@@ -172,24 +170,6 @@ def _cancellation():
             signal.signal(sig, handler)
 
 
-def _read_invite() -> str:
-    if sys.stdin.isatty():
-        # getpass would otherwise fall back to echoing the secret.
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            try:
-                value = getpass.getpass("One-use invitation: ")
-            except (getpass.GetPassWarning, EOFError) as exc:
-                raise ValueError("Provide the invitation on a private input pipe.") from exc
-    else:
-        value = sys.stdin.readline(513)
-    if len(value) > 512:
-        raise ValueError("Invitation is too long.")
-    invite = value.strip()
-    native.validate_invite(invite)
-    return invite
-
-
 def _client(args: argparse.Namespace, emit) -> int:
     plan = Plan(
         host=args.host,
@@ -200,9 +180,8 @@ def _client(args: argparse.Namespace, emit) -> int:
         direction=args.direction,
     )
     native.validate_plan(plan)
-    invite = _read_invite()
     with _cancellation() as cancel:
-        record = native.run_native(plan, invite, cancel, lambda *_: None)
+        record = native.run_ip(plan, cancel)
     # A single network.run/1 document can be redirected directly to an evidence file.
     emit({key: value for key, value in record.items() if key != "raw"})
     return 0 if record["outcome"] == "completed" else 1
@@ -233,46 +212,20 @@ def _server(args: argparse.Namespace):
     )
 
 
-@contextmanager
-def _private_display():
-    # Never send a bearer invitation to stdout, stderr, a log or a control socket.
-    try:
-        terminal = open("/dev/tty", "w", encoding="utf-8")
-    except OSError as exc:
-        raise ValueError("Native server needs a private terminal for its invitation.") from exc
-    with terminal:
-        if not terminal.isatty():
-            raise ValueError("Native server needs a private terminal for its invitation.")
-        yield terminal
-
-
-def _public_status(server) -> dict:
-    status = server.status().copy()
-    status.pop("invite", None)
-    return status
-
-
 def _serve(args: argparse.Namespace, path: Path, emit) -> int:
     server = _server(args)
-    display = nullcontext() if args.engine else _private_display()
-    with display as terminal, _endpoint(path) as control, _cancellation() as done:
+    with _endpoint(path) as control, _cancellation() as done:
         try:
             exposure = (
                 "Any reachable iPerf3 client can connect without pairing. Allow TCP control and UDP for UDP tests."
                 if args.engine
-                else "One native TCP test. Share the one-use invitation privately."
+                else "Any reachable native client can use this one session. Peer identity is unverified."
             )
-            emit({**_public_status(server), "exposure": exposure})
+            emit({**server.status(), "exposure": exposure})
             server.start()
-            if terminal is not None:
-                invite = server.status().get("invite")
-                if not invite:
-                    raise RuntimeError("No one-use invitation available. Stopping server.")
-                print("One-use invitation", invite, file=terminal, flush=True)
-                del invite
             previous = None
             while not done.is_set():
-                current = _public_status(server)
+                current = server.status()
                 if not current["running"]:
                     break
                 if current["state"] != previous:
@@ -290,12 +243,12 @@ def _serve(args: argparse.Namespace, path: Path, emit) -> int:
                             done.set()
                             server.stop()
                         if request in (b"X", b"?"):
-                            peer.sendall(json.dumps(_public_status(server)).encode() + b"\n")
+                            peer.sendall(json.dumps(server.status()).encode() + b"\n")
                     except OSError:
                         continue
         finally:
             server.stop()
-    final = _public_status(server)
+    final = server.status()
     emit(final)
     return 1 if final["state"] == "Failed" else 0
 

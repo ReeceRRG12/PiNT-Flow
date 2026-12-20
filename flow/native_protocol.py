@@ -1,9 +1,8 @@
-"""PiNT Flow TCP/1. One authenticated TLS stream, fixed records, no peer-sized allocations."""
+"""PiNT Flow TCP/1. One TLS stream, fixed records, no peer-sized allocations."""
 
 from __future__ import annotations
 
 import ipaddress
-import secrets
 import select
 import ssl
 import struct
@@ -12,9 +11,9 @@ import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
-# Network byte order. The TLS pin is verified before a client writes this request.
-MAGIC = b"PNTF\x01"
-_REQUEST = struct.Struct("!5s43s4s4sHBBII")
+# The IP-only format is distinct from the original invitation-based 0.4 header.
+MAGIC = b"PNTI\x01"
+_REQUEST = struct.Struct("!5s4s4sHBBII")
 _TERMS = struct.Struct("!BBII")
 _LENGTH = struct.Struct("!I")
 _DIRECTIONS = ("upload", "download", "sequential")
@@ -173,25 +172,22 @@ def _addresses(client, server, port):
     return ipaddress.IPv4Address(client).packed, ipaddress.IPv4Address(server).packed, port
 
 
-def request(wire, token, endpoints, terms, deadline):
+def request(wire, endpoints, terms, deadline):
     wire.guard.check(deadline, force=True)
-    wire.send(_REQUEST.pack(MAGIC, token, *_addresses(*endpoints), *terms.fields()), deadline)
+    wire.send(_REQUEST.pack(MAGIC, *_addresses(*endpoints), *terms.fields()), deadline)
     wire.expect(b"Y" + _TERMS.pack(*terms.fields()), deadline)
     wire.guard.check(deadline, force=True)
     wire.send(b"G", deadline)
 
 
-def approve(wire, token, endpoints, max_bps, max_duration, deadline):
-    version, supplied, source, dest, port, mode, duration, bps, budget = _REQUEST.unpack(
+def approve(wire, endpoints, max_bps, max_duration, deadline):
+    version, source, dest, port, mode, duration, bps, budget = _REQUEST.unpack(
         wire.read(_REQUEST.size, deadline)
     )
-    if (
-        version != MAGIC
-        or not secrets.compare_digest(token, supplied)
-        or (source, dest, port) != _addresses(*endpoints)
-        or mode >= len(_DIRECTIONS)
-    ):
-        raise ValueError("Unrecognised version, invitation or endpoint.")
+    if version != MAGIC:
+        raise ValueError("Unrecognised PiNT Flow IP test version.")
+    if (source, dest, port) != _addresses(*endpoints) or mode >= len(_DIRECTIONS):
+        raise ValueError("Unrecognised endpoint or direction.")
     terms = Terms(_DIRECTIONS[mode], duration, bps)
     if bps > max_bps or duration > max_duration or budget != terms.budget:
         raise ValueError(
@@ -308,8 +304,8 @@ def receive(wire, terms, *, on_start=None):
     return Report(micros, tuple(counts), start, 0)
 
 
-def serve(wire, token, endpoints, max_bps, max_duration, deadline, *, on_approved=None):
-    terms = approve(wire, token, endpoints, max_bps, max_duration, deadline)
+def serve(wire, endpoints, max_bps, max_duration, deadline, *, on_approved=None):
+    terms = approve(wire, endpoints, max_bps, max_duration, deadline)
     for index, direction in enumerate(terms.legs):
         if wire.guard.now() + (len(terms.legs) - index) * terms.duration >= wire.guard.expires:
             raise TimeoutError("Insufficient lifetime remaining for the requested transfer.")

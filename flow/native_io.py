@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import errno
-import hashlib
 import ipaddress
 import os
-import re
-import secrets
 import select
 import socket
 import ssl
@@ -40,13 +37,6 @@ def validate_port(port):
         raise ValueError("Choose a native TCP port from 1 to 65535, separate from iPerf3 5201.")
 
 
-def validate_invite(invite):
-    if not isinstance(invite, str) or not re.fullmatch(
-        r"PF1\.[a-f0-9]{64}\.[A-Za-z0-9_-]{43}", invite
-    ):
-        raise ValueError("Use a complete, one-use PiNT Flow TCP/1 invitation.")
-
-
 def rate_bps(rate):
     if type(rate) not in (float, int) or not 0.1 <= rate <= 100:
         raise ValueError("Native rate must be between 0.1 and 100 Mbps.")
@@ -56,17 +46,10 @@ def rate_bps(rate):
 def client_context():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
-    # The private invitation provides the peer's ephemeral certificate pin.
+    # IP tests encrypt the stream but do not authenticate the peer.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     return context
-
-
-def authenticate(wire, pin, deadline):
-    wire.perform(wire.tls.do_handshake, deadline)
-    digest = hashlib.sha256(wire.tls.getpeercert(binary_form=True)).hexdigest()
-    if not secrets.compare_digest(pin, digest):
-        raise ValueError("Server identity does not match the invitation.")
 
 
 def _ready(sock, writing, guard, deadline):
@@ -134,7 +117,7 @@ def connect(plan, path, guard, deadline):
 
 
 class NativeServer:
-    """One invitation and a single accepted TCP connection, even if authentication fails."""
+    """One IP test on a selected interface. The first connection consumes the listener."""
 
     def __init__(self, bind, port=PORT, *, seconds=120, max_rate_mbps=1, max_duration=2):
         validate_address(bind)
@@ -148,13 +131,13 @@ class NativeServer:
         self._started = threading.Event()
         self._thread = self._start = self._end = None
         self._state = "Idle"
-        self._invite = self._error = self._client = ""
+        self._error = self._client = ""
 
     def start(self):
         require_live()
         with self._lock:
             if self._state != "Idle":
-                raise RuntimeError("Start a new server for a new invitation.")
+                raise RuntimeError("Start a new server for each test.")
             guard = protocol.Guard(self._cancel, self.seconds)
             self._start = guard.start
             self._state = "Starting"
@@ -163,8 +146,7 @@ class NativeServer:
             device = network.selected_device(self.bind)
             guard.verify = lambda: network.verify_device(self.bind, device)
             guard.check(guard.expires)
-            context, pin = _identity()
-            token = secrets.token_urlsafe(32)
+            context, _ = _identity()
             guard.check(guard.expires)
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             network.bind_device(listener, device, self.bind)
@@ -175,11 +157,10 @@ class NativeServer:
                 guard.check(guard.expires)
                 listener.listen(1)
                 guard.check(guard.expires)
-                self._invite = f"PF1.{pin}.{token}"
                 self._state = "Ready"
                 self._thread = threading.Thread(
                     target=self._serve,
-                    args=(listener, guard, context, token.encode(), device),
+                    args=(listener, guard, context, device),
                     name="PiNT Flow one-use server",
                     daemon=True,
                 )
@@ -188,7 +169,6 @@ class NativeServer:
             if listener is not None:
                 listener.close()
             with self._lock:
-                self._invite = ""
                 self._state = "Stopped" if self._cancel.is_set() else "Failed"
                 self._thread = None
                 self._end = time.monotonic()
@@ -197,7 +177,7 @@ class NativeServer:
         finally:
             self._started.set()
 
-    def _serve(self, listener, guard, context, token, device):
+    def _serve(self, listener, guard, context, device):
         final, error = "Completed", ""
         try:
             with listener:
@@ -206,9 +186,8 @@ class NativeServer:
                 connection, (client, _) = listener.accept()
             with connection:
                 with self._lock:
-                    self._invite = ""
                     self._client = client
-                    self._state = "Pairing"
+                    self._state = "Handshake"
                 deadline = guard.now() + 5
                 guard.check(deadline, force=True)
                 network.native_path(client, self.port, self.bind)
@@ -220,7 +199,6 @@ class NativeServer:
                     wire.perform(tls.do_handshake, deadline)
                     protocol.serve(
                         wire,
-                        token,
                         (client, self.bind, self.port),
                         self._limits.bps,
                         self._limits.duration,
@@ -244,7 +222,6 @@ class NativeServer:
             with self._lock:
                 self._state = "Stopped" if self._cancel.is_set() else final
                 self._error = "" if self._cancel.is_set() else error
-                self._invite = ""
                 self._end = time.monotonic()
 
     def _approved(self):
@@ -256,11 +233,10 @@ class NativeServer:
     def stop(self):
         self._cancel.set()
         with self._lock:
-            self._invite = ""
             if self._state == "Idle":
                 self._state = "Stopped"
                 self._started.set()
-            elif self._state in ("Starting", "Ready", "Pairing", "Testing"):
+            elif self._state in ("Starting", "Ready", "Handshake", "Testing"):
                 self._state = "Stopping"
         if not self._started.wait(timeout=2):
             raise RuntimeError("Native server startup has not stopped.")
@@ -290,8 +266,8 @@ class NativeServer:
                 client=self._client,
                 error=self._error,
                 example="",
-                running=self._state in ("Starting", "Ready", "Pairing", "Testing", "Stopping"),
-                invite=self._invite if self._state == "Ready" and remaining > 0 else "",
+                running=self._state
+                in ("Starting", "Ready", "Handshake", "Testing", "Stopping"),
                 limits=[
                     "One client",
                     f"{self.seconds} s lifetime",

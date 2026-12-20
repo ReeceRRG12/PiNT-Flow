@@ -1,14 +1,14 @@
 # PiNT Flow TCP/1
 
-PiNT Flow 0.4 defaults to a single TCP connection between two explicitly selected IPv4 endpoints. The server issues a private invitation. The client can upload, download or do both in sequence. A successful pairing starts the requested measurement automatically. Choose iPerf3 explicitly for stock peers or managed groups.
+The Flow server defaults to **IP test** for Desktop or Beacon. Select a LAN interface and start the server. Enter its IPv4 address on the client and start the test. See the [short guide](../README.md#run-a-pint-ip-test) for settings. Use only a trusted network. The first reachable client can use the listener.
 
-For a first test, open **Server**, choose the server’s LAN address and select **Start server**. On **Client**, enter that address and port, choose the client’s local address and check the source. Paste the private invitation last. Review the load before selecting **Start test**. For a terminal walkthrough see [headless operation](headless.md#operation).
+The standalone Flow client and [headless client](headless.md#operation) use the same IP test. iPerf3 remains available separately.
 
 ## What the example does
 
 Choose **Run simulation** in the native client or run `pint-flow-host --json simulate`. The example uses a fixed 1 Mbps rate for two seconds each way. Set `PINT_FLOW_OFFLINE=1` before starting Flow to restrict the process to offline operation, including on macOS, Windows and Linux. In that mode live tests, loopback transfers, listeners, pairing and iPerf3 execution are blocked.
 
-The simulation pairs two TLS endpoints using memory buffers and a private queue in each direction. It runs the same handshake, authorisation, payload pacing, receiver accounting and completion logic as the native protocol. Both endpoint addresses are placeholders. TLS identity creation briefly uses a temporary certificate and key file in a private directory. The simulation ignores saved destinations, needs no iPerf3 executable and leaves History untouched.
+The simulation pairs two TLS endpoints using memory buffers and a private queue in each direction. It runs the same handshake, limit checks, payload pacing, receiver accounting and completion logic as the native protocol. Both endpoint addresses are placeholders. TLS identity creation briefly uses a temporary certificate and key file in a private directory. The simulation ignores saved destinations, needs no iPerf3 executable and leaves History untouched.
 
 A successful simulation produces a `network.run/1` record with `source` and `outcome` both set to `simulated`. It demonstrates calculation and protocol behaviour. It cannot measure network performance. A failed, interrupted or cancelled example retains its simulated origin.
 
@@ -17,7 +17,7 @@ A successful simulation produces a `network.run/1` record with `source` and `out
 | Setting | Starting value | Enforced bounds |
 | --- | --- | --- |
 | Transport | TCP 5202, TLS 1.3 | One stream, numeric IPv4 at each end, explicit source. TCP 5201 is reserved for stock peers. |
-| Server | One invitation, 120 seconds | 1 to 300 seconds including setup and any transfer. The first accepted connection consumes the listener even if pairing fails. |
+| Server | One connection, 120 seconds | 1 to 300 seconds including setup and any transfer. The first accepted connection consumes the listener even if negotiation fails. |
 | Direction | Upload then download | Upload, download or sequential. Only one direction sends measurement payload at a time. |
 | Rate | 1 Mbps | 0.1 to 100 Mbps. Each endpoint enforces its limits. No uncapped native mode. |
 | Duration | 2 seconds per direction | 1 to 10 seconds per direction. |
@@ -29,10 +29,10 @@ The connection layer uses the selected source address and interface. It checks t
 
 ### Wire sequence
 
-The protocol uses fixed-size binary control records in network byte order.
+The IP test uses fixed-size binary control records in network byte order.
 
-1. The server creates a temporary TLS identity and a fresh 32-byte secret. The invitation carries the PF1 prefix, the certificate fingerprint and a URL-safe token. Anyone with the invitation can use it within its lifetime. Transfer it privately. The client verifies the pinned certificate before sending the secret. The invitation never belongs in a run, log, command argument or public status event.
-2. The client sends the protocol version, token, client and server IPv4 addresses, server port, direction, seconds, integer bits per second and byte limit. The server checks these against the accepted connection and its own caps. It rejects unsupported requests. Both sides confirm the same terms before any measurement payload.
+1. The server creates a temporary TLS identity. The client connects over TLS 1.3. The stream is encrypted and the peer identity is unverified.
+2. The client sends the four bytes `PNTI`, version byte 1, client and server IPv4 addresses, server port, direction, seconds, integer bits per second and byte limit. The server checks the addresses against the connection and the limits against its own settings. Both sides confirm the terms before sending measurement data.
 3. For each direction the receiver announces readiness and the sender marks the start. The sender allows one frame per 10 ms slot, skipping missed slots. A four-byte frame length precedes each payload. Zero length ends the transfer. The receiver bounds the frame size before reading it, total byte count, frame count, time and accumulated burst allowance. The five-frame allowance accommodates short delays. A longer stall followed by bunched deliveries can still end a run.
 4. The receiver reports monotonic elapsed microseconds and observed payload bytes in one-second windows. Each completed frame belongs to its arrival window. The final window includes any tail until the end marker. The sender rejects inconsistent totals or implausible timing. A finish and acknowledgement close the session. The in-process listener and stream are scoped to the owner. No native helper, daemon, retry or automatic downgrade is involved.
 

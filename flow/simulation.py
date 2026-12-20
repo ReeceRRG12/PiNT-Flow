@@ -1,7 +1,6 @@
 """Exercise both halves of the production TLS protocol using only memory buffers."""
 
 import queue
-import secrets
 import ssl
 import threading
 from contextlib import contextmanager
@@ -57,10 +56,12 @@ class _MemoryTLS:
 
 def simulate(*, cancel=None):
     """Fixed 1 Mbps sequential trial. No target input, real sockets, helpers or history."""
-    plan = Plan(port=native.PORT, bind="127.0.0.1", duration=2, rate=1, direction="sequential")
+    source, host = ("192.0.2.50", "192.0.2.51")
+    plan = Plan(
+        port=native.PORT, bind=source, host=host, duration=2, rate=1, direction="sequential"
+    )
     cancelled = cancel if cancel is not None else threading.Event()
-    server_context, pin = _identity()
-    token = secrets.token_urlsafe(32)
+    server_context, _ = _identity()
 
     @contextmanager
     def pair(plan, path, guard, deadline):
@@ -76,7 +77,6 @@ def simulate(*, cancel=None):
                 server.perform(peer.do_handshake, deadline)
                 protocol.serve(
                     server,
-                    token.encode(),
                     (plan.bind, plan.host, plan.port),
                     1_000_000,
                     2,
@@ -110,8 +110,6 @@ def simulate(*, cancel=None):
         if failures:
             raise RuntimeError(f"Simulation peer stopped. {failures[0]}")
 
-    result = native._client(
-        plan, f"PF1.{pin}.{token}", cancelled, lambda *_: None, simulation=pair
-    )
+    result = native._client(plan, cancelled, lambda *_: None, simulation=pair)
     result.pop("raw", None)
     return result

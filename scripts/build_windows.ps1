@@ -34,6 +34,16 @@ $env:QT_QPA_PLATFORM = 'windows'
 $job = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $install)) -PassThru -Wait
 if ($job.ExitCode -ne 0) { throw "Setup failed with code $($job.ExitCode)" }
 $binary = Join-Path $install 'PiNT Flow.exe'
+if ($TestExisting) {
+    # A second 0.4 install must replace the existing payload even at the same version.
+    $expected = (Get-FileHash -LiteralPath $binary).Hash
+    [System.IO.File]::AppendAllText($binary, 'reinstall-test')
+    $job = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $install)) -PassThru -Wait
+    if ($job.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $binary).Hash -ne $expected) {
+        throw 'Same-version reinstall did not restore the application'
+    }
+    Write-Output 'Confirmed same-version installer replacement in the temporary test directory.'
+}
 $pe = [System.IO.File]::ReadAllBytes($binary)
 $header = [BitConverter]::ToInt32($pe, 60)
 if ([BitConverter]::ToUInt16($pe, $header + 4) -ne 0x8664) { throw 'Expected an AMD64 payload' }

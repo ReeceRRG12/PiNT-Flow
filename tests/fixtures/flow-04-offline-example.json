@@ -1,0 +1,217 @@
+{
+  "schema": "network.run/1",
+  "id": "938b6aa4-e4ef-44ba-bfa5-f22ded61d8a6",
+  "source": "simulated",
+  "experiment_id": "33624da6-aa77-4b23-b9a2-5793a1eb4305",
+  "group_id": "33624da6-aa77-4b23-b9a2-5793a1eb4305",
+  "endpoint_id": "3eebce66-3bbb-4e97-bde1-9a4293078380",
+  "profile_revision": "bab761d2-6fe6-52a3-99d0-7546ab867c8a",
+  "profile": "PiNT Flow TCP/1",
+  "label": "",
+  "notes": "",
+  "beacon_code": "",
+  "clock": {
+    "method": "local",
+    "offset_ms": null,
+    "uncertainty_ms": null,
+    "samples": 0
+  },
+  "app": "0.4",
+  "os": "In memory",
+  "host": "Simulation",
+  "role": "client",
+  "started": "2026-12-20T04:27:26.099960+00:00",
+  "engine": "PiNT Flow TCP/1",
+  "config": {
+    "host": "127.0.0.1",
+    "port": 5202,
+    "bind": "127.0.0.1",
+    "duration": 2,
+    "rate": 1,
+    "direction": "sequential",
+    "protocol": "TCP",
+    "warmup": 0,
+    "idle": 0,
+    "recovery": 0,
+    "interval": 1,
+    "streams": 1,
+    "repetitions": 1,
+    "cooldown": 1,
+    "payload": 1200,
+    "dscp": -1,
+    "timeout": 5,
+    "probe": "",
+    "probe_port": 0
+  },
+  "warnings": [
+    "In-memory simulation. No network path was measured.",
+    "Capped application payload. Maximum link capacity is unknown.",
+    "Download delivered fewer bytes than the cap. Missed pacing slots are skipped. The sender or network may have limited this result."
+  ],
+  "intervals": [
+    {
+      "direction": "upload",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 1,
+      "bytes": 125000,
+      "mbps": 1.0,
+      "omitted": false,
+      "start": 0.0028219995001563802,
+      "end": 1.0028219995001564,
+      "start_utc": "2026-12-20T04:27:26.102782+00:00",
+      "end_utc": "2026-12-20T04:27:27.102782+00:00",
+      "timing_source": "receiver-window",
+      "timing_uncertainty_ms": 0.08620850012963643
+    },
+    {
+      "direction": "upload",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 1.003247,
+      "bytes": 125000,
+      "mbps": 0.9967635088866451,
+      "omitted": false,
+      "start": 1.0028219995001564,
+      "end": 2.0060689995001564,
+      "start_utc": "2026-12-20T04:27:27.102782+00:00",
+      "end_utc": "2026-12-20T04:27:28.106029+00:00",
+      "timing_source": "receiver-window",
+      "timing_uncertainty_ms": 0.08620850012963643
+    },
+    {
+      "direction": "download",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 1,
+      "bytes": 125000,
+      "mbps": 1.0,
+      "omitted": false,
+      "start": 2.006387083005393,
+      "end": 3.006387083005393,
+      "start_utc": "2026-12-20T04:27:28.106347+00:00",
+      "end_utc": "2026-12-20T04:27:29.106347+00:00",
+      "timing_source": "receiver-window",
+      "timing_uncertainty_ms": 0
+    },
+    {
+      "direction": "download",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 1.0036070000000001,
+      "bytes": 123750,
+      "mbps": 0.986441904052084,
+      "omitted": false,
+      "start": 3.006387083005393,
+      "end": 4.0099940830053935,
+      "start_utc": "2026-12-20T04:27:29.106347+00:00",
+      "end_utc": "2026-12-20T04:27:30.109954+00:00",
+      "timing_source": "receiver-window",
+      "timing_uncertainty_ms": 0
+    }
+  ],
+  "summaries": [
+    {
+      "direction": "upload",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 2.003247,
+      "bytes": 250000,
+      "mbps": 0.9983791314800421
+    },
+    {
+      "direction": "download",
+      "role": "receiver",
+      "repetition": 1,
+      "seconds": 2.003607,
+      "bytes": 248750,
+      "mbps": 0.9932087480229406
+    }
+  ],
+  "phases": [
+    {
+      "name": "setup",
+      "at": 1.291002263315022e-06,
+      "utc": "2026-12-20T04:27:26.100009+00:00"
+    },
+    {
+      "name": "measured",
+      "at": 0.002745875004620757,
+      "utc": "2026-12-20T04:27:26.102754+00:00"
+    },
+    {
+      "name": "measured",
+      "at": 2.006398541001545,
+      "utc": "2026-12-20T04:27:28.106420+00:00"
+    },
+    {
+      "name": "finalising",
+      "at": 4.010059625004942,
+      "utc": "2026-12-20T04:27:30.110088+00:00"
+    }
+  ],
+  "legs": [
+    {
+      "direction": "upload",
+      "repetition": 1,
+      "start": 0.0028219995001563802,
+      "end": 2.0060689995001564,
+      "byte_limit": 250000,
+      "rate_bps": 1000000,
+      "receiver_timing": {
+        "upload": {
+          "origin": 0.0028219995001563802,
+          "method": "receiver-window",
+          "uncertainty_ms": 0.08620850012963643
+        }
+      },
+      "observed": {
+        "source": "127.0.0.1",
+        "destination": "127.0.0.1",
+        "port": 5202
+      }
+    },
+    {
+      "direction": "download",
+      "repetition": 1,
+      "start": 2.006387083005393,
+      "end": 4.0099940830053935,
+      "byte_limit": 250000,
+      "rate_bps": 1000000,
+      "receiver_timing": {
+        "download": {
+          "origin": 2.006387083005393,
+          "method": "receiver-window",
+          "uncertainty_ms": 0
+        }
+      },
+      "observed": {
+        "source": "127.0.0.1",
+        "destination": "127.0.0.1",
+        "port": 5202
+      }
+    }
+  ],
+  "units": {
+    "rate": "Mbps",
+    "time": "s",
+    "rtt": "ms",
+    "transfer": "bytes"
+  },
+  "outcome": "simulated",
+  "path": {
+    "source": "127.0.0.1",
+    "destination": "127.0.0.1",
+    "interface": "Memory",
+    "family": "IPv4",
+    "kind": "Simulation",
+    "warnings": []
+  },
+  "observed": {
+    "source": "127.0.0.1",
+    "destination": "127.0.0.1",
+    "port": 5202
+  },
+  "ended": "2026-12-20T04:27:30.110232+00:00",
+  "elapsed": 4.010209375002887
+}

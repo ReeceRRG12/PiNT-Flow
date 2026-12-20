@@ -1,6 +1,5 @@
 """Run the installed native engine on a GitHub-hosted runner's IPv4 loopback only."""
 
-import json
 import math
 import os
 import platform
@@ -9,6 +8,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from unittest.mock import patch
 
 LOOP = "127.0.0.1"
@@ -77,7 +77,7 @@ class Guard:
 @contextmanager
 def session(guard, expected):
     from flow.model import Plan
-    from flow.native import NativeServer, validate_invite
+    from flow.native import NativeServer
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((LOOP, 0))
@@ -92,12 +92,12 @@ def session(guard, expected):
         server.start()
         ready = server.status()
         check(ready["state"] == "Ready" and ready["addresses"] == [LOOP], "Listener failed.")
-        validate_invite(ready["invite"])
-        yield server, plan, ready["invite"]
+        check("invite" not in ready, "Unexpected invitation in IP server status.")
+        yield server, plan
         server._thread.join(timeout=4)
         status = server.status()
         check(status["state"] == expected, f"Expected listener state {expected}.")
-        check(not status["running"] and not status["invite"], "Listener still available.")
+        check(not status["running"], "Listener still available.")
         check(guard.connected != expired, "Unexpected connection count.")
         if not expired:
             check(status["client"] == LOOP, "Unexpected client.")
@@ -121,26 +121,25 @@ def no_load(guard):
         patch.object(native_protocol, "transmit", forbidden),
         patch.object(native_protocol, "receive", forbidden),
     ):
-        print("Checking pinned TLS without a test request", flush=True)
-        with session(guard, "Stopped") as (server, plan, invite):
+        print("Checking TLS without a test request", flush=True)
+        with session(guard, "Stopped") as (server, plan):
             path = network.native_path(LOOP, plan.port, LOOP)
             timer = native_protocol.Guard(threading.Event(), 5)
             with native_io.connect(plan, path, timer, timer.expires) as wire:
-                native_io.authenticate(wire, invite.split(".")[1], timer.expires)
+                wire.perform(wire.tls.do_handshake, timer.expires)
                 check(wire.tls.version() == "TLSv1.3", "TLS version mismatch.")
                 status = server.status()
-                check(status["state"] == "Pairing" and not status["invite"], "Pairing failed.")
+                check(status["state"] == "Handshake", "Unexpected handshake state.")
                 server.stop()
 
-        print("Checking rejection of a wrong one-use invitation", flush=True)
-        with session(guard, "Failed") as (server, plan, invite):
-            wrong = invite[:-1] + ("A" if invite[-1] != "A" else "B")
-            result = native.run_native(plan, wrong, threading.Event())
-            check(result["outcome"] == "failed", "Bad invitation succeeded.")
+        print("Checking rejection above the server rate limit", flush=True)
+        with session(guard, "Failed") as (server, plan):
+            result = native.run_ip(replace(plan, rate=2), threading.Event())
+            check(result["outcome"] == "failed", "Server rate limit was ignored.")
             check([p["name"] for p in result["phases"]] == ["setup"], "Unexpected phase.")
             for key in ("observed", "legs", "intervals", "summaries"):
                 check(not result.get(key), "Unexpected evidence before approval.")
-        check("invitation" in server.status()["error"], "Unexpected cause of rejection.")
+        check("limit" in server.status()["error"].lower(), "Unexpected cause of rejection.")
 
 
 def sequential(guard):
@@ -170,15 +169,13 @@ def sequential(guard):
             flush=True,
         )
     print("Checking sequential transfer at 1 Mbps for two seconds per direction", flush=True)
-    with session(guard, "Completed") as (_, plan, invite):
-        result = native.run_native(plan, invite, threading.Event())
+    with session(guard, "Completed") as (_, plan):
+        result = native.run_ip(plan, threading.Event())
         check(result["outcome"] == "completed", "Sequential transfer failed.")
         exchange.validate(result)
         check(result["source"] == "live" and result["engine"] == native.NAME, "Wrong engine.")
         observed = {"source": LOOP, "destination": LOOP, "port": plan.port}
         check(result["observed"] == observed, "Unexpected endpoints.")
-        encoded = json.dumps(result)
-        check(all(part not in encoded for part in invite.split(".")[1:]), "Private run data.")
         check(len(result["intervals"]) == 4, "Expected four receiver windows.")
         for direction, leg, summary in zip(
             ("upload", "download"), result["legs"], result["summaries"], strict=True
@@ -209,7 +206,7 @@ def cancel_and_expire(guard):
     from flow import native
 
     print("Checking cancellation during the first transfer", flush=True)
-    with session(guard, "Failed") as (_, plan, invite):
+    with session(guard, "Failed") as (_, plan):
         cancel = threading.Event()
         timer = threading.Timer(0.2, cancel.set)
 
@@ -218,7 +215,7 @@ def cancel_and_expire(guard):
                 timer.start()
 
         try:
-            result = native.run_native(plan, invite, cancel, emit)
+            result = native.run_ip(plan, cancel, emit)
         finally:
             timer.cancel()
             if timer.ident is not None:
@@ -256,7 +253,7 @@ try:
 except CheckFailed as exc:
     raise SystemExit(str(exc)) from None
 except Exception as exc:
-    # Never log invitations, peer messages, host details or full records.
+    # Never log peer messages, host details or full records.
     raise SystemExit(f"Native check failed with {type(exc).__name__}.") from None
 
 print("Native checks passed. All loopback sockets and worker threads closed.")
