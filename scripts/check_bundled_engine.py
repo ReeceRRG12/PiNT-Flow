@@ -1,6 +1,7 @@
 """Check the installed desktop engine through Flow, using loopback traffic only."""
 
 import argparse
+import errno
 import os
 import socket
 import sys
@@ -47,6 +48,26 @@ def transfer(engine, port, protocol, direction):
         print(f"{protocol} {row['direction']} received {row['bytes']} bytes")
 
 
+def available_port():
+    # Windows can reserve a UDP range independently of TCP. Check both before
+    # starting the one server. Never retry a failed transfer.
+    for _ in range(12):
+        with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+            tcp.bind((HOST, 0))
+            port = tcp.getsockname()[1]
+            try:
+                udp.bind((HOST, port))
+            except OSError as exc:
+                if exc.errno not in (errno.EADDRINUSE, errno.EACCES) and getattr(
+                    exc, "winerror", None
+                ) not in (10013, 10048):
+                    raise
+                print(f"Skipping unavailable UDP test port {port}: {exc}")
+                continue
+            return port
+    raise RuntimeError("No loopback port available for both TCP and UDP.")
+
+
 def check(path):
     require_live()
     # Resolve the installed layout as the frozen app does, without a custom path.
@@ -58,9 +79,7 @@ def check(path):
     if not path.samefile(engine.path):
         raise RuntimeError(f"Unexpected executable: {engine.path}")
     print(f"Testing {engine.version} from {engine.path}")
-    with socket.socket() as sock:
-        sock.bind((HOST, 0))
-        port = sock.getsockname()[1]
+    port = available_port()
     server = Server(engine, bind=HOST, port=port, mode="timed", seconds=40)
     try:
         server.start()
