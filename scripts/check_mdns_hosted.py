@@ -21,6 +21,8 @@ def check_namespace(side):
         or (Path(__file__).resolve().parents[1] / ".local/offline-only").exists()
     ):
         raise SystemExit("Use the isolated GitHub-hosted discovery check.")
+    import psutil
+
     from flow.network import selected_device
 
     assert set(os.listdir("/sys/class/net")) == {"lo", side}
@@ -28,7 +30,15 @@ def check_namespace(side):
         row.split()[1] == "00000000"
         for row in Path("/proc/net/route").read_text().splitlines()[1:]
     )
+    # The peer can have an address before Linux reports carrier on both ends.
+    for _ in range(50):
+        link = psutil.net_if_stats().get(side)
+        if link and link.isup:
+            break
+        time.sleep(0.1)
+    assert link and link.isup, (side, link)
     assert selected_device(ADDRESSES[side]) == side
+    print(side, ADDRESSES[side], "carrier up", flush=True)
 
 
 def advertise():
