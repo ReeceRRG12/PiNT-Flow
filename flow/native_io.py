@@ -150,6 +150,10 @@ class NativeServer:
             guard.check(guard.expires)
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             network.bind_device(listener, device, self.bind)
+            # Reuse a completed connection's port on Unix. Windows has different
+            # reuse semantics that can allow two listeners to share an address.
+            if sys.platform != "win32":
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             guard.check(guard.expires)
             listener.bind((self.bind, self.port))
             listener.setblocking(False)
@@ -205,6 +209,10 @@ class NativeServer:
                         deadline,
                         on_approved=self._approved,
                     )
+                    # The client closes after its final acknowledgement. Let its
+                    # ephemeral port take TIME_WAIT so the server can restart.
+                    if wire.perform(lambda: tls.recv(1), guard.now() + 1):
+                        raise ValueError("Unexpected data after the final acknowledgement.")
         except protocol.Cancelled:
             final = "Stopped"
         except TimeoutError as exc:

@@ -103,10 +103,15 @@ def session(guard, expected):
             check(status["client"] == LOOP, "Unexpected client.")
     finally:
         server.stop()
-        if expired:
-            # No accepted connection here, so TIME_WAIT cannot prevent immediate reuse.
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.bind((LOOP, port))
+        if expired or expected == "Completed":
+            # A user can immediately press Start server on the same address and port.
+            restarted = NativeServer(LOOP, port, seconds=5)
+            try:
+                restarted.start()
+                check(restarted.status()["state"] == "Ready", "Same-port restart failed.")
+                print("Same-port restart passed after", expected, flush=True)
+            finally:
+                restarted.stop()
         guard.clean()
 
 

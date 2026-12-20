@@ -175,6 +175,35 @@ def test_server_cancellation_during_startup(transport, monkeypatch):
     socket.socket.assert_not_called()
 
 
+@pytest.mark.parametrize("system", ["win32", "linux", "darwin"])
+def test_server_lets_client_close_first_without_sharing_windows_port(
+    transport, monkeypatch, system
+):
+    listener, _, tls = transport
+    monkeypatch.setattr(io.sys, "platform", system)
+    monkeypatch.setattr(io, "_peer", Mock())
+    monkeypatch.setattr(io.select, "select", lambda *_: ([listener], [], []))
+    listener.accept.return_value = MagicMock(), (HOST, 39000)
+    served = Mock()
+    monkeypatch.setattr(protocol, "serve", served)
+
+    def peer_closed(size):
+        served.assert_called_once()
+        assert size == 1
+        return b""
+
+    tls.recv.side_effect = peer_closed
+    server = native.NativeServer(SOURCE)
+    server.start()
+    server._thread.join(1)
+    assert server.status()["state"] == "Completed"
+    tls.recv.assert_called_once_with(1)
+    if system == "win32":
+        listener.setsockopt.assert_not_called()
+    else:
+        listener.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+
 def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
     listener, context, tls = transport
     server = native.NativeServer(SOURCE)

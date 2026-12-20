@@ -24,13 +24,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Desktop
-          ref: 18b1f122e46faba8d799823e562c11eb626d20a5
+          ref: 7d1e45ea0c8e4838f51f98087d574972ff9c17d9
           path: desktop
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Beacon
-          ref: 6a240ff9a3d0971512ac965a2ec7b4c89dde9eb2
+          ref: 7a07fa9fcd4a4021f637528646bc688da97a4c1d
           path: beacon
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -86,8 +86,9 @@ jobs:
               GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
               timeout 45 "$py" -I -B scripts/check_clients_hosted.py "$@"
           }
-          for app in beacon desktop; do
-            ready="$RUNNER_TEMP/$app-ready"
+          for run in beacon-1 desktop-1 desktop-2 beacon-2; do
+            app=${run%-*}
+            ready="$RUNNER_TEMP/$run-ready"
             run_side server server "$ready" &
             pid=$!
             for i in {1..100}; do
