@@ -4,7 +4,7 @@ This guide covers the Flow producer, controller and portable result contracts. F
 
 ## Flow 0.4 engine choice
 
-[PiNT Flow TCP/1](../native.md) is the default for one native client and one native server. Desktop and Beacon use `flow.native.run_ip` with a numeric IPv4 address and TCP 5202 by default. The Flow server must use **IP test** for this mode. Standalone Flow clients use the same test. It runs independently of `network.control/1`. Existing managed groups and stock peers use iPerf3. No engine fallback takes place.
+[PiNT Flow TCP/1](../native.md) is the default for one native client and one native server. Desktop and Beacon use `flow.native.run_ip` with a numeric IPv4 address and TCP 5202 by default. The default desktop **LAN speed test** uses `flow.native.speed_plan` and requires `NativeServer(..., speed_test=True)`. The client and listener must agree on **LAN speed test** or **Limited test**. Standalone Flow clients use the same test. It runs independently of `network.control/1`. Existing managed groups and stock peers use iPerf3. No engine fallback takes place.
 
 Native and stock results use [network.run/1](run-v1.schema.json). Identify the native engine by `engine` equal to `PiNT Flow TCP/1`. Keep `config.protocol` as `TCP`. Check the record source and outcome independently. Both a successful native simulation and an interrupted one have `source` equal to `simulated`. A live native run can be partial if only one direction completed. Keep results from different engines separate.
 

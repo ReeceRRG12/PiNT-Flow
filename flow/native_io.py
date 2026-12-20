@@ -122,13 +122,31 @@ class NativeServer:
     """One IP test on a selected interface. The first connection consumes the listener."""
 
     def __init__(
-        self, bind, port=PORT, *, seconds=DEFAULT_LIFETIME, max_rate_mbps=1, max_duration=2
+        self,
+        bind,
+        port=PORT,
+        *,
+        seconds=DEFAULT_LIFETIME,
+        max_rate_mbps=None,
+        max_duration=None,
+        speed_test=False,
     ):
         validate_address(bind)
         validate_port(port)
         if type(seconds) is not int or not 1 <= seconds <= MAX_LIFETIME:
             raise ValueError(f"Server lifetime must be 1 to {MAX_LIFETIME} seconds.")
-        self._limits = protocol.Terms("sequential", max_duration, rate_bps(max_rate_mbps))
+        if type(speed_test) is not bool:
+            raise ValueError("Choose a valid test mode.")
+        if speed_test:
+            if max_duration is not None or max_rate_mbps is not None:
+                raise ValueError("Use Limited test to set a duration or rate.")
+            self._limits = protocol.Terms("sequential", protocol.SPEED_SECONDS, 0)
+        else:
+            self._limits = protocol.Terms(
+                "sequential",
+                2 if max_duration is None else max_duration,
+                rate_bps(1 if max_rate_mbps is None else max_rate_mbps),
+            )
         self.bind, self.port, self.seconds = bind, port, seconds
         self._lock = threading.Lock()
         self._cancel = threading.Event()
@@ -283,6 +301,8 @@ class NativeServer:
                 limits=[
                     "One client",
                     f"{self.seconds} s lifetime",
-                    f"{self._limits.bps / 1e6:g} Mbps for up to {self._limits.duration} s per direction",
+                    f"LAN speed test, {self._limits.duration} s per direction"
+                    if self._limits.speed_test
+                    else f"{self._limits.bps / 1e6:g} Mbps for up to {self._limits.duration} s per direction",
                 ],
             )

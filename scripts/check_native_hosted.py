@@ -75,18 +75,22 @@ class Guard:
 
 
 @contextmanager
-def session(guard, expected):
+def session(guard, expected, *, speed=False):
     from flow.model import Plan
-    from flow.native import NativeServer
+    from flow.native import NativeServer, speed_plan
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((LOOP, 0))
         port = sock.getsockname()[1]
     expired = expected == "Expired"
-    plan = Plan(host=LOOP, bind=LOOP, port=port, direction="sequential", duration=2, rate=1)
-    server = NativeServer(
-        LOOP, port, seconds=1 if expired else 15, max_duration=2, max_rate_mbps=1
-    )
+    if speed:
+        plan = speed_plan(host=LOOP, bind=LOOP, port=port)
+        server = NativeServer(LOOP, port, seconds=35, speed_test=True)
+    else:
+        plan = Plan(host=LOOP, bind=LOOP, port=port, direction="sequential", duration=2, rate=1)
+        server = NativeServer(
+            LOOP, port, seconds=1 if expired else 15, max_duration=2, max_rate_mbps=1
+        )
     guard.port = port
     try:
         server.start()
@@ -208,11 +212,37 @@ def sequential(guard):
             )
 
 
+def speed_test(guard):
+    from flow import exchange, native
+
+    print("Checking automatic TCP speed in both directions on hosted loopback", flush=True)
+    with session(guard, "Completed", speed=True) as (_, plan):
+        record = native.run_ip(plan, threading.Event())
+        check(record["outcome"] == "completed", f"Speed test failed {record['warnings']}")
+        exchange.validate(record)
+        for direction, leg, row in zip(
+            ("upload", "download"), record["legs"], record["summaries"], strict=True
+        ):
+            check(
+                leg["direction"] == row["direction"] == direction, "Speed direction mismatch."
+            )
+            check(leg["rate_bps"] == leg["byte_limit"] == 0, "Unexpected speed limit.")
+            points = [i for i in record["intervals"] if i["direction"] == direction]
+            check(len(points) == 10 and 9.9 <= row["seconds"] <= 11, "Bad speed window.")
+            check(row["bytes"] == sum(i["bytes"] for i in points), "Bad receiver total.")
+            check(
+                row["role"] == "receiver" and row["mbps"] > 100, "Old rate cap still present."
+            )
+            print(
+                f"Verified automatic {direction} {row['mbps']:.2f} Mbps on loopback", flush=True
+            )
+
+
 def cancel_and_expire(guard):
     from flow import native
 
     print("Checking cancellation during the first transfer", flush=True)
-    with session(guard, "Failed") as (_, plan):
+    with session(guard, "Failed", speed=True) as (_, plan):
         cancel = threading.Event()
         timer = threading.Timer(0.2, cancel.set)
 
@@ -255,6 +285,7 @@ try:
         require_live()
         no_load(guard)
         sequential(guard)
+        speed_test(guard)
         cancel_and_expire(guard)
 except CheckFailed as exc:
     raise SystemExit(str(exc)) from None

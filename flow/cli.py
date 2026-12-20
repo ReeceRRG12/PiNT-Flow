@@ -172,6 +172,8 @@ def _cancellation():
 
 
 def _client(args: argparse.Namespace, emit) -> int:
+    if args.rate == 0:
+        raise ValueError("Specify a client rate of 0.1 to 100 Mbps.")
     plan = Plan(
         host=args.host,
         port=args.port,

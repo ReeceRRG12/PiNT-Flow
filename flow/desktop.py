@@ -136,7 +136,11 @@ class Window(QMainWindow):
             ):
                 raise ValueError("Unknown measurement engine. Review this run without replay.")
             if use_native != self.client.is_native:
-                name = "IP test" if use_native else "iPerf3"
+                name = (
+                    ("LAN speed test" if p.rate == 0 else "Limited test")
+                    if use_native
+                    else "iPerf3"
+                )
                 raise ValueError(f"Select {name} in Client before reusing these settings.")
             self.group.button(0).click()
             self.client.apply(p)

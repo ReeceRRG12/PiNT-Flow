@@ -1,7 +1,7 @@
-name: Flow IP test with Desktop and Beacon
+name: Flow LAN speed test with Desktop and Beacon
 on:
   push:
-    branches: ['release/0.4', 'test/flow-04-ip']
+    branches: ['release/0.4', 'test/flow-04-ip', 'test/flow-04-windows']
   workflow_dispatch:
 
 permissions:
@@ -24,13 +24,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Desktop
-          ref: 7d1e45ea0c8e4838f51f98087d574972ff9c17d9
+          ref: 1c57594930fa124b2f8a2f4a1ce90c15b5a9882d
           path: desktop
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Beacon
-          ref: 7a07fa9fcd4a4021f637528646bc688da97a4c1d
+          ref: 6627481f4bd4132e5385c13dd876ad7d1a320573
           path: beacon
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -86,10 +86,11 @@ jobs:
               GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
               timeout 45 "$py" -I -B scripts/check_clients_hosted.py "$@"
           }
-          for run in beacon-1 desktop-1 desktop-2 beacon-2; do
+          for run in beacon-speed desktop-speed desktop-limited beacon-limited; do
             app=${run%-*}
+            mode=${run#*-}
             ready="$RUNNER_TEMP/$run-ready"
-            run_side server server "$ready" &
+            run_side server server "$mode" "$ready" &
             pid=$!
             for i in {1..100}; do
               if test -f "$ready"; then break; fi
@@ -97,6 +98,6 @@ jobs:
               sleep 0.1
             done
             test -f "$ready"
-            run_side client "$app"
+            run_side client "$app" "$mode"
             wait "$pid"
           done

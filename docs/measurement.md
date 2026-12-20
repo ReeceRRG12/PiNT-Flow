@@ -4,10 +4,12 @@ Read the **engine**, **source**, **outcome** and **direction** together. A recei
 
 ## PiNT Flow TCP/1
 
-A native test uses one TCP connection and TLS 1.3. The default is a two-second upload followed by a two-second download at 1 Mbps per direction. The sender can send at most 250,000 payload bytes each way at those settings. A near-1 Mbps result indicates delivery near that requested load. It cannot establish the link’s top speed.
+A native test uses one TCP connection and TLS 1.3. **LAN speed test** measures the payload rate the receiver achieves over ten seconds of upload followed by ten seconds of download. It has no target Mbps. It can occupy the available path. The result depends on the current LAN, both machines and this single TCP stream.
 
-* Choose upload, download or both in sequence. Each direction can last 1 to 10 seconds at 0.1 to 100 Mbps. A request above the server’s limits is rejected.
-* Payload excludes TCP, TLS and other overhead. The sender skips missed pacing slots. An underfilled window can reflect scheduling or network conditions. A delay followed by a large burst can stop a test.
+**Limited test** starts at 1 Mbps for two seconds each way. A result near the cap only shows that the chosen load was delivered. The sender skips missed pacing slots. A burst beyond the allowance can stop a limited test.
+
+* Both tests exclude TCP and TLS overhead.
+
 * The receiver records application bytes in one-second windows using a monotonic clock. The final window includes the tail of the transfer. Flow displays the intervals after the leg is verified. Upload timing uses the remote receiver’s report with an estimated start uncertainty. Download timing is local.
 * A partial result can contain a completed direction. Check the warnings and leave missing directions unavailable. A cancelled or failed run cannot establish a successful transfer.
 

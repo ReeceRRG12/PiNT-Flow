@@ -71,8 +71,9 @@ class ServerPage(QWidget):
 
         self.setup, setup = panel()
         root.addWidget(self.setup)
-        self.transport = combo(["IP test", "iPerf3"])
-        self.transport.setAccessibleName("Server engine")
+        self.transport = combo(["LAN speed test", "Limited test", "iPerf3"])
+        self.transport.setAccessibleName("Server test")
+        self._was_native = False
         setup.addWidget(self.transport)
         self.bind = QComboBox()
         self.bind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -163,13 +164,21 @@ class ServerPage(QWidget):
 
     @property
     def is_native(self):
+        return self.transport.currentIndex() in (0, 1)
+
+    @property
+    def speed_test(self):
         return self.transport.currentIndex() == 0
 
     def _switch(self):
         use_native = self.is_native
+        self.native_limits.setVisible(use_native and not self.speed_test)
+        if use_native and self._was_native:
+            self._preview()
+            return
+        self._was_native = use_native
         self.bind.setCurrentIndex(-1)
         self.example_panel.setVisible(not use_native)
-        self.native_limits.setVisible(use_native)
         self.advanced.setChecked(False)
         self.advanced.setVisible(not use_native)
         self.mode.blockSignals(True)
@@ -262,9 +271,14 @@ class ServerPage(QWidget):
                 f"Port 5201 is reserved for iPerf3. Use TCP {native.PORT} for PiNT Flow."
             )
             return
+        notice = (
+            " Upload and download can slow other traffic for 10 seconds each way."
+            if self.speed_test
+            else ""
+        )
         if self.bind.currentData() is None:
             self.start.setEnabled(False)
-            self.exposure.setText("Choose the LAN address to enter on the client.")
+            self.exposure.setText("Choose the LAN address to enter on the client." + notice)
             return
         address = ip_address(self.bind.currentData())
         if address.is_unspecified:
@@ -287,8 +301,9 @@ class ServerPage(QWidget):
         )
         if self.is_native:
             self.exposure.setText(
-                f"Enter {address} in Desktop, Beacon or Flow (TCP {self.port.value()}). "
-                f"Any reachable client can take the one test slot. {expiry}"
+                f"Select {self.transport.currentText()} on the client and enter {address} "
+                f"(TCP {self.port.value()}). Any reachable client can take the one test slot. "
+                f"{expiry}{notice}"
             )
             return
         self.exposure.setText(f"{exposure} Any reachable iPerf3 client can test. {expiry}")
@@ -340,7 +355,9 @@ class ServerPage(QWidget):
             "port": self.port.value(),
             "seconds": self.lifetime.value(),
         }
-        if self.is_native:
+        if self.speed_test:
+            options["speed_test"] = True
+        elif self.is_native:
             options.update(
                 max_duration=self.native_duration.value(),
                 max_rate_mbps=self.native_rate.value(),

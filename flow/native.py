@@ -20,8 +20,26 @@ __all__ = [
     "PORT",
     "NativeServer",
     "run_ip",
+    "speed_plan",
     "validate_plan",
 ]
+
+
+def speed_plan(*, bind: str, host: str, port: int = PORT) -> Plan:
+    """One LAN speed test. No target rate, ten seconds per direction."""
+    return Plan(
+        bind=bind,
+        host=host,
+        port=port,
+        direction="sequential",
+        duration=protocol.SPEED_SECONDS,
+        rate=0,
+    )
+
+
+def _terms(plan):
+    bps = 0 if plan.rate == 0 else io.rate_bps(plan.rate)
+    return protocol.Terms(plan.direction, plan.duration, bps)
 
 
 def validate_plan(plan: Plan):
@@ -49,7 +67,7 @@ def validate_plan(plan: Plan):
         or plan.timeout > 5
     ):
         raise ValueError("Use a single native TCP stream with the standard reporting settings.")
-    protocol.Terms(plan.direction, plan.duration, io.rate_bps(plan.rate))
+    _terms(plan)
 
 
 def _append(record, direction, report, terms, start, emit):
@@ -57,7 +75,7 @@ def _append(record, direction, report, terms, start, emit):
     offset = report.origin - start
     duration = report.micros / 1e6
     total = sum(report.counts)
-    if total < terms.budget:
+    if not terms.speed_test and total < terms.budget:
         record["warnings"].append(
             f"{direction.title()} delivered fewer bytes than the cap. Missed pacing slots "
             "are skipped. The sender or network may have limited this result."
@@ -117,7 +135,7 @@ def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
     record["profile"] = NAME
     if endpoint_id:
         record["endpoint_id"] = endpoint_id
-    terms = protocol.Terms(plan.direction, plan.duration, io.rate_bps(plan.rate))
+    terms = _terms(plan)
     start = time.monotonic()
 
     def phase(name):
@@ -144,9 +162,10 @@ def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
             path = network.native_path(plan.host, plan.port, plan.bind)
         record["path"] = path
         emit("path", path)
-        record["warnings"].append(
-            "Capped application payload. Maximum link capacity is unknown."
-        )
+        if not terms.speed_test:
+            record["warnings"].append(
+                "Capped application payload. Maximum link capacity is unknown."
+            )
         if not simulated and ipaddress.IPv4Address(plan.host).is_loopback:
             record["warnings"].append("Loopback bypasses the physical network.")
         if not simulated:

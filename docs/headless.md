@@ -38,7 +38,7 @@ Source checkouts can also have a local offline restriction. Check the native doc
 
 The following commands use real loopback sockets on one machine. They exercise the two endpoints without measuring a physical link. For a LAN test, use two authorised computers. Replace the first bind and the client host with the server’s assigned IPv4 address. Replace the client bind with the client’s own IPv4 address. Choose the same TCP port on both sides.
 
-Only use a trusted network. The IP test does not verify peer identity. Any reachable native client can use the session within the server limits. Start the server in the foreground.
+Select **Limited test** on the desktop when using these headless commands. Only use a trusted network. The IP test does not verify peer identity. Any reachable native client can use the session within the server limits. Start the server in the foreground.
 
 ```sh
 pint-flow-host --json server start --instance bench --bind 127.0.0.1 --port 5202

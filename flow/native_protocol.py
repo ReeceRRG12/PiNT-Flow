@@ -13,9 +13,13 @@ from dataclasses import dataclass
 
 # The IP-only format is distinct from the original invitation-based 0.4 header.
 MAGIC = b"PNTI\x01"
+# A separate version prevents a limited listener or an older peer accepting a speed test.
+SPEED_MAGIC = b"PNTI\x02"
+SPEED_SECONDS = 10
 _REQUEST = struct.Struct("!5s4s4sHBBII")
 _TERMS = struct.Struct("!BBII")
 _LENGTH = struct.Struct("!I")
+SPEED_CHUNK = 16 * 1024 - _LENGTH.size  # One length and payload fit a TLS record.
 _DIRECTIONS = ("upload", "download", "sequential")
 TICKS = 100
 POLL = 0.1
@@ -37,9 +41,19 @@ class Terms:
             or type(self.duration) is not int
             or not 1 <= self.duration <= 10
             or type(self.bps) is not int
-            or not 100_000 <= self.bps <= 100_000_000
+            or not (self.speed_test or 100_000 <= self.bps <= 100_000_000)
         ):
-            raise ValueError("Native tests require 1 to 10 seconds and 0.1 to 100 Mbps.")
+            raise ValueError("Limited tests require 1 to 10 seconds and 0.1 to 100 Mbps.")
+
+    @property
+    def speed_test(self):
+        return (
+            self.bps == 0 and self.direction == "sequential" and self.duration == SPEED_SECONDS
+        )
+
+    @property
+    def magic(self):
+        return SPEED_MAGIC if self.speed_test else MAGIC
 
     @property
     def legs(self):
@@ -51,6 +65,8 @@ class Terms:
 
     @property
     def chunk(self):
+        if self.speed_test:
+            return SPEED_CHUNK
         return (self.bps + 8 * TICKS - 1) // (8 * TICKS)
 
     def fields(self):
@@ -188,7 +204,7 @@ def _addresses(client, server, port):
 
 def request(wire, endpoints, terms, deadline):
     wire.guard.check(deadline, force=True)
-    wire.send(_REQUEST.pack(MAGIC, *_addresses(*endpoints), *terms.fields()), deadline)
+    wire.send(_REQUEST.pack(terms.magic, *_addresses(*endpoints), *terms.fields()), deadline)
     wire.expect(b"Y" + _TERMS.pack(*terms.fields()), deadline)
     wire.guard.check(deadline, force=True)
     wire.send(b"G", deadline)
@@ -198,11 +214,13 @@ def approve(wire, endpoints, max_bps, max_duration, deadline):
     version, source, dest, port, mode, duration, bps, budget = _REQUEST.unpack(
         wire.read(_REQUEST.size, deadline)
     )
-    if version != MAGIC:
+    if version not in (MAGIC, SPEED_MAGIC):
         raise ValueError("Unrecognised PiNT Flow IP test version.")
     if (source, dest, port) != _addresses(*endpoints) or mode >= len(_DIRECTIONS):
         raise ValueError("Unrecognised endpoint or direction.")
     terms = Terms(_DIRECTIONS[mode], duration, bps)
+    if version != terms.magic or terms.speed_test != (max_bps == 0):
+        raise ValueError("Choose the same test mode on the server and client.")
     if bps > max_bps or duration > max_duration or budget != terms.budget:
         raise ValueError(
             "Request exceeds the approved test limits or has an invalid byte budget."
@@ -225,16 +243,22 @@ class Report:
 
 
 def _report_format(terms):
-    return struct.Struct("!I" + "I" * terms.duration)
+    counter = "Q" if terms.speed_test else "I"
+    return struct.Struct("!I" + counter * terms.duration)
 
 
 def _check_report(terms, micros, counts, sent):
     if (
-        not 0 < sent <= terms.budget
+        sent <= 0
+        or (not terms.speed_test and sent > terms.budget)
         or sum(counts) != sent
         or not (terms.duration - 0.1) * 1e6 <= micros <= (terms.duration + 1) * 1e6
     ):
         raise ValueError("Invalid receiver totals or timing.")
+    if terms.speed_test:
+        if any(count % SPEED_CHUNK for count in counts):
+            raise ValueError("Invalid speed test frame totals.")
+        return
     total = 0
     for second, count in enumerate(counts, 1):
         total += count
@@ -247,8 +271,6 @@ def transmit(wire, terms, *, on_start=None):
     setup = guard.now() + 2
     wire.expect(b"R", setup)
     guard.check(setup, force=True)
-    # Keep no credit for missed slots. At most one 10 ms quantum in each slot.
-    payload = bytes(terms.chunk)
     start = guard.now()
     end = start + terms.duration
     if end >= guard.expires:
@@ -256,6 +278,31 @@ def transmit(wire, terms, *, on_start=None):
     wire.send(b"S", end)
     if on_start:
         on_start()
+    if terms.speed_test:
+        # TCP backpressure sets the rate. Reuse a single frame and check the clock
+        # before every new write. Only the current frame can finish after the cutoff.
+        frame = _LENGTH.pack(SPEED_CHUNK) + bytes(SPEED_CHUNK)
+        sent = 0
+        while wire.send(frame, end + POLL, start_before=end):
+            sent += SPEED_CHUNK
+    else:
+        sent = _send_limited(wire, terms, start, end)
+    wire.send(_LENGTH.pack(0), end + 1)
+    fmt = _report_format(terms)
+    micros, *counts = fmt.unpack(wire.read(fmt.size, end + 2))
+    _check_report(terms, micros, counts, sent)
+    # Receiver start lies between sending S and receiving the report less its duration.
+    slack = guard.now() - start - micros / 1e6
+    if slack < -0.005:
+        raise ValueError("Receiver time exceeds the local measurement window.")
+    uncertainty = max(slack, 0) / 2
+    return Report(micros, tuple(counts), start + uncertainty, uncertainty)
+
+
+def _send_limited(wire, terms, start, end):
+    # Keep no credit for missed slots. At most one 10 ms quantum in each slot.
+    guard = wire.guard
+    payload = bytes(terms.chunk)
     sent = slot = 0
     with frame_timer(guard) as sleep:
         while slot < terms.duration * TICKS:
@@ -272,16 +319,7 @@ def transmit(wire, terms, *, on_start=None):
             sent += amount
             slot += 1
         guard.pause_until(end, end + 1, sleep)
-    wire.send(_LENGTH.pack(0), end + 1)
-    fmt = _report_format(terms)
-    micros, *counts = fmt.unpack(wire.read(fmt.size, end + 2))
-    _check_report(terms, micros, counts, sent)
-    # Receiver start lies between sending S and receiving the report less its duration.
-    slack = guard.now() - start - micros / 1e6
-    if slack < -0.005:
-        raise ValueError("Receiver time exceeds the local measurement window.")
-    uncertainty = max(slack, 0) / 2
-    return Report(micros, tuple(counts), start + uncertainty, uncertainty)
+    return sent
 
 
 def receive(wire, terms, *, on_start=None):
@@ -298,24 +336,30 @@ def receive(wire, terms, *, on_start=None):
     received = 0
     burst = 5 * terms.chunk
     allowance, last = burst, start
-    for _ in range(terms.duration * TICKS + 1):
+    frame_count = 0
+    while True:
         (size,) = _LENGTH.unpack(wire.read(_LENGTH.size, deadline))
         if not size:
             break
-        if size > terms.chunk or received + size > terms.budget:
+        frame_count += 1
+        if terms.speed_test:
+            if size != SPEED_CHUNK:
+                raise ValueError("Invalid speed test frame length.")
+        elif frame_count > terms.duration * TICKS:
+            raise ValueError("Too many payload frames.")
+        elif size > terms.chunk or received + size > terms.budget:
             raise ValueError("Peer exceeded the frame or transfer limit.")
         wire.read(size, deadline)
         now = guard.now()
-        allowance = min(burst, allowance + (now - last) * terms.bps / 8) - size
-        if allowance < 0:
-            raise ValueError(
-                "Receiver observed a burst beyond the pacing limit. Check queueing and host scheduling."
-            )
-        last = now
+        if not terms.speed_test:
+            allowance = min(burst, allowance + (now - last) * terms.bps / 8) - size
+            if allowance < 0:
+                raise ValueError(
+                    "Receiver observed a burst beyond the pacing limit. Check queueing and host scheduling."
+                )
+            last = now
         received += size
         counts[min(int(now - start), terms.duration - 1)] += size
-    else:
-        raise ValueError("Too many payload frames.")
     micros = round((guard.now() - start) * 1e6)
     _check_report(terms, micros, counts, received)
     wire.send(_report_format(terms).pack(micros, *counts), deadline)

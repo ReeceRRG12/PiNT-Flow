@@ -128,8 +128,9 @@ class Client(QWidget):
             for addr in nic["addresses"]
         }
         self.setup, self.form = panel()
-        self.transport = combo(["IP test", "iPerf3"])
-        self.transport.setAccessibleName("Client engine")
+        self.transport = combo(["LAN speed test", "Limited test", "iPerf3"])
+        self.transport.setAccessibleName("Client test")
+        self._was_native = False
         self.saved = window.store.profiles()
         self.profile = combo(list(DEFAULTS) + [k for k in self.saved if k not in DEFAULTS])
         self.profile.setMaximumWidth(220)
@@ -186,16 +187,9 @@ class Client(QWidget):
                 field("Rate limit", self.native_rate),
             )
         )
-        options.addWidget(
-            label(
-                "On the other computer, open Server and start an IP test. "
-                "Keep your rate and duration within its limits. Use a trusted network. "
-                "The IP test does not verify the other computer’s identity.",
-                "muted",
-                True,
-            )
-        )
         self.form.addWidget(self.native_box)
+        self.native_note = label("", "muted", True)
+        self.form.addWidget(self.native_note)
         self.controls = {
             "protocol": ("Protocol", combo(["TCP", "UDP"])),
             "direction": ("Client direction", combo(list(self.dir_map.values()))),
@@ -297,6 +291,10 @@ class Client(QWidget):
 
     @property
     def is_native(self):
+        return self.transport.currentIndex() in (0, 1)
+
+    @property
+    def speed_test(self):
         return self.transport.currentIndex() == 0
 
     def _switch(self):
@@ -305,12 +303,28 @@ class Client(QWidget):
         self.state.setText("Offline" if OFFLINE_NOTICE else "Ready")
         self.result.setText("Awaiting first test")
         self.detail.setText(
-            "Run a fixed offline example at 1 Mbps for two seconds each way."
+            "Results show the speed measured by the receiver."
             if use_native
             else "Receiver rates take priority. Dashed traces show sender observations."
         )
-        self.native_box.setVisible(use_native)
+        self.start.setText("Start speed test" if self.speed_test else "Start test")
+        self.native_box.setVisible(use_native and not self.speed_test)
+        self.native_note.setVisible(use_native)
+        if use_native:
+            note = (
+                "Start a LAN speed test server on the other computer. "
+                "Upload and download can slow other traffic for 10 seconds each way."
+                if self.speed_test
+                else "Select Limited test on the server. Stay within its rate and time limits."
+            )
+            self.native_note.setText(
+                note + " Use a trusted network. Flow does not verify the server’s identity."
+            )
         self.demo.setVisible(use_native)
+        if use_native and self._was_native:
+            self.changed()
+            return
+        self._was_native = use_native
         self.advance.setChecked(False)
         self.advance.setVisible(not use_native)
         self.profile.setVisible(not use_native)
@@ -398,6 +412,12 @@ class Client(QWidget):
         self.preview()
 
     def plan(self):
+        if self.speed_test:
+            return native.speed_plan(
+                host=self.host.text().strip(),
+                port=self.port.value(),
+                bind=self.bind.currentData() or "",
+            )
         if self.is_native:
             return Plan(
                 host=self.host.text().strip(),
@@ -430,17 +450,18 @@ class Client(QWidget):
             native.validate_plan(plan)
             if plan.timeout != Plan.timeout:
                 raise ValueError("The native desktop client uses a five-second timeout.")
+            self.transport.setCurrentIndex(0 if plan.rate == 0 else 1)
         self.host.setText(plan.host)
         self.port.setValue(plan.port)
         index = self.bind.findData(plan.bind) if plan.bind else 0
         self.bind.setCurrentIndex(max(index, 0))
-        if self.is_native:
+        if self.is_native and not self.speed_test:
             self.native_direction.setCurrentIndex(
                 self.native_direction.findData(plan.direction)
             )
             self.native_duration.setValue(plan.duration)
             self.native_rate.setValue(plan.rate)
-        else:
+        elif not self.is_native:
             for k, v in asdict(plan).items():
                 if k not in self.controls:
                     continue
@@ -477,6 +498,11 @@ class Client(QWidget):
             p.validate()
             if self.is_native:
                 native.validate_plan(p)
+            if self.speed_test:
+                self.estimate.setText(
+                    f"Upload then download  ·  {p.estimate} s total{permission_hint(p.host)}"
+                )
+                return
             timing = f"{p.estimate} s estimated  ·  1 client  ·  {p.protocol}  ·  {self.dir_map[p.direction]}"
             load = (
                 f"{p.per_stream / 1e6:g} Mbps per stream  ·  {p.load:g} Mbps total  ·  ~{p.load * (p.duration + p.warmup) * len(p.legs) * p.repetitions / 8:g} MB"
@@ -529,6 +555,7 @@ class Client(QWidget):
         self.cancel.clear()
         self.start.setEnabled(False)
         self.demo.setEnabled(False)
+        self.demo.hide()
         self.setup.setEnabled(False)
         self.advance.setChecked(False)
         self.stop.setEnabled(True)
@@ -573,7 +600,7 @@ class Client(QWidget):
         except ValueError as e:
             self.fail(str(e))
             return
-        if not p.rate or p.load > 100 or p.estimate > 60:
+        if not self.speed_test and (not p.rate or p.load > 100 or p.estimate > 60):
             if (
                 QMessageBox.question(
                     self,
@@ -647,6 +674,7 @@ class Client(QWidget):
     def unlock(self):
         self.timer.stop()
         self.demo.setEnabled(True)
+        self.demo.setVisible(self.is_native)
         self.stop.setEnabled(False)
         self.setup.setEnabled(True)
         self.preview()

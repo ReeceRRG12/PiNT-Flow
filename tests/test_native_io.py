@@ -243,6 +243,18 @@ def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
         server.start()
 
 
+def test_speed_server_requires_an_explicit_mode():
+    assert "1 Mbps" in native.NativeServer(SOURCE).status()["limits"][-1]
+    server = native.NativeServer(SOURCE, speed_test=True)
+    assert "LAN speed test" in server.status()["limits"][-1]
+    for options in (dict(max_duration=2), dict(max_rate_mbps=1)):
+        with pytest.raises(ValueError, match="Limited"):
+            native.NativeServer(SOURCE, speed_test=True, **options)
+    for invalid in ("yes", 1, None):
+        with pytest.raises(ValueError, match="mode"):
+            native.NativeServer(SOURCE, speed_test=invalid)
+
+
 def test_listener_lifetime_limits():
     assert native.NativeServer(SOURCE).seconds == 120
     assert native.NativeServer(SOURCE, seconds=3600).status()["remaining_s"] == 3600

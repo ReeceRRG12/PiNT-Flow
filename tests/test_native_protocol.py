@@ -51,6 +51,7 @@ class Frames:
 
 ENDPOINTS = ("192.0.2.50", "192.0.2.51", 5202)
 TERMS = p.Terms("sequential", 2, 1_000_000)
+SPEED = p.Terms("sequential", 10, 0)
 
 
 def hello(**changes):
@@ -359,3 +360,101 @@ def test_mac_frame_timer_is_one_shot_and_closed(monkeypatch, failure):
     apple.kevent.assert_called_once_with(1, filter=-7, flags=3, fflags=0x24, data=5_000_000)
     timer.control.assert_called_once_with(["tick"], 1, p.POLL)
     timer.close.assert_called_once()
+
+
+def test_speed_handshake_requires_matching_modes_and_adequate_lifetime():
+    ack = b"Y" + p._TERMS.pack(*SPEED.fields())
+    client = Frames(ack)
+    p.request(client.wire, ENDPOINTS, SPEED, 5)
+    request = hello(version=p.SPEED_MAGIC, duration=10, bps=0, budget=0)
+    assert client.output == request + b"G"
+    server = Frames(client.output)
+    assert p.approve(server.wire, ENDPOINTS, 0, 10, 5) == SPEED
+    assert server.output == ack
+    for body, limit in (
+        (request, 100_000_000),
+        (hello(), 0),
+        (hello(duration=10, bps=0, budget=0), 0),
+        (hello(version=p.SPEED_MAGIC, duration=2, bps=0, budget=0), 0),
+        (hello(version=p.SPEED_MAGIC, duration=10, bps=0, budget=1), 0),
+    ):
+        server = Frames(body)
+        with pytest.raises(ValueError):
+            p.approve(server.wire, ENDPOINTS, limit, 10, 5)
+        assert not server.output
+    server = Frames(request, lifetime=20)
+    with pytest.raises(TimeoutError):
+        p.approve(server.wire, ENDPOINTS, 0, 10, 5)
+    assert not server.output
+
+
+def test_speed_test_uses_elapsed_time_and_only_complete_receiver_frames():
+    f = Frames(b"R")
+    times = []
+    frame = p._LENGTH.pack(p.SPEED_CHUNK) + bytes(p.SPEED_CHUNK)
+
+    def write(data):
+        if len(data) > 4:
+            assert data == frame
+            times.append(f.clock.now)
+            # Deterministic TCP backpressure, without a real clock, queue or socket.
+            f.clock.now += 0.125
+        elif len(data) == 4:
+            assert data == bytes(4)
+            f.input += p._report_format(SPEED).pack(10_000_000, *([8 * p.SPEED_CHUNK] * 10))
+        return len(data)
+
+    f.send = write
+    sent = p.transmit(f.wire, SPEED)
+    assert len(times) == 80 and max(times) < 10 and f.clock.now == 10
+    receiver = Frames()
+
+    def parts():
+        yield b"S"
+        for when in times:
+            receiver.clock.now = when
+            yield frame[:4]
+            yield frame[4:]
+        receiver.clock.now = 10
+        yield bytes(4)
+
+    data = parts()
+    receiver.recv = lambda size: next(data)
+    received = p.receive(receiver.wire, SPEED)
+    assert sent.counts == received.counts == (8 * p.SPEED_CHUNK,) * 10
+    assert sent.micros == received.micros == 10_000_000
+
+
+def test_speed_report_supports_large_counts_but_rejects_false_totals():
+    counts = (300_000 * p.SPEED_CHUNK,) * 10
+    assert counts[0] > 2**32
+    report = p._report_format(SPEED)
+    assert report.unpack(report.pack(10_000_000, *counts)) == (10_000_000, *counts)
+    p._check_report(SPEED, 10_000_000, counts, sum(counts))
+    with pytest.raises(ValueError):
+        p._check_report(SPEED, 10_000_000, counts, sum(counts) + 1)
+    with pytest.raises(ValueError):
+        p._check_report(SPEED, 10_000_000, (1,) * 10, 10)
+    with pytest.raises(ValueError):
+        p._check_report(SPEED, 5_000_000, counts, sum(counts))
+
+
+@pytest.mark.parametrize("size", [1, p.SPEED_CHUNK - 1, p.SPEED_CHUNK + 1, 2**32 - 1])
+def test_speed_rejects_invalid_lengths_before_payload(size):
+    f = Frames(b"S" + p._LENGTH.pack(size))
+    with pytest.raises(ValueError, match="frame length"):
+        p.receive(f.wire, SPEED)
+
+
+def test_speed_cancellation_during_write_never_sends_another_frame():
+    f = Frames(b"R")
+
+    def stop(data):
+        if len(data) > 4:
+            f.clock.stopped = True
+        return len(data)
+
+    f.send = Mock(side_effect=stop)
+    with pytest.raises(p.Cancelled):
+        p.transmit(f.wire, SPEED)
+    assert f.send.call_count == 2

@@ -1,8 +1,8 @@
 # PiNT Flow TCP/1
 
-The Flow server defaults to **IP test** for Desktop or Beacon. Select a LAN interface and start the server. Enter its IPv4 address on the client and start the test. See the [short guide](../README.md#run-a-pint-ip-test) for settings. Use only a trusted network. The first reachable client can use the listener.
+The default desktop mode is **LAN speed test**. Start a server on the chosen LAN interface, then enter its IPv4 address in Desktop, Beacon or Flow. One TCP stream measures upload followed by download. Full-speed traffic can slow other applications. Choose **Stop** to interrupt it. Use a trusted LAN because any reachable client can take the test slot.
 
-The standalone Flow client and [headless client](headless.md#operation) use the same IP test. iPerf3 remains available separately.
+**Limited test** retains the paced protocol for diagnostics and the [headless client](headless.md#operation). Select the same mode at both ends. iPerf3 remains separate.
 
 ## What the example does
 
@@ -18,12 +18,10 @@ A successful simulation produces a `network.run/1` record with `source` and `out
 | --- | --- | --- |
 | Transport | TCP 5202, TLS 1.3 | One stream, numeric IPv4 at each end, explicit source. TCP 5201 is reserved for stock peers. |
 | Server | One connection, 120 seconds | 1 to 3,600 seconds (one hour) including setup and any transfer. The first accepted connection consumes the listener even if negotiation fails. |
-| Direction | Upload then download | Upload, download or sequential. Only one direction sends measurement payload at a time. |
-| Rate | 1 Mbps | 0.1 to 100 Mbps. Each endpoint enforces its limits. No uncapped native mode. |
-| Duration | 2 seconds per direction | 1 to 10 seconds per direction. |
-| Payload | 250,000 bytes per direction | Floor of rate in bits per second times duration divided by eight. At most 125,000,000 bytes in one direction at the highest settings. |
+| LAN speed test | Upload then download | TCP sends at the available rate for 10 seconds in each direction. The receiver reports achieved application throughput. |
+| Limited test | 1 Mbps, two seconds each way | 0.1 to 100 Mbps and 1 to 10 seconds per direction in Flow. Desktop and Beacon use 1 to 100 Mbps for two seconds each way. |
 
-These limits apply to application payload. TLS, TCP and other overhead also use capacity. Even a capped test may interfere with a slow or busy link. A capped result describes delivery at the chosen load. It cannot establish maximum capacity.
+Limited mode has a payload budget of floor(rate in bits per second × duration ÷ 8) bytes per direction. A result near that limit cannot establish maximum speed. In both modes the receiver excludes TCP and TLS overhead and includes the time to drain outstanding data. Endpoints, Wi-Fi conditions and other traffic can all affect results.
 
 The connection layer uses the selected source address and interface. It checks the actual socket addresses, server port and retained interface selection. Loopback is accepted only at both ends. A local LAN address cannot be its own destination. Endpoint translation or a different peer address fails approval. A source preview only inspects local state. It cannot prove reachability, macOS permission or which physical path a packet took.
 
@@ -32,13 +30,14 @@ The connection layer uses the selected source address and interface. It checks t
 The IP test uses fixed-size binary control records in network byte order.
 
 1. The server creates a temporary TLS identity. The client connects over TLS 1.3. The stream is encrypted and the peer identity is unverified.
-2. The client sends the four bytes `PNTI`, version byte 1, client and server IPv4 addresses, server port, direction, seconds, integer bits per second and byte limit. The server checks the addresses against the connection and the limits against its own settings. Both sides confirm the terms before sending measurement data.
-3. For each direction the receiver announces readiness and the sender marks the start. The sender allows one frame per 10 ms slot, skipping missed slots. A four-byte frame length precedes each payload. Zero length ends the transfer. The receiver bounds the frame size before reading it, total byte count, frame count, time and accumulated burst allowance. The five-frame allowance accommodates short delays. A longer stall followed by bunched deliveries can still end a run.
-4. The receiver reports monotonic elapsed microseconds and observed payload bytes in one-second windows. Each completed frame belongs to its arrival window. The final window includes any tail until the end marker. The sender rejects inconsistent totals or implausible timing. A finish and acknowledgement close the session. The in-process listener and stream are scoped to the owner. No native helper, daemon, retry or automatic downgrade is involved.
+2. The client sends `PNTI`, a version byte, both IPv4 addresses, port, direction, duration, rate and byte budget. The server checks the addresses and the requested mode against its own settings. Both sides confirm the terms before sending data. Version 1 identifies a limited test. Version 2 identifies a speed test with ten seconds each way and zero rate and byte budget fields, meaning no requested cap. A mismatch stops before payload.
+3. Each receiver announces readiness. The sender marks the start. Four bytes give the payload length and zero length ends the direction. A speed test reuses a 16,380-byte payload and lets TCP control the rate. Only that exact size is accepted. The sender checks time before each new write. Limited mode permits one frame per 10 ms slot, skips missed slots and enforces byte, frame and burst limits.
 
-The client computes receiver Mbps as eight times observed application bytes divided by measured seconds and one million. Upload timing uses a bracket around the remote receiver’s start, with half the bracket width recorded as uncertainty. Download timing is local. Intervals are emitted after a verified leg. An incomplete leg supplies no fabricated average. The peer’s report remains a claim by the invited endpoint. Independent calibration is outstanding.
+4. The receiver reports monotonic elapsed microseconds and observed payload bytes in one-second windows. Each completed frame belongs to its arrival window. The final window includes any tail until the end marker. Each window has a 64-bit byte counter in a speed test and a 32-bit counter in a limited test. The sender rejects inconsistent totals or implausible timing. A finish and acknowledgement close the session. The in-process listener and stream are scoped to the owner. No native helper, daemon, retry or automatic downgrade is involved.
 
-The session has a hard lifetime and shorter connection, handshake, transfer and completion deadlines. The sender stops starting payload frames at the end of the requested duration. A frame already submitted to TLS near that boundary may finish within 100 ms of its scheduled send, subject to the hard lifetime. The receiver includes that time in its measurement. Non-blocking I/O checks cancellation at each step and polls at most 100 ms at a time. Address ownership is sampled at least every 250 ms during normal execution. The guard stops on a missing or moved source and on a large disagreement between wall and monotonic elapsed time. Short link changes between samples can escape detection.
+The client computes receiver Mbps as eight times observed application bytes divided by measured seconds and one million. Upload timing uses a bracket around the remote receiver’s start, with half the bracket width recorded as uncertainty. Download timing is local. Intervals are emitted after a verified leg. An incomplete leg supplies no fabricated average. The remote endpoint supplies the upload report. Independent calibration is outstanding.
+
+The session has a hard lifetime and shorter connection, handshake, transfer and completion deadlines. The sender stops starting payload frames at the end of the requested duration. A frame already submitted to TLS may finish up to 100 ms beyond that boundary, subject to the hard lifetime. The receiver includes that time in its measurement. Non-blocking I/O checks cancellation at each step and polls at most 100 ms at a time. Address ownership is sampled at least every 250 ms during normal execution. The guard stops on a missing or moved source and on a large disagreement between wall and monotonic elapsed time. Short link changes between samples can escape detection.
 
 ## Compatibility and host safeguards
 
@@ -51,6 +50,6 @@ The session has a hard lifetime and shorter connection, handshake, transfer and 
 
 From a source checkout with the test dependencies installed, `python scripts/check_offline.py` runs selected tests with a temporary archive. Its Python audit hook rejects socket construction, network address lookups and child process creation. An attempted operation fails verification even if a caller catches the exception. The hook covers reviewed Python paths. It cannot certify the operating system, native extensions or an installed application.
 
-Loopback tests exercise real sockets on one host. They bypass physical adapter binding and cannot establish LAN permissions or wireless performance. A live test between two computers starts transferring after the handshake. Check spare capacity and start at the default cap. Stop if other connections are affected.
+Loopback tests exercise real sockets on one host. They bypass physical adapter binding and cannot establish LAN permissions or wireless performance. A live test between two computers starts transferring after the handshake. For a low-traffic check select Limited test at both ends. Stop if other connections are affected.
 
 Physical verification of macOS permission prompts, concurrent Wi-Fi and Ethernet on one subnet, link changes, sleep and interrupted sessions remains separate. A successful simulation cannot explain a loss of web access or establish that the problem has been resolved.

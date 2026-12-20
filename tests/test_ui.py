@@ -1,6 +1,6 @@
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
@@ -56,14 +56,21 @@ def test_desktop(tmp_path, monkeypatch):
         assert w.engine is None and client.check is None and not server.server
         assert client.is_native and server.is_native
         assert client.plan() == Plan(
-            host="", port=native.PORT, direction="sequential", rate=1, duration=2
+            host="", port=native.PORT, direction="sequential", rate=0, duration=10
         )
+        assert (
+            client.start.text() == "Start speed test" and server.start.text() == "Start server"
+        )
+        assert client.native_box.isHidden() and server.native_limits.isHidden()
+        for warning in (client.native_note.text(), server.exposure.text()):
+            assert "slow other traffic for 10 seconds each way" in warning
         assert (server.port.value(), server.lifetime.value()) == (native.PORT, 120)
         assert server.lifetime.maximum() == 3600
         wait_for(app, lambda: server.scan is None)
         for page in (client, server):
             assert [page.transport.itemText(i) for i in range(page.transport.count())] == [
-                "IP test",
+                "LAN speed test",
+                "Limited test",
                 "iPerf3",
             ]
             assert page.bind.currentData() is None and page.bind.count() == 2
@@ -159,6 +166,8 @@ def test_rate_limits_and_history_stay_with_chosen_engine(tmp_path, monkeypatch):
     w = Window()
     try:
         c = w.client
+        c.transport.setCurrentText("Limited test")
+        w.server.transport.setCurrentText("Limited test")
         for widget in (c.native_rate, w.server.native_rate):
             assert isinstance(widget, QDoubleSpinBox)
             assert (widget.minimum(), widget.maximum(), widget.singleStep()) == (0.1, 100, 0.1)
@@ -192,14 +201,57 @@ def test_rate_limits_and_history_stay_with_chosen_engine(tmp_path, monkeypatch):
         w.reuse(record)
         assert not c.is_native and c.plan() == stock
         assert w.engine is None and not c.start.isEnabled()
-        c.transport.setCurrentText("IP test")
+        c.transport.setCurrentText("Limited test")
         assert c.is_native and c.plan() == first
     finally:
         w.close()
         app.processEvents()
 
 
-def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch):
+def test_native_mode_switch_and_reuse_keep_the_right_settings(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        client, server = w.client, w.server
+        wait_for(app, lambda: server.scan is None)
+        client.host.setText("192.0.2.51")
+        server.lifetime.setValue(3600)
+        for page in (client, server):
+            page.bind.setCurrentIndex(1)
+            page.port.setValue(5212)
+            page.transport.setCurrentText("Limited test")
+            assert page.is_native and not page.speed_test
+            assert page.native_duration.value() == 2 and page.native_rate.value() == 1
+        assert not client.native_box.isHidden() and not server.native_limits.isHidden()
+        assert client.start.text() == "Start test"
+        limited = Plan(
+            host="192.0.2.51",
+            bind="192.0.2.50",
+            port=5212,
+            direction="sequential",
+            duration=2,
+            rate=1,
+        )
+        assert client.plan() == limited
+        client.native_rate.setValue(2.5)
+        server.transport.setCurrentText("LAN speed test")
+        assert server.bind.currentData() == limited.host and server.port.value() == limited.port
+        assert server.lifetime.value() == 3600 and server.native_limits.isHidden()
+        speed = replace(limited, duration=10, rate=0)
+        w.reuse(dict(engine=native.NAME, config=asdict(speed), source="live"))
+        assert client.speed_test and client.plan() == speed and client.native_box.isHidden()
+        assert client.native_rate.value() == 2.5 and client.native_duration.value() == 2
+        assert not client.start.isEnabled() and not server.start.isEnabled()
+        w.reuse(dict(engine=native.NAME, config=asdict(limited), source="live"))
+        assert client.plan() == limited and not client.native_box.isHidden()
+    finally:
+        w.close()
+
+
+@pytest.mark.parametrize(("speed", "stop"), [(True, False), (True, True), (False, True)])
+def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, stop):
     offline_ui(monkeypatch, notice="")
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
     calls = []
@@ -224,16 +276,34 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch):
             self.running = False
 
     def measure(plan, cancel, emit, *, endpoint_id):
-        assert not cancel.is_set()
         assert (plan.bind, plan.host, plan.port) == ("192.0.2.50", "192.0.2.51", native.PORT)
+        assert (plan.rate, plan.duration) == ((0, 10) if speed else (1, 2))
         result = new_run(plan, SimpleNamespace(version=native.NAME))
         result.update(
             endpoint_id=endpoint_id, ended=result["started"], elapsed=0, outcome="cancelled"
         )
+        if stop:
+            assert cancel.wait(2)
+        else:
+            assert not cancel.is_set()
+            result.update(outcome="completed", elapsed=20)
+            for direction, rate in zip(plan.legs, (200, 300)):
+                result["summaries"].append(
+                    dict(
+                        direction=direction,
+                        role="receiver",
+                        seconds=10,
+                        bytes=rate * 1_250_000,
+                        mbps=rate,
+                    )
+                )
         return result
 
     monkeypatch.setattr(native, "NativeServer", Listener)
     monkeypatch.setattr(native, "run_ip", measure)
+    monkeypatch.setattr(
+        client_ui.QMessageBox, "question", lambda *_: pytest.fail("Unexpected confirmation")
+    )
     monkeypatch.setattr(
         desktop, "discover", lambda _: pytest.fail("Unexpected stock discovery")
     )
@@ -242,6 +312,9 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch):
     try:
         client, server = w.client, w.server
         wait_for(app, lambda: server.scan is None)
+        if not speed:
+            client.transport.setCurrentText("Limited test")
+            server.transport.setCurrentText("Limited test")
         assert not server.start.isEnabled() and not client.start.isEnabled()
         server.start.click()
         assert not calls and server.task is None
@@ -253,23 +326,29 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch):
         assert "3600 s" in server.exposure.text()
         server.start.click()
         wait_for(app, lambda: server.state.text() == "Ready")
-        assert calls == [
-            dict(
-                bind="192.0.2.51",
-                port=native.PORT,
-                seconds=3600,
-                max_duration=2,
-                max_rate_mbps=1,
-            )
-        ]
+        options = dict(speed_test=True) if speed else dict(max_duration=2, max_rate_mbps=1)
+        assert calls == [dict(bind="192.0.2.51", port=native.PORT, seconds=3600, **options)]
+        assert server.stop.isEnabled() and not server.setup.isEnabled()
         assert "192.0.2.51" in server.exposure.text()
         client.host.setText("192.0.2.51")
         assert not client.start.isEnabled()
         client.bind.setCurrentIndex(client.bind.findData("192.0.2.50"))
         assert client.start.isEnabled()
+        if speed:
+            assert (
+                "20 s total" in client.estimate.text() and "cap" not in client.estimate.text()
+            )
         client.start.click()
+        assert client.stop.isEnabled() and not client.setup.isEnabled()
+        if stop:
+            client.stop.click()
         wait_for(app, lambda: client.start.isEnabled())
-        assert client.state.text() == "Cancelled", client.detail.text()
+        assert client.state.text() == ("Cancelled" if stop else "Completed"), (
+            client.detail.text()
+        )
+        if not stop:
+            assert "Upload  200.00 Mbps" in client.result.text()
+            assert "Download  300.00 Mbps" in client.result.text()
         record = w.store.read(client.last["id"])
         assert record["engine"] == native.NAME and record["config"] == asdict(client.plan())
         server.stop.click()
@@ -397,6 +476,7 @@ def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
         wait_for(app, lambda: server.scan is None)
         # Only this hosted fixture offers loopback in the LAN selectors.
         for page in (client, server):
+            page.transport.setCurrentText("Limited test")
             page.bind.addItem("Loopback", "127.0.0.1")
             page.bind.setCurrentIndex(page.bind.findData("127.0.0.1"))
             page.port.setValue(port)
