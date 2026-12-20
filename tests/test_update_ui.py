@@ -189,8 +189,10 @@ def test_about_tab_grows_without_clipping_release_notes(ui, width, height, light
         page.check.click()
         ui.replies[0].finish(METADATA)
         ui.app.processEvents()
-        assert not scroll.horizontalScrollBar().maximum()
-        assert page.notes.height() >= page.notes.minimumHeight()
+        assert not scroll.horizontalScrollBar().maximum(), [
+            page.layout().itemAt(i).minimumSize() for i in range(page.layout().count())
+        ]
+        assert page.notes.height() >= 160
         assert page.download.geometry().bottom() < page.height()
         if width == 546:
             assert scroll.verticalScrollBar().maximum() > 0

@@ -36,7 +36,8 @@ class ReleaseNotes(QTextEdit):
         self.setAccessibleName("Release notes")
         self.setReadOnly(True)
         self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-        self.setMinimumHeight(160)
+        # Keep the general text-field stylesheet from shrinking the notes.
+        self.setStyleSheet("QTextEdit { min-height: 160px; }")
 
     def loadResource(self, kind, url):
         return QByteArray()
@@ -94,8 +95,10 @@ class AboutPage(QFrame):
         self.check = button("Check for updates", self.start_check, "primary")
         self.cancel = button("Cancel", self.stop)
         self.cancel.hide()
+        # Allow the heading to wrap before the check button pushes off the page
+        # with wider system fonts in the minimum-width Windows layout.
         layout.addLayout(
-            row(label("Software updates", "subtitle"), None, self.check, self.cancel)
+            row(label("Software updates", "subtitle", True), None, self.check, self.cancel)
         )
         self.automatic = QCheckBox("Check for updates on launch")
         self.automatic.setChecked(settings.value(LAUNCH_KEY, "false", type=str) == "true")
