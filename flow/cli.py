@@ -68,6 +68,11 @@ def _parser() -> argparse.ArgumentParser:
                 "--port", type=int, help=f"TCP port, native {native.PORT} or stock iPerf3 5201"
             )
             child.add_argument(
+                "--no-mdns",
+                action="store_true",
+                help="disable the native LAN server's mDNS advertisement",
+            )
+            child.add_argument(
                 "--mode",
                 choices=["once", "timed", "persistent"],
                 default="once",
@@ -200,6 +205,7 @@ def _server(args: argparse.Namespace):
             seconds=native.DEFAULT_LIFETIME if args.seconds is None else args.seconds,
             max_duration=2 if args.max_duration is None else args.max_duration,
             max_rate_mbps=1 if args.max_rate_mbps is None else args.max_rate_mbps,
+            advertise=not args.no_mdns,
         )
     rate = args.max_rate_mbps
     if rate is not None and not rate.is_integer():
@@ -231,9 +237,10 @@ def _serve(args: argparse.Namespace, path: Path, emit) -> int:
                 current = server.status()
                 if not current["running"]:
                     break
-                if current["state"] != previous:
+                change = (current["state"], current.get("mdns"))
+                if change != previous:
                     emit(current)
-                    previous = current["state"]
+                    previous = change
                 try:
                     peer, _ = control.accept()
                 except TimeoutError:

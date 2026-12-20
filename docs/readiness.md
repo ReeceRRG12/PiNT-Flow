@@ -1,6 +1,6 @@
 # PiNT Flow readiness
 
-## 0.4 measurement modes
+## 0.5 measurement modes
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 
@@ -9,6 +9,7 @@ PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine 
 | Native doctor | Reports the local engine, default port and whether the process permits live operation | Server state, permissions and reachability |
 | In-memory simulation | Exercises TLS, endpoint and limit checks, pacing, receiver totals and portable evidence without real sockets | Operating system socket behaviour and network performance |
 | Guarded offline suite | Exercises selected Python paths under an audit hook that blocks socket, resolver and child process attempts | Native extensions, packaged app behaviour and physical interfaces |
+| [mDNS discovery](integration/README.md#mdns-discovery) | In-memory checks decode announcements and withdrawals for the selected IPv4 address, custom port and test limits | LAN multicast, OS permissions, other mDNS responders and discovery in client apps |
 | Local source preview | Checks local addresses and the chosen adapter | LAN permission, forwarding and remote listener availability |
 | Loopback | A completed run exercises local connections and receiver reporting on one host | A real LAN path, adapter binding, wireless capacity and interaction with other applications |
 

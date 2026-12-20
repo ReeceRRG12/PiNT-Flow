@@ -124,13 +124,45 @@ def test_native_server_reports_exposure_and_responds_without_a_terminal(monkeypa
     events = []
     assert cli._serve(args, None, events.append) == 0
     create.assert_called_once_with(
-        "127.0.0.1", 5202, seconds=120, max_duration=2, max_rate_mbps=1
+        "127.0.0.1", 5202, seconds=120, max_duration=2, max_rate_mbps=1, advertise=True
     )
     assert "Any reachable native client" in events[0]["exposure"]
     replies = [json.loads(call.args[0]) for call in peer.sendall.call_args_list]
     assert [r["state"] for r in replies] == ["Ready", "Stopped"]
     assert [r["state"] for r in events] == ["Idle", "Ready", "Stopped"]
     assert all("invite" not in record for record in replies + events)
+
+
+def test_native_server_without_mdns(monkeypatch):
+    create = Mock()
+    monkeypatch.setattr(native, "NativeServer", create)
+    cli._server(
+        cli._parser().parse_args(["server", "start", "--bind", "192.0.2.5", "--no-mdns"])
+    )
+    assert create.call_args.kwargs["advertise"] is False
+
+
+def test_cli_announces_registration_without_a_tcp_state_change(monkeypatch):
+    args = cli._parser().parse_args(["server", "start", "--bind", "192.0.2.51"])
+    server = Mock()
+    server.status.side_effect = [
+        {"state": "Idle"},
+        {"state": "Ready", "running": True, "mdns": {"state": "pending"}},
+        {"state": "Ready", "running": True, "mdns": {"state": "advertising"}},
+        {"state": "Ready", "running": True, "mdns": {"state": "advertising"}},
+        {"state": "Expired", "running": False},
+        {"state": "Expired", "running": False},
+    ]
+    monkeypatch.setattr(native, "NativeServer", Mock(return_value=server))
+    control = Mock()
+    control.accept.side_effect = TimeoutError
+    monkeypatch.setattr(cli, "_endpoint", lambda _: nullcontext(control))
+    events = []
+    assert cli._serve(args, None, events.append) == 0
+    assert [e["mdns"]["state"] for e in events if e["state"] == "Ready"] == [
+        "pending",
+        "advertising",
+    ]
 
 
 def test_stock_is_explicit_and_keeps_old_defaults(monkeypatch):

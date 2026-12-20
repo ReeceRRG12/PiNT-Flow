@@ -55,6 +55,7 @@ def test_desktop(tmp_path, monkeypatch):
         client, server = w.client, w.server
         assert w.engine is None and client.check is None and not server.server
         assert client.is_native and server.is_native
+        assert server.advertise.isChecked() and not server.advertise.isHidden()
         assert client.plan() == Plan(
             host="", port=native.PORT, direction="sequential", rate=0, duration=10
         )
@@ -87,6 +88,7 @@ def test_desktop(tmp_path, monkeypatch):
         assert client.inspect_button.isEnabled()
         client.transport.setCurrentText("iPerf3")
         server.transport.setCurrentText("iPerf3")
+        assert server.advertise.isHidden()
         assert client.port.value() == server.port.value() == 5201
         assert (server.lifetime.maximum(), server.lifetime.value()) == (86400, 300)
         assert not client.inspect_button.isEnabled() and not client.start.isEnabled()
@@ -270,6 +272,15 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
                 "engine": native.NAME,
                 "client": "" if self.running else "192.0.2.50",
                 "limits": ["One session"],
+                "mdns": (
+                    {
+                        "state": "advertising",
+                        "instance": "PiNT Flow test",
+                        "host": "flow.local.",
+                    }
+                    if speed
+                    else {"state": "off"}
+                ),
             }
 
         def stop(self):
@@ -324,10 +335,15 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
         server.port.setValue(native.PORT)
         server.lifetime.setValue(3600)
         assert "3600 s" in server.exposure.text()
+        if not speed:
+            server.advertise.setChecked(False)
         server.start.click()
         wait_for(app, lambda: server.state.text() == "Ready")
         options = dict(speed_test=True) if speed else dict(max_duration=2, max_rate_mbps=1)
-        assert calls == [dict(bind="192.0.2.51", port=native.PORT, seconds=3600, **options)]
+        assert calls == [
+            dict(bind="192.0.2.51", port=native.PORT, seconds=3600, advertise=speed, **options)
+        ]
+        assert ("PiNT Flow test" in server.detail.text()) == speed
         assert server.stop.isEnabled() and not server.setup.isEnabled()
         assert "192.0.2.51" in server.exposure.text()
         client.host.setText("192.0.2.51")

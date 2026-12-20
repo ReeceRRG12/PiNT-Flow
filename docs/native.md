@@ -4,6 +4,8 @@ The default desktop mode is **LAN speed test**. Start a server on the chosen LAN
 
 **Limited test** retains the paced protocol for diagnostics and the [headless client](headless.md#operation). Select the same mode at both ends. iPerf3 remains separate.
 
+The native server advertises [`_pint-flow._tcp.local.`](integration/README.md#mdns-discovery) while it waits on a LAN address. Clear **Advertise via mDNS**, pass `--no-mdns` to `server start` or set `NativeServer(..., advertise=False)` to disable it. Discovery uses IPv4 multicast on UDP 5353. The TCP listener still works by IP if multicast is blocked. A browser should resolve the service without connecting because even a TCP probe takes the single slot.
+
 ## What the example does
 
 Choose **Run simulation** in the native client or run `pint-flow-host --json simulate`. The example uses a fixed 1 Mbps rate for two seconds each way. Set `PINT_FLOW_OFFLINE=1` before starting Flow to restrict the process to offline operation, including on macOS, Windows and Linux. In that mode live tests, loopback transfers, listeners, pairing and iPerf3 execution are blocked.

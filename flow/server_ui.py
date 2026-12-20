@@ -90,8 +90,15 @@ class ServerPage(QWidget):
         )
         row = QHBoxLayout()
         self.advanced = QCheckBox("Server limits")
+        self.advertise = QCheckBox("Advertise via mDNS")
+        self.advertise.setChecked(True)
+        self.advertise.setToolTip(
+            "Show this server on the selected LAN while it waits for a client. "
+            "You can always enter the IP address manually."
+        )
         self.refresh = button("Refresh addresses", self._refresh)
         row.addWidget(self.advanced)
+        row.addWidget(self.advertise)
         row.addStretch()
         row.addWidget(self.refresh)
         setup.addLayout(row)
@@ -181,6 +188,7 @@ class ServerPage(QWidget):
         self.example_panel.setVisible(not use_native)
         self.advanced.setChecked(False)
         self.advanced.setVisible(not use_native)
+        self.advertise.setVisible(use_native)
         self.mode.blockSignals(True)
         self.mode.clear()
         if use_native:
@@ -278,7 +286,7 @@ class ServerPage(QWidget):
         )
         if self.bind.currentData() is None:
             self.start.setEnabled(False)
-            self.exposure.setText("Choose the LAN address to enter on the client." + notice)
+            self.exposure.setText("Choose the LAN interface for this server." + notice)
             return
         address = ip_address(self.bind.currentData())
         if address.is_unspecified:
@@ -301,7 +309,7 @@ class ServerPage(QWidget):
         )
         if self.is_native:
             self.exposure.setText(
-                f"Select {self.transport.currentText()} on the client and enter {address} "
+                f"Select {self.transport.currentText()} on the client. Server address {address} "
                 f"(TCP {self.port.value()}). Any reachable client can take the one test slot. "
                 f"{expiry}{notice}"
             )
@@ -355,6 +363,8 @@ class ServerPage(QWidget):
             "port": self.port.value(),
             "seconds": self.lifetime.value(),
         }
+        if self.is_native:
+            options["advertise"] = self.advertise.isChecked()
         if self.speed_test:
             options["speed_test"] = True
         elif self.is_native:
@@ -421,6 +431,13 @@ class ServerPage(QWidget):
             if not self.is_native:
                 self._examples(status["addresses"])
             details = "   ·   ".join(status["limits"]) or "Persistent, no test limits set"
+            mdns = status.get("mdns", {})
+            if mdns.get("state") == "advertising":
+                details += f"\nmDNS   {mdns['instance']}   ·   {mdns['host'].rstrip('.')}"
+            elif mdns.get("state") == "pending":
+                details += "\nStarting mDNS advertisement…"
+            elif mdns.get("state") == "unavailable":
+                details += f"\nmDNS unavailable. Enter {status['bind']} on the client."
             self.detail.setText(f"{status['engine']}   ·   {details}")
             self.detail.show()
         else:

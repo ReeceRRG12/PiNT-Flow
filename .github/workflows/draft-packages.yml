@@ -1,7 +1,7 @@
 name: Verify Linux and Windows packages
 on:
   push:
-    branches: ['release/0.4']
+    branches: ['release/0.4', 'release/0.5']
   workflow_dispatch:
     inputs:
       release_id:
@@ -79,6 +79,30 @@ jobs:
           pint-flow-host --json interfaces > /dev/null
           pint-flow-host --json matrix | python -c 'import sys,json; assert len(json.load(sys.stdin)["rows"]) == 100'
           python -I -B "$GITHUB_WORKSPACE/scripts/check_native_hosted.py"
+      - name: Verify multicast discovery and withdrawal on an isolated link
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          py=$(command -v python)
+          sudo ip netns add advert
+          sudo ip netns add browse
+          trap 'sudo ip netns del advert || true; sudo ip netns del browse || true' EXIT
+          sudo ip link add advert netns advert type veth peer name browse netns browse
+          sudo ip -n advert addr add 192.0.2.51/24 dev advert
+          sudo ip -n browse addr add 192.0.2.50/24 dev browse
+          for side in advert browse; do
+            sudo ip -n "$side" link set lo up
+            sudo ip -n "$side" link set "$side" up
+          done
+          check_side() {
+            sudo ip netns exec "$1" sudo -u "$(id -un)" env \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              timeout 25 "$py" -I -B scripts/check_mdns_hosted.py "$1"
+          }
+          check_side advert &
+          pid=$!
+          check_side browse
+          wait "$pid"
 
   windows:
     # Build 20348 exercises installation below the old Windows 11 cut-off.
@@ -100,7 +124,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
           $selection = @(
             'tests/test_windows_package.py', 'tests/test_contract.py', 'tests/test_metrics.py',
-            'tests/test_ui.py', 'tests/test_engine.py', 'tests/test_native.py',
+            'tests/test_ui.py', 'tests/test_engine.py', 'tests/test_native.py', 'tests/test_discovery.py',
             'tests/test_native_cli.py', 'tests/test_native_protocol.py', 'tests/test_native_io.py',
             '--deselect=tests/test_ui.py::test_live_client',
             '--deselect=tests/test_metrics.py::test_live_stream',

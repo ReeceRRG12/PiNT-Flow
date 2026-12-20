@@ -1,4 +1,4 @@
-"""Check trusted sibling checkouts against Flow 0.4 using only files and memory."""
+"""Check trusted sibling checkouts against Flow using only files and memory."""
 
 import argparse
 import json

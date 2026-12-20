@@ -1,4 +1,4 @@
-"""Run the 0.4 offline verification set. Never start a GUI, helper or local listener."""
+"""Run the offline verification set. Never start a GUI, helper or local listener."""
 
 import os
 import platform
@@ -13,6 +13,7 @@ SUITES = {
     "aggregate": "*",
     "comparison": "spread_and_deltas missing_zero_and_unmatched_roles incompatible real_windows_and_provenance",
     "contract": "*",
+    "discovery": "*",
     "engine": "bundled_location bundled_discovery",
     "exchange": "*",
     "latency": "distribution_and_loss invalid_port platform_arguments ping_formats unavailable_vs_timeout refuses_iperf_alias phase_dispatch",

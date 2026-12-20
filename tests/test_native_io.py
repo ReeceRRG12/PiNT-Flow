@@ -24,6 +24,7 @@ PIN = hashlib.sha256(b"server").hexdigest()
 
 @pytest.fixture
 def transport(monkeypatch):
+    monkeypatch.setattr(io, "Advertisement", Mock())
     fake = MagicMock()
     fake.__enter__.return_value = fake
     fake.getsockname.return_value = (SOURCE, 54321)
@@ -145,6 +146,7 @@ def test_new_listener_failure_retires_ticket(monkeypatch, transport, fault):
         server.start()
     status = server.status()
     assert status["state"] == "Failed" and not status["running"] and "invite" not in status
+    io.Advertisement.return_value.start.assert_not_called()
     if fault != "identity":
         sock.close.assert_called_once()
     server.stop()
@@ -208,6 +210,8 @@ def test_server_lets_client_close_first_without_sharing_windows_port(
 def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
     listener, context, tls = transport
     server = native.NativeServer(SOURCE)
+    mdns = io.Advertisement.return_value
+    mdns.status.return_value = {"state": "advertising"}
     connection = MagicMock()
     connection.getsockopt.return_value = 3
     connection.getsockname.return_value = (SOURCE, 5202)
@@ -222,6 +226,8 @@ def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
 
     def fail():
         assert "invite" not in server.status() and server.status()["state"] == "Handshake"
+        mdns.withdraw.assert_called_once()
+        assert server.status()["mdns"] == {"state": "off"}
         listener.__exit__.assert_called_once()
         raise ssl.SSLError("Handshake terminated")
 
@@ -229,6 +235,8 @@ def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
     server.start()
     status = server.status()
     assert status["state"] == "Ready"
+    assert status["mdns"] == {"state": "advertising"}
+    mdns.withdraw.assert_not_called()
     assert "invite" not in status
     can_accept.set()
     server._thread.join(1)
@@ -239,6 +247,8 @@ def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
     tls.send.assert_not_called()
     connection.__exit__.assert_called_once()
     context.wrap_socket.return_value.__exit__.assert_called_once()
+    mdns.start.assert_called_once()
+    mdns.join.assert_called_once()
     with pytest.raises(RuntimeError):
         server.start()
 
@@ -285,24 +295,69 @@ def test_listener_expiry_releases_resources(transport, monkeypatch, seconds):
     listener.accept.assert_not_called()
     listener.__exit__.assert_called_once()
     assert server.status()["state"] == "Expired" and "invite" not in server.status()
+    io.Advertisement.return_value.withdraw.assert_called_once()
+    io.Advertisement.return_value.join.assert_called_once()
 
 
 def test_stop_ready_is_idempotent(transport, monkeypatch):
     listener, _, _ = transport
     server = native.NativeServer(SOURCE)
+    waiting = threading.Event()
 
     def idle(read, write, errors, timeout):
+        waiting.set()
         server._cancel.wait(timeout)
         return [], [], []
 
     monkeypatch.setattr(io.select, "select", idle)
     server.start()
-    assert server.status()["state"] == "Ready"
+    assert waiting.wait(1) and server.status()["state"] == "Ready"
     server.stop()
     server.stop()
     listener.accept.assert_not_called()
     listener.__exit__.assert_called_once()
     assert server.status()["state"] == "Stopped" and "invite" not in server.status()
+    io.Advertisement.return_value.withdraw.assert_called_once()
+    io.Advertisement.return_value.join.assert_called_once()
+
+
+def test_listener_stays_usable_without_multicast(transport, monkeypatch):
+    listener, _, tls = transport
+    mdns = io.Advertisement.return_value
+    mdns.status.return_value = {"state": "unavailable"}
+    server = native.NativeServer(SOURCE, 5312, speed_test=True)
+    io.Advertisement.assert_called_once_with(
+        SOURCE, 5312, protocol.Terms("sequential", 10, 0), enabled=True
+    )
+
+    def ready(*args):
+        listener.listen.assert_called_once()
+        mdns.start.assert_called_once()
+        status = server.status()
+        assert status["state"] == "Ready" and status["mdns"]["state"] == "unavailable"
+        return [listener], [], []
+
+    monkeypatch.setattr(io.select, "select", ready)
+    monkeypatch.setattr(io, "_peer", Mock())
+    monkeypatch.setattr(protocol, "serve", Mock())
+    listener.accept.return_value = MagicMock(), (HOST, 39000)
+    tls.recv.return_value = b""
+    server.start()
+    server._thread.join(1)
+    assert server.status()["state"] == "Completed"
+    protocol.serve.assert_called_once()
+
+
+def test_lost_interface_withdraws_listener(transport, monkeypatch):
+    listener, _, _ = transport
+    server = native.NativeServer(SOURCE)
+    monkeypatch.setattr(io, "_ready", Mock(side_effect=ValueError("Interface changed")))
+    server.start()
+    server._thread.join(1)
+    assert server.status()["state"] == "Failed"
+    io.Advertisement.return_value.withdraw.assert_called_once()
+    io.Advertisement.return_value.join.assert_called_once()
+    listener.accept.assert_not_called()
 
 
 @pytest.mark.parametrize(

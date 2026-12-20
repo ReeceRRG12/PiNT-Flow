@@ -1,6 +1,6 @@
 # Headless host
 
-This revision of PiNT Flow 0.4 provides a native TCP client and single-session server by IPv4 address. Use matching IP test builds at both ends. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
+PiNT Flow 0.5 provides a native TCP client and single-session server by IPv4 address. It retains the test protocol of the final 0.4 build. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
 
 ## Offline installation from source
 
@@ -60,6 +60,8 @@ Neither command needs interactive input. Check the resulting `network.run/1` rec
 | Listener lifetime | 120 seconds | Server `--seconds` from 1 to 3600, including active transfers |
 
 The server accepts one connection and enforces both limits. A failed handshake, expiry or separate TCP connection check can consume the session. Start a fresh listener for another attempt. See [native operation and evidence](native.md).
+
+On a LAN address the native CLI server advertises **Limited test** via [mDNS](integration/README.md#mdns-discovery) by default. Add `--no-mdns` to `server start` to disable discovery. Loopback and stock servers never advertise. The `mdns.state` field in a native server event is `off`, `pending`, `advertising` or `unavailable`. While advertising, `mdns.instance`, `mdns.host` and `mdns.type` identify the local registration. The server can be **Ready** by IP before registration finishes.
 
 ## Status and stop
 

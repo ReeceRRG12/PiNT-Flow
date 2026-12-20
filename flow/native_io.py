@@ -1,4 +1,4 @@
-"""Single-use native listener and path-bound TLS connection. No DNS, retries or helpers."""
+"""Single-use native listener and path-bound TLS connection to numeric IPv4 peers."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from . import native_protocol as protocol
 from . import network
+from .discovery import Advertisement
 from .safety import require_live
 from .transport import _identity
 
@@ -130,6 +131,7 @@ class NativeServer:
         max_rate_mbps=None,
         max_duration=None,
         speed_test=False,
+        advertise=True,
     ):
         validate_address(bind)
         validate_port(port)
@@ -137,6 +139,8 @@ class NativeServer:
             raise ValueError(f"Server lifetime must be 1 to {MAX_LIFETIME} seconds.")
         if type(speed_test) is not bool:
             raise ValueError("Choose a valid test mode.")
+        if type(advertise) is not bool:
+            raise ValueError("Choose whether to advertise via mDNS.")
         if speed_test:
             if max_duration is not None or max_rate_mbps is not None:
                 raise ValueError("Use Limited test to set a duration or rate.")
@@ -148,6 +152,7 @@ class NativeServer:
                 rate_bps(1 if max_rate_mbps is None else max_rate_mbps),
             )
         self.bind, self.port, self.seconds = bind, port, seconds
+        self._mdns = Advertisement(bind, port, self._limits, enabled=advertise)
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._started = threading.Event()
@@ -207,9 +212,14 @@ class NativeServer:
         final, error = "Completed", ""
         try:
             with listener:
-                while not _ready(listener, False, guard, guard.expires):
-                    pass
-                connection, (client, _) = listener.accept()
+                guard.check(guard.expires)
+                self._mdns.start()
+                try:
+                    while not _ready(listener, False, guard, guard.expires):
+                        pass
+                    connection, (client, _) = listener.accept()
+                finally:
+                    self._mdns.withdraw()
             with connection:
                 with self._lock:
                     self._client = client
@@ -249,6 +259,7 @@ class NativeServer:
         except Exception:
             final, error = "Failed", "Unexpected native server error."
         finally:
+            self._mdns.join()
             with self._lock:
                 self._state = "Stopped" if self._cancel.is_set() else final
                 self._error = "" if self._cancel.is_set() else error
@@ -290,6 +301,7 @@ class NativeServer:
                 bind=self.bind,
                 port=self.port,
                 mode="once",
+                mdns=self._mdns.status() if self._state == "Ready" else {"state": "off"},
                 addresses=[self.bind],
                 remaining_s=round(remaining, 2),
                 elapsed=round(elapsed, 2),

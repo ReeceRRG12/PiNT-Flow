@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Standalone network path measurements and local session control"
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = ["psutil>=6,<8", "cryptography>=44,<51"]
+dependencies = ["psutil>=6,<8", "cryptography>=44,<51", "zeroconf>=0.154.1,<0.155"]
 
 [project.optional-dependencies]
 desktop = [

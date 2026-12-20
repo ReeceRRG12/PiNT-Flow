@@ -2,6 +2,7 @@
 
 import os
 import platform
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -72,6 +73,15 @@ if __name__ == "__main__":
         "psutil",
         "--copy-metadata",
         "cryptography",
+        # Compiled zeroconf modules import peers that static analysis can miss.
+        "--collect-submodules",
+        "zeroconf",
+        "--hidden-import",
+        "ifaddr",
+        "--copy-metadata",
+        "zeroconf",
+        "--copy-metadata",
+        "ifaddr",
         "--copy-metadata",
         "PySide6-Essentials",
         "--copy-metadata",
@@ -103,23 +113,18 @@ if __name__ == "__main__":
         ]
     PyInstaller.__main__.run([*flags, str(ROOT / "run.py")])
     if sys.platform == "darwin":
+        from flow.discovery import SERVICE_TYPE
+
         # PyInstaller's generated bundle defaults to 0.0.0. Set the Finder version
         # and renew the ad hoc signature before creating the disk image.
         bundle = ROOT / "dist" / f"{NAME}.app"
         plist = bundle / "Contents" / "Info.plist"
-        subprocess.run(
-            ["plutil", "-replace", "CFBundleShortVersionString", "-string", VERSION, plist],
-            check=True,
+        info = plistlib.loads(plist.read_bytes())
+        info["CFBundleShortVersionString"] = VERSION
+        info["NSBonjourServices"] = [SERVICE_TYPE.removesuffix(".local.")]
+        info["NSLocalNetworkUsageDescription"] = (
+            "PiNT Flow connects to the test peer you select and advertises your server "
+            "on the local network while it waits for a test."
         )
-        subprocess.run(
-            [
-                "plutil",
-                "-replace",
-                "NSLocalNetworkUsageDescription",
-                "-string",
-                "PiNT Flow connects to the test peer you select or accepts a test you start on your local network.",
-                plist,
-            ],
-            check=True,
-        )
+        plist.write_bytes(plistlib.dumps(info))
         subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
