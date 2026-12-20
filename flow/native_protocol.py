@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import secrets
+import select
 import ssl
 import struct
+import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 # Network byte order. The TLS pin is verified before a client writes this request.
@@ -65,6 +68,7 @@ class Guard:
         # A timed condition wait can round a 10 ms frame slot to a much
         # longer OS scheduling interval. Use the clock's short sleep instead.
         self.sleep = getattr(clock, "sleep", cancel.wait)
+        self.mac_timer = clock is time and sys.platform == "darwin"
         self.wall = clock.time
         self.start = self.now()
         self.wall_start = self.wall()
@@ -87,7 +91,7 @@ class Guard:
             if self.now() >= min(deadline, self.expires):
                 raise TimeoutError("Session deadline reached.")
 
-    def pause_until(self, target, deadline):
+    def pause_until(self, target, deadline, sleep):
         while True:
             self.check(deadline)
             remaining = target - self.now()
@@ -95,7 +99,34 @@ class Guard:
                 return
             delay = min(1 / TICKS, remaining, deadline - self.now(), self.expires - self.now())
             if delay > 0:
-                self.sleep(delay)
+                sleep(delay)
+
+
+@contextmanager
+def frame_timer(guard):
+    """Use one private timer per sending leg. Never spin or change system timer settings."""
+    if not guard.mac_timer:
+        yield guard.sleep
+        return
+    # Darwin sys/event.h. NOTE_CRITICAL minimises coalescing for this timer only.
+    flags = getattr(select, "KQ_NOTE_NSECONDS", 0x04) | getattr(
+        select, "KQ_NOTE_CRITICAL", 0x20
+    )
+    with select.kqueue() as timer:
+
+        def wait(delay):
+            event = select.kevent(
+                1,
+                filter=select.KQ_FILTER_TIMER,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=flags,
+                data=max(1, int(delay * 1_000_000_000)),
+            )
+            result = timer.control([event], 1, POLL)
+            if not result or result[0].flags & select.KQ_EV_ERROR:
+                raise TimeoutError("The Mac pacing timer did not fire.")
+
+        yield wait
 
 
 class Wire:
@@ -216,16 +247,17 @@ def transmit(wire, terms, *, on_start=None):
     if on_start:
         on_start()
     sent = slot = 0
-    while slot < terms.duration * TICKS:
-        guard.pause_until(start + slot / TICKS, end + 1)
-        slot = max(slot, int((guard.now() - start) * TICKS))
-        if slot >= terms.duration * TICKS:
-            break
-        amount = ((slot + 1) * terms.bps // (8 * TICKS)) - (slot * terms.bps // (8 * TICKS))
-        wire.send(_LENGTH.pack(amount) + payload[:amount], end)
-        sent += amount
-        slot += 1
-    guard.pause_until(end, end + 1)
+    with frame_timer(guard) as sleep:
+        while slot < terms.duration * TICKS:
+            guard.pause_until(start + slot / TICKS, end + 1, sleep)
+            slot = max(slot, int((guard.now() - start) * TICKS))
+            if slot >= terms.duration * TICKS:
+                break
+            amount = ((slot + 1) * terms.bps // (8 * TICKS)) - (slot * terms.bps // (8 * TICKS))
+            wire.send(_LENGTH.pack(amount) + payload[:amount], end)
+            sent += amount
+            slot += 1
+        guard.pause_until(end, end + 1, sleep)
     wire.send(_LENGTH.pack(0), end + 1)
     fmt = _report_format(terms)
     micros, *counts = fmt.unpack(wire.read(fmt.size, end + 2))

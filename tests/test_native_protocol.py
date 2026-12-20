@@ -276,3 +276,32 @@ def test_stop_during_payload(reason, error):
     with pytest.raises(error):
         p.transmit(f.wire, TERMS)
     assert f.send.call_count == 2
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_mac_frame_timer_is_one_shot_and_closed(monkeypatch, failure):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    timer = MagicMock()
+    timer.__enter__.return_value = timer
+    timer.control.return_value = [SimpleNamespace(flags=4 if failure else 0)]
+    apple = SimpleNamespace(
+        kqueue=Mock(return_value=timer),
+        kevent=Mock(return_value="tick"),
+        KQ_EV_ADD=1,
+        KQ_EV_ONESHOT=2,
+        KQ_EV_ERROR=4,
+        KQ_FILTER_TIMER=-7,
+    )
+    monkeypatch.setattr(p, "select", apple)
+    guard = SimpleNamespace(mac_timer=True)
+    with p.frame_timer(guard) as wait:
+        if failure:
+            with pytest.raises(TimeoutError):
+                wait(0.005)
+        else:
+            wait(0.005)
+    apple.kevent.assert_called_once_with(1, filter=-7, flags=3, fflags=0x24, data=5_000_000)
+    timer.control.assert_called_once_with(["tick"], 1, p.POLL)
+    timer.__exit__.assert_called_once()

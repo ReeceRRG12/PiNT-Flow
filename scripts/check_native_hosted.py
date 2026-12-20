@@ -144,7 +144,7 @@ def no_load(guard):
 
 
 def sequential(guard):
-    from flow import exchange, native, network
+    from flow import exchange, native, native_protocol, network
 
     for name, operation in (
         ("condition wait", lambda: threading.Event().wait(0.009)),
@@ -161,6 +161,14 @@ def sequential(guard):
             flush=True,
         )
 
+    with native_protocol.frame_timer(native_protocol.Guard(threading.Event(), 3)) as sleep:
+        start = time.monotonic()
+        for _ in range(12):
+            sleep(0.009)
+        print(
+            f"Sender timer for 9 ms, mean {(time.monotonic() - start) * 1000 / 12:.2f} ms",
+            flush=True,
+        )
     print("Checking sequential transfer at 1 Mbps for two seconds per direction", flush=True)
     with session(guard, "Completed") as (_, plan, invite):
         result = native.run_native(plan, invite, threading.Event())
