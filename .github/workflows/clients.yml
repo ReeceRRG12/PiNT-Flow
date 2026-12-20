@@ -1,7 +1,7 @@
 name: Flow IP test with Desktop and Beacon
 on:
   push:
-    branches: ['release/0.4']
+    branches: ['release/0.4', 'test/flow-04-ip']
   workflow_dispatch:
 
 permissions:
@@ -86,7 +86,7 @@ jobs:
               GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
               timeout 45 "$py" -I -B scripts/check_clients_hosted.py "$@"
           }
-          for app in desktop beacon; do
+          for app in beacon desktop; do
             ready="$RUNNER_TEMP/$app-ready"
             run_side server server "$ready" &
             pid=$!

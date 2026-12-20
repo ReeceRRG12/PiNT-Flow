@@ -31,6 +31,14 @@ def verify_environment(side):
     )
     ips = [r.address for r in psutil.net_if_addrs()[side] if r.family == socket.AF_INET]
     assert ips == [SERVER if side == "server" else SOURCE]
+    # The veth pair can have its addresses before both ends report carrier.
+    for _ in range(50):
+        stats = psutil.net_if_stats().get(side)
+        if stats and stats.isup:
+            break
+        time.sleep(0.1)
+    assert stats and stats.isup, (side, stats)
+    print(side, ips, "carrier up", flush=True)
 
 
 def listen(ready):
@@ -62,7 +70,16 @@ def test_client(name):
         def current():
             return flow_path.snapshot("client", native=True)
 
-        review = flow_source.prepare(current(), SOURCE, SERVER, "5202")
+        snapshot = current()
+        print(
+            "Desktop",
+            snapshot.name,
+            snapshot.addresses,
+            snapshot.up,
+            flow_source.sources(snapshot),
+            flush=True,
+        )
+        review = flow_source.prepare(snapshot, SOURCE, SERVER, "5202")
         result = flow_client.NativeJob.server(review, current).run()
         assert result.status == "completed" and result.adapter == "client", result.warnings
         doc = result.native
