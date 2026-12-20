@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Desktop
-          ref: 064bb03d5cef5aabac6ecb0788924f1951f520b1
+          ref: 18b1f122e46faba8d799823e562c11eb626d20a5
           path: desktop
           persist-credentials: false
       - uses: actions/checkout@v6
