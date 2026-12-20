@@ -38,7 +38,7 @@ The IP test uses fixed-size binary control records in network byte order.
 
 The client computes receiver Mbps as eight times observed application bytes divided by measured seconds and one million. Upload timing uses a bracket around the remote receiver’s start, with half the bracket width recorded as uncertainty. Download timing is local. Intervals are emitted after a verified leg. An incomplete leg supplies no fabricated average. The peer’s report remains a claim by the invited endpoint. Independent calibration is outstanding.
 
-The session has a hard lifetime and shorter connection, handshake, transfer and completion deadlines. Non-blocking I/O checks cancellation at each step and polls at most 100 ms at a time. Address ownership is sampled at least every 250 ms during normal execution. The guard stops on a missing or moved source and on a large disagreement between wall and monotonic elapsed time. Short link changes between samples can escape detection.
+The session has a hard lifetime and shorter connection, handshake, transfer and completion deadlines. The sender stops starting payload frames at the end of the requested duration. A frame already submitted to TLS near that boundary may finish within 100 ms of its scheduled send, subject to the hard lifetime. The receiver includes that time in its measurement. Non-blocking I/O checks cancellation at each step and polls at most 100 ms at a time. Address ownership is sampled at least every 250 ms during normal execution. The guard stops on a missing or moved source and on a large disagreement between wall and monotonic elapsed time. Short link changes between samples can escape detection.
 
 ## Compatibility and host safeguards
 

@@ -169,6 +169,64 @@ def test_exact_budget_and_measurement_across_range(bps, duration):
     assert receiver.output == b"R" + p._report_format(terms).pack(duration * 1_000_000, *counts)
 
 
+@pytest.mark.parametrize("delay", [0.011, 0.05])
+def test_last_frame_can_finish_after_measurement_cutoff(delay):
+    f = Frames(b"R")
+    starts = []
+    write = f.send
+
+    def send(data):
+        if len(data) > 4:
+            starts.append(f.clock.now)
+            if len(starts) == 200:
+                f.clock.now += delay
+        elif len(data) == 4:
+            assert data == bytes(4)
+            f.input += p._report_format(TERMS).pack(round(f.clock.now * 1e6), 125_000, 125_000)
+        return write(data)
+
+    f.send = send
+    report = p.transmit(f.wire, TERMS)
+    assert len(starts) == 200 and max(starts) < TERMS.duration
+    assert sum(report.counts) == TERMS.budget
+    assert report.micros == round((1.99 + delay) * 1e6)
+    assert f.output.endswith(bytes(4))
+
+
+def test_scope_check_that_crosses_cutoff_skips_unsent_frame():
+    f = Frames()
+    f.clock.now = 1.99
+    f.guard.verify = lambda: f.clock.wait(0.01)
+    assert not f.wire.send(b"frame", 2.09, start_before=2)
+    assert not f.output
+
+
+def test_in_flight_frame_retries_only_its_remaining_bytes():
+    f = Frames()
+    f.clock.now = 1.99
+    f.send = Mock(side_effect=[ssl.SSLWantWriteError(), 2, 3])
+    assert f.wire.send(b"frame", 2.09, start_before=2)
+    assert f.clock.now > 2
+    assert [bytes(c.args[0]) for c in f.send.call_args_list] == [b"frame", b"frame", b"ame"]
+
+
+@pytest.mark.parametrize(
+    "reason,error", [("expiry", TimeoutError), ("stall", TimeoutError), ("cancel", p.Cancelled)]
+)
+def test_last_write_still_obeys_limits(reason, error):
+    f = Frames(b"R", lifetime=2.005 if reason == "expiry" else 30)
+
+    def send(data):
+        if len(data) > 4 and f.clock.now >= 1.99:
+            f.clock.now = 2.11 if reason == "stall" else 2.01
+            f.clock.stopped = reason == "cancel"
+        return len(data)
+
+    f.send = send
+    with pytest.raises(error):
+        p.transmit(f.wire, TERMS)
+
+
 def test_delayed_sender_drops_credit_and_reports_receiver_time():
     terms = p.Terms("upload", 1, 1_000_000)
     f = Frames(b"R")

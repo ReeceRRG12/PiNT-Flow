@@ -146,13 +146,27 @@ class Wire:
             except (ssl.SSLWantReadError, ssl.SSLWantWriteError) as exc:
                 self.wait_io(isinstance(exc, ssl.SSLWantWriteError), deadline)
 
-    def send(self, data, deadline):
+    def send(self, data, deadline, *, start_before=None):
+        """Return False only if the frame missed its first write opportunity."""
         remaining = memoryview(data)
+
+        def write():
+            nonlocal start_before
+            # perform() checks the adapter first. That check can take us past the cutoff.
+            if start_before is not None and self.guard.now() >= start_before:
+                return None
+            # Once TLS has seen the frame, partial writes and WANT_* must finish it.
+            start_before = None
+            return self.tls.send(remaining)
+
         while remaining:
-            count = self.perform(lambda: self.tls.send(remaining), deadline)
+            count = self.perform(write, deadline)
+            if count is None and start_before is not None:
+                return False
             if not count:
                 raise ConnectionError("Peer closed during send.")
             remaining = remaining[count:]
+        return True
 
     def read(self, size, deadline):
         result = bytearray()
@@ -246,11 +260,15 @@ def transmit(wire, terms, *, on_start=None):
     with frame_timer(guard) as sleep:
         while slot < terms.duration * TICKS:
             guard.pause_until(start + slot / TICKS, end + 1, sleep)
-            slot = max(slot, int((guard.now() - start) * TICKS))
+            now = guard.now()
+            slot = max(slot, int((now - start) * TICKS))
             if slot >= terms.duration * TICKS:
                 break
             amount = ((slot + 1) * terms.bps // (8 * TICKS)) - (slot * terms.bps // (8 * TICKS))
-            wire.send(_LENGTH.pack(amount) + payload[:amount], end)
+            # Give an in-flight write up to one poll interval to finish near the cutoff.
+            frame = _LENGTH.pack(amount) + payload[:amount]
+            if not wire.send(frame, max(end, now + POLL), start_before=end):
+                break
             sent += amount
             slot += 1
         guard.pause_until(end, end + 1, sleep)

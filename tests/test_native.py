@@ -95,10 +95,11 @@ def test_cancel_during_tls_simulation(monkeypatch):
     cancel = threading.Event()
     send = native_protocol.Wire.send
 
-    def interrupt(wire, data, deadline):
-        send(wire, data, deadline)
+    def interrupt(wire, data, deadline, **kwargs):
+        sent = send(wire, data, deadline, **kwargs)
         if len(data) > 1000:
             cancel.set()
+        return sent
 
     monkeypatch.setattr(native_protocol.Wire, "send", interrupt)
     result = simulation.simulate(cancel=cancel)
