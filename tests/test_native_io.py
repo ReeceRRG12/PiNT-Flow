@@ -5,6 +5,7 @@ import hashlib
 import json
 import socket
 import ssl
+import struct
 import threading
 from dataclasses import replace
 from unittest.mock import MagicMock, Mock
@@ -345,7 +346,7 @@ def test_missing_ready_does_not_claim_measurement(transport):
 
 
 @pytest.mark.parametrize(
-    "system,option", [("darwin", 3), ("win32", b"\0\0\0\3"), ("linux", b"en0\0")]
+    "system,option", [("darwin", 3), ("win32", struct.pack("=I", 3)), ("linux", b"en0\0")]
 )
 def test_scope_must_match_on_actual_socket(monkeypatch, system, option):
     monkeypatch.setattr(network.sys, "platform", system)
@@ -357,3 +358,20 @@ def test_scope_must_match_on_actual_socket(monkeypatch, system, option):
     sock.getsockopt.return_value = 0 if system == "darwin" else bytes(4)
     with pytest.raises(ValueError, match="interface"):
         network.verify_native_scope(sock, "en0", SOURCE)
+
+
+def test_windows_ipv4_interface_round_trip(monkeypatch):
+    monkeypatch.setattr(network.sys, "platform", "win32")
+    monkeypatch.setattr(network, "_index", lambda name: 14)
+    monkeypatch.setattr(network, "verify_device", Mock())
+    sock = Mock()
+    option = getattr(socket, "IP_UNICAST_IF", 31)
+    network.bind_device(sock, "Ethernet", SOURCE)
+    sock.setsockopt.assert_called_once_with(socket.IPPROTO_IP, option, b"\x00\x00\x00\x0e")
+    sock.getsockopt.return_value = struct.pack("=I", 14)
+    network.verify_native_scope(sock, "Ethernet", SOURCE)
+    sock.getsockopt.assert_called_once_with(socket.IPPROTO_IP, option, 4)
+    for wrong in (15, 0x0E000000):
+        sock.getsockopt.return_value = struct.pack("=I", wrong)
+        with pytest.raises(ValueError, match="interface"):
+            network.verify_native_scope(sock, "Ethernet", SOURCE)

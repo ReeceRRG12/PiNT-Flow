@@ -328,7 +328,8 @@ def verify_native_scope(sock: socket.socket, device: str, bind: str) -> None:
     elif sys.platform == "win32":
         raw = sock.getsockopt(socket.IPPROTO_IP, getattr(socket, "IP_UNICAST_IF", 31), 4)
         index = _index(device)
-        matches = bool(index) and raw == struct.pack("!I", index)
+        # Winsock takes network order on set but returns a host-order DWORD on get.
+        matches = bool(index) and raw == struct.pack("=I", index)
     else:
         matches = False
     if not matches:

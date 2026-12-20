@@ -7,20 +7,11 @@ import sys
 from ipaddress import IPv4Address
 
 
-def report(label, sock, index):
+def check_index(label, sock, index):
     raw = sock.getsockopt(socket.IPPROTO_IP, getattr(socket, "IP_UNICAST_IF", 31), 4)
-    print(
-        label,
-        "expected index",
-        index,
-        "raw",
-        raw.hex(),
-        "native",
-        struct.unpack("=I", raw)[0],
-        "network",
-        struct.unpack("!I", raw)[0],
-        flush=True,
-    )
+    actual = struct.unpack("=I", raw)[0]
+    print(label, "expected index", index, "observed", actual, flush=True)
+    assert index and actual == index
 
 
 def main():
@@ -50,9 +41,10 @@ def main():
     index = network._index(device)
     with socket.socket() as bound:
         network.bind_device(bound, device, address)
-        report("selected", bound, index)
+        check_index("selected", bound, index)
         bound.bind((address, 0))
-        report("bound", bound, index)
+        check_index("bound", bound, index)
+        network.verify_native_scope(bound, device, address)
     host = "127.0.0.1"
     loop = network._index(network.selected_device(host))
     assert loop
@@ -68,15 +60,14 @@ def main():
         select_loop(listener)
         listener.bind((host, 0))
         listener.listen(1)
-        report("listener", listener, loop)
+        check_index("listener", listener, loop)
         select_loop(client)
         client.bind((host, 0))
         client.connect(listener.getsockname())
         with listener.accept()[0] as accepted:
-            report("client", client, loop)
-            report("accepted", accepted, loop)
-            select_loop(accepted)
-            report("accepted after explicit selection", accepted, loop)
+            check_index("client", client, loop)
+            check_index("accepted", accepted, loop)
+    print("Windows interface verified on the bound adapter and loopback sockets.")
 
 
 if __name__ == "__main__":

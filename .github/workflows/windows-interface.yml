@@ -25,6 +25,6 @@ jobs:
       - name: Check IPv4 option on bound, connecting and accepted sockets
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne "github-hosted") { throw 'Hosted Windows only' }
-          python -m pip install . pytest
+          python -m pip install .
           if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
           python -I -B scripts/check_windows_scope.py
