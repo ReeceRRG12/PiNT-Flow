@@ -62,6 +62,35 @@ jobs:
           cd beacon
           python -m pytest -q tests/test_flow.py tests/test_flow_control.py tests/test_flow_native.py
           for suite in native import control analysis; do node "tests/flow_$suite.cjs"; done
+      - name: Build the matching Apple Silicon clients
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          (cd beacon && python -m pip install -r requirements-build.txt && python package.py)
+          codesign --verify --deep --strict 'beacon/dist/PiNT Beacon.app'
+          mkdir -p desktop/build/engine-cache
+          cp beacon/vendor/iperf-3.22.2.tar.gz desktop/build/engine-cache/
+          cd desktop
+          python scripts/build_iperf.py
+          python -m PyInstaller --noconfirm pint-macos.spec
+          codesign --verify --deep --strict dist/PiNT.app
+          ditto -c -k --sequesterRsrc --keepParent dist/PiNT.app dist/PiNT-Desktop-macOS-arm64.zip
+          shasum -a 256 ../beacon/dist/*.dmg dist/PiNT-Desktop-macOS-arm64.zip
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Beacon-macOS-arm64
+          path: beacon/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Desktop-macOS-arm64
+          path: desktop/dist/PiNT-Desktop-macOS-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Test each production client against a fresh server on an isolated link
         if: runner.os == 'Linux'
         shell: bash
@@ -79,6 +108,10 @@ jobs:
             sudo ip -n "$side" link set lo up
             sudo ip -n "$side" link set "$side" up
           done
+          # Shape only the disposable veth pair. Neither client receives these rates.
+          sudo ip netns exec client tc qdisc add dev client root tbf rate 200mbit burst 256kb latency 50ms
+          sudo ip netns exec server tc qdisc add dev server root tbf rate 400mbit burst 256kb latency 50ms
+          echo 'Isolated link limits 200 Mbps upload, 400 Mbps download'
           run_side() {
             local side="$1"
             shift

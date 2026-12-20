@@ -108,10 +108,6 @@ def test_client(name, speed):
         assert row["bytes"] == sum(
             i["bytes"] for i in doc["intervals"] if i["direction"] == row["direction"]
         )
-        if speed:
-            assert row["mbps"] > 100, "Expected to exceed the old cap on the isolated link"
-        else:
-            assert row["bytes"] <= 250_000
         assert (
             0 < row["mbps"]
             and abs(row["mbps"] - 8 * row["bytes"] / row["seconds"] / 1e6) < 1e-5
@@ -123,7 +119,14 @@ def test_client(name, speed):
             "received bytes,",
             round(row["mbps"], 3),
             "Mbps",
+            flush=True,
         )
+        if speed:
+            # Allow for protocol overhead and scheduler variation on the hosted link.
+            ceiling = 200 if row["direction"] == "upload" else 400
+            assert 0.80 * ceiling <= row["mbps"] <= 1.05 * ceiling, "Unexpected link rate"
+        else:
+            assert row["bytes"] <= 250_000
 
 
 if __name__ == "__main__":
