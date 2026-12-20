@@ -16,7 +16,7 @@ from flow.server import Server
 
 
 @pytest.fixture
-def engine():
+def engine(live_io):
     path = os.environ.get("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Set FLOW_TEST_ENGINE to an absolute trusted iPerf3 path")
@@ -75,7 +75,7 @@ def test_bundled_discovery(tmp_path, monkeypatch):
             discover()
 
 
-def test_missing_wrong(tmp_path, monkeypatch):
+def test_missing_wrong(tmp_path, monkeypatch, live_io):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError):
         discover("iperf3")
@@ -91,7 +91,7 @@ def test_missing_wrong(tmp_path, monkeypatch):
             discover(str(file))
 
 
-def test_process():
+def test_process(live_io):
     lines = []
     p = Managed(
         [

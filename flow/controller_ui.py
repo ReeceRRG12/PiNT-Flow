@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .safety import OFFLINE_NOTICE
 from .widgets import Task, button, combo, field, label, panel, row, spin
 
 
@@ -34,6 +35,14 @@ class ControllerPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
+        layout.addWidget(
+            label(
+                "Managed sessions use iPerf3. Choose iPerf3 in Client to set the plan. "
+                "For an invited PiNT Flow test, use Client and Server directly.",
+                "muted",
+                True,
+            )
+        )
         self.mode = combo(["Controller", "Join client"])
         self.mode.setAccessibleName("Session role")
         self.status = label("Offline", "subtitle", True)
@@ -43,6 +52,7 @@ class ControllerPage(QWidget):
         self.bind = QLineEdit("127.0.0.1")
         self.port = spin(1, 65535, 5210)
         self.listen = button("Create session", self._listen, "primary")
+        self.listen.setEnabled(not OFFLINE_NOTICE)
         host.addLayout(
             row(field("Control address", self.bind), field("TCP port", self.port), self.listen)
         )
@@ -84,6 +94,7 @@ class ControllerPage(QWidget):
         self.baseline = spin(0.0, 1000000, 0, " Mbps")
         self.baseline.setSpecialValueText("Unknown")
         self.start = button("Start group", self._start, "primary")
+        self.start.setEnabled(False)
         self.stop = button("Stop group", lambda: self._action(self.controller.cancel))
         box.addLayout(row(field("Wired baseline", self.baseline), None, self.stop, self.start))
         self.report = QPlainTextEdit()
@@ -124,6 +135,7 @@ class ControllerPage(QWidget):
         )
         join.addWidget(self.identity)
         self.connect_button = button("Authorise and join", self._connect, "primary")
+        self.connect_button.setEnabled(not OFFLINE_NOTICE)
         self.cancel = button("Stop test", lambda: self._action(self.endpoint.cancel))
         self.disconnect = button("Disconnect", self._disconnect)
         join.addLayout(row(self.connect_button, None, self.cancel, self.disconnect))
@@ -145,6 +157,10 @@ class ControllerPage(QWidget):
         self._update()
 
     def _listen(self):
+        if OFFLINE_NOTICE:
+            self.owner.notice(OFFLINE_NOTICE)
+            return
+
         def toggle():
             if self.controller:
                 self.controller.close()
@@ -218,6 +234,10 @@ class ControllerPage(QWidget):
         ]
 
     def _plan(self):
+        if OFFLINE_NOTICE:
+            raise ValueError(OFFLINE_NOTICE)
+        if self.owner.client.is_native:
+            raise ValueError("Choose iPerf3 in Client to prepare a managed session.")
         p = self.owner.client.plan()
         p.validate()
         if (
@@ -256,9 +276,9 @@ class ControllerPage(QWidget):
         def connect():
             from .control import Endpoint
 
-            if not self.owner.engine:
-                raise ValueError("Select iPerf3 in Settings first.")
             plan = self._plan()
+            if not self.owner.stock_engine():
+                raise ValueError("Select iPerf3 in Settings first.")
             ep = Endpoint(
                 self.owner.engine,
                 self.owner.store,
@@ -378,7 +398,8 @@ class ControllerPage(QWidget):
             + "Share privately and verify matching codes."
         )
         self._participants(c.peers() if c else [])
-        self.start.setEnabled(bool(c and self._selected()))
+        eligible = not OFFLINE_NOTICE and not self.owner.client.is_native
+        self.start.setEnabled(bool(eligible and c and self._selected()))
         self.stop.setEnabled(bool(c))
         self.save_group.setVisible(bool(c and c.report))
         if c and c.report and self.previous != c.report:
@@ -402,7 +423,7 @@ class ControllerPage(QWidget):
             self.report.setPlainText("\n".join(lines))
             self.report.show()
         ep = self.endpoint
-        self.connect_button.setEnabled(not ep and not self.job)
+        self.connect_button.setEnabled(eligible and not ep and not self.job)
         self.cancel.setEnabled(bool(ep))
         self.disconnect.setEnabled(bool(ep))
         for w in (
@@ -413,7 +434,7 @@ class ControllerPage(QWidget):
             self.group,
             self.slots,
         ):
-            w.setEnabled(not ep)
+            w.setEnabled(not ep and not OFFLINE_NOTICE)
         self.identity.setText(
             f"{ep.status}   ·   Approval code   {ep.code or 'pending'}"
             if ep
@@ -422,6 +443,8 @@ class ControllerPage(QWidget):
         self.plan_info.setText(
             self.approved
             if ep and joining
+            else "Select iPerf3 in Client to prepare the group plan."
+            if self.owner.client.is_native
             else self._describe(self.owner.client.plan(), joining)
         )
 

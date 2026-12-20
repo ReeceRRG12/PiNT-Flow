@@ -9,7 +9,7 @@ HOST = "127.0.0.1"
 
 
 @pytest.fixture
-def pair():
+def pair(live_io):
     peers = queue.Queue()
     gate = Gate(HOST, 0, peers.put)
     try:

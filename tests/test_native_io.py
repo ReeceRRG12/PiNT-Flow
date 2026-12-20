@@ -1,0 +1,351 @@
+"""Model the OS boundary with stand-ins only, including permission and listener races."""
+
+import errno
+import hashlib
+import json
+import socket
+import ssl
+import threading
+from dataclasses import replace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from flow import native, network, safety
+from flow import native_io as io
+from flow import native_protocol as protocol
+from flow.model import Plan
+
+SOURCE, HOST = "192.0.2.50", "192.0.2.51"
+PLAN = Plan(host=HOST, bind=SOURCE, port=native.PORT, duration=2, rate=1)
+PIN = hashlib.sha256(b"server").hexdigest()
+TOKEN = "x" * 43
+INVITE = f"PF1.{PIN}.{TOKEN}"
+
+
+@pytest.fixture
+def transport(monkeypatch):
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.getsockname.return_value = (SOURCE, 54321)
+    fake.getpeername.return_value = (HOST, 5202)
+    fake.connect_ex.return_value = 0
+    fake.getsockopt.return_value = 3
+    monkeypatch.setattr(network, "_index", lambda _: 3)
+    context = MagicMock()
+    tls = context.wrap_socket.return_value.__enter__.return_value
+    tls.getpeercert.return_value = b"server"
+    monkeypatch.setattr(socket, "socket", Mock(return_value=fake))
+    monkeypatch.setattr(
+        socket, "getaddrinfo", Mock(side_effect=AssertionError("Unexpected DNS"))
+    )
+    monkeypatch.setattr(io, "client_context", lambda: context)
+    monkeypatch.setattr(io, "_identity", lambda: (context, PIN))
+    monkeypatch.setattr(io.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        io.select, "select", Mock(side_effect=AssertionError("Unexpected select"))
+    )
+    monkeypatch.setattr(network, "selected_device", Mock(return_value="en0"))
+    monkeypatch.setattr(
+        network,
+        "native_path",
+        Mock(
+            return_value={
+                "interface": "en0",
+                "source": SOURCE,
+                "destination": HOST,
+                "warnings": [],
+            }
+        ),
+    )
+    monkeypatch.setattr(network, "verify_device", Mock())
+    monkeypatch.setattr(network, "bind_device", Mock())
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    return fake, context, tls
+
+
+def check_failure(result):
+    assert result["outcome"] == "failed" and not result["summaries"]
+    assert result["phases"][0]["name"] == "setup" and len(result["phases"]) == 1
+    assert PIN not in json.dumps(result) and TOKEN not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "response", [errno.EACCES, errno.EPERM, errno.ENETUNREACH, errno.ETIMEDOUT]
+)
+def test_mac_permission_or_route_failure_does_not_retry(transport, response):
+    sock, context, _ = transport
+    sock.connect_ex.return_value = response
+    result = native.run_native(PLAN, INVITE, threading.Event())
+    check_failure(result)
+    assert "Local Network" in result["warnings"][-1]
+    network.bind_device.assert_called_once_with(sock, "en0", SOURCE)
+    sock.bind.assert_called_once_with((SOURCE, 0))
+    sock.connect_ex.assert_called_once_with((HOST, 5202))
+    sock.__exit__.assert_called_once()
+    context.wrap_socket.assert_not_called()
+    socket.socket.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+
+
+@pytest.mark.parametrize("reason", ["cancel", "delay", "link", "denied", "mismatch"])
+def test_pending_connection_never_moves_to_measurement(transport, monkeypatch, reason):
+    sock, context, _ = transport
+    sock.connect_ex.return_value = errno.EINPROGRESS
+    sock.getsockopt.return_value = errno.EPERM if reason == "denied" else 0
+    sock.getsockname.return_value = ("192.0.2.49", 54321)
+    cancel = threading.Event()
+    now = [1.0]
+    clock = Mock()
+    clock.time = clock.monotonic = lambda: now[0]
+    real_guard = protocol.Guard
+    monkeypatch.setattr(protocol, "Guard", lambda *args: real_guard(*args, clock=clock))
+
+    def select(read, write, errors, timeout):
+        assert write == [sock] and timeout <= 0.1
+        if reason == "cancel":
+            cancel.set()
+        elif reason == "delay":
+            now[0] += 6
+        elif reason == "link":
+            network.verify_device.side_effect = ValueError("source disappeared")
+        return [], [sock], []
+
+    monkeypatch.setattr(io.select, "select", select)
+    result = native.run_native(PLAN, INVITE, cancel)
+    if reason == "cancel":
+        assert result["outcome"] == "cancelled"
+    else:
+        check_failure(result)
+    context.wrap_socket.assert_not_called()
+    sock.connect_ex.assert_called_once()
+    sock.__exit__.assert_called_once()
+
+
+def test_wrong_pin_withholds_ticket_and_load(transport):
+    sock, context, tls = transport
+    tls.getpeercert.return_value = b"unexpected identity"
+    result = native.run_native(PLAN, INVITE, threading.Event())
+    check_failure(result)
+    assert "identity" in result["warnings"][-1]
+    tls.send.assert_not_called()
+    context.wrap_socket.return_value.__exit__.assert_called_once()
+    sock.__exit__.assert_called_once()
+
+
+def test_rejected_terms_never_send_payload(transport):
+    _, _, tls = transport
+    tls.send.side_effect = lambda data: len(data)
+    tls.recv.return_value = b"N" + bytes(protocol._TERMS.size)
+    result = native.run_native(PLAN, INVITE, threading.Event())
+    check_failure(result)
+    tls.send.assert_called_once()
+    assert len(tls.send.call_args.args[0]) == protocol._REQUEST.size
+
+
+@pytest.mark.parametrize("fault", ["listen", "scope", "bind", "identity"])
+def test_new_listener_failure_retires_ticket(monkeypatch, transport, fault):
+    sock, _, _ = transport
+    server = native.NativeServer(SOURCE)
+    if fault == "identity":
+        monkeypatch.setattr(io, "_identity", Mock(side_effect=OSError("identity failed")))
+    elif fault == "scope":
+        network.bind_device.side_effect = OSError("unsupported")
+    else:
+        getattr(sock, fault).side_effect = OSError("busy")
+    with pytest.raises(OSError):
+        server.start()
+    status = server.status()
+    assert status["state"] == "Failed" and not status["running"] and not status["invite"]
+    if fault != "identity":
+        sock.close.assert_called_once()
+    server.stop()
+    with pytest.raises(RuntimeError):
+        server.start()
+
+
+def test_server_cancellation_during_startup(transport, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    server = native.NativeServer(SOURCE)
+
+    def identity():
+        started.set()
+        assert release.wait(1)
+        return Mock(), PIN
+
+    monkeypatch.setattr(io, "_identity", identity)
+    launch = threading.Thread(target=server.start)
+    launch.start()
+    assert started.wait(1) and server.status()["state"] == "Starting"
+    stop = threading.Thread(target=server.stop)
+    stop.start()
+    assert server._cancel.wait(1)
+    release.set()
+    launch.join(2)
+    stop.join(2)
+    assert not stop.is_alive() and not launch.is_alive()
+    assert server.status()["state"] == "Stopped"
+    socket.socket.assert_not_called()
+
+
+def test_one_invite_consumed_even_for_failed_handshake(transport, monkeypatch):
+    listener, context, tls = transport
+    server = native.NativeServer(SOURCE)
+    connection = MagicMock()
+    connection.getsockopt.return_value = 3
+    connection.getsockname.return_value = (SOURCE, 5202)
+    connection.getpeername.return_value = (HOST, 39000)
+    listener.accept.return_value = (connection, (HOST, 39000))
+    can_accept = threading.Event()
+
+    def accept(read, write, errors, timeout):
+        return ([listener] if can_accept.wait(timeout) else []), [], []
+
+    monkeypatch.setattr(io.select, "select", accept)
+
+    def fail():
+        assert not server.status()["invite"] and server.status()["state"] == "Pairing"
+        listener.__exit__.assert_called_once()
+        raise ssl.SSLError("Handshake terminated")
+
+    tls.do_handshake.side_effect = fail
+    server.start()
+    status = server.status()
+    assert status["state"] == "Ready"
+    native.validate_invite(status["invite"])
+    can_accept.set()
+    server._thread.join(1)
+    status = server.status()
+    assert status["state"] == "Failed" and not status["running"] and not status["invite"]
+    assert "Handshake terminated" in status["error"]
+    listener.accept.assert_called_once()
+    tls.send.assert_not_called()
+    connection.__exit__.assert_called_once()
+    context.wrap_socket.return_value.__exit__.assert_called_once()
+    with pytest.raises(RuntimeError):
+        server.start()
+
+
+def test_listener_expiry_releases_resources(transport, monkeypatch):
+    listener, _, _ = transport
+    server = native.NativeServer(SOURCE, seconds=1)
+    now = [0.0]
+    clock = Mock()
+    clock.time = clock.monotonic = lambda: now[0]
+    real_guard = protocol.Guard
+    monkeypatch.setattr(protocol, "Guard", lambda *args: real_guard(*args, clock=clock))
+
+    def idle(read, write, errors, timeout):
+        now[0] += timeout
+        return [], [], []
+
+    monkeypatch.setattr(io.select, "select", idle)
+    server.start()
+    server._thread.join(1)
+    listener.accept.assert_not_called()
+    listener.__exit__.assert_called_once()
+    assert server.status()["state"] == "Expired" and not server.status()["invite"]
+
+
+def test_stop_ready_is_idempotent(transport, monkeypatch):
+    listener, _, _ = transport
+    server = native.NativeServer(SOURCE)
+
+    def idle(read, write, errors, timeout):
+        server._cancel.wait(timeout)
+        return [], [], []
+
+    monkeypatch.setattr(io.select, "select", idle)
+    server.start()
+    assert server.status()["invite"]
+    server.stop()
+    server.stop()
+    listener.accept.assert_not_called()
+    listener.__exit__.assert_called_once()
+    assert server.status()["state"] == "Stopped" and not server.status()["invite"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(host="localhost"),
+        dict(host="224.0.0.1"),
+        dict(host="255.255.255.255"),
+        dict(bind=""),
+        dict(bind="0.0.0.0"),
+        dict(bind="::1"),
+        dict(host=SOURCE),
+        dict(bind="127.0.0.1"),
+        dict(port=5201),
+        dict(port=0),
+        dict(protocol="UDP"),
+        dict(streams=2),
+        dict(direction="bidir"),
+        dict(warmup=1),
+        dict(probe=HOST),
+        dict(duration=11),
+        dict(duration=0),
+        dict(rate=float("nan")),
+        dict(rate=0),
+        dict(rate=100.001),
+        dict(repetitions=2),
+        dict(timeout=30),
+        dict(dscp=8),
+    ],
+)
+def test_no_socket_for_invalid_plans(transport, change):
+    with pytest.raises(ValueError):
+        native.run_native(replace(PLAN, **change), INVITE, threading.Event())
+    socket.socket.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "invite", [None, "", INVITE[4:], INVITE + "\n", INVITE[:-1], "x" * 4096]
+)
+def test_invalid_invitation_rejected_before_connection(transport, invite):
+    with pytest.raises(ValueError):
+        native.run_native(PLAN, invite, threading.Event())
+    socket.socket.assert_not_called()
+
+
+def test_connected_socket_loses_device_scope(transport):
+    sock, context, _ = transport
+    sock.getsockopt.return_value = 5
+    result = native.run_native(PLAN, INVITE, threading.Event())
+    check_failure(result)
+    context.wrap_socket.assert_not_called()
+    assert "did not retain" in result["warnings"][-1]
+
+
+def test_refusal_is_not_reported_as_permission_failure(transport):
+    sock, context, _ = transport
+    sock.connect_ex.return_value = errno.ECONNREFUSED
+    result = native.run_native(PLAN, INVITE, threading.Event())
+    check_failure(result)
+    assert "Local Network" not in result["warnings"][-1]
+    assert str(errno.ECONNREFUSED) in result["warnings"][-1]
+    context.wrap_socket.assert_not_called()
+
+
+def test_missing_ready_does_not_claim_measurement(transport):
+    _, _, tls = transport
+    terms = protocol.Terms("upload", 2, 1_000_000)
+    tls.send.side_effect = lambda data: len(data)
+    tls.recv.side_effect = [b"Y" + protocol._TERMS.pack(*terms.fields()), b""]
+    result = native.run_native(PLAN, INVITE, threading.Event())
+    check_failure(result)
+    assert tls.send.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "system,option", [("darwin", 3), ("win32", b"\0\0\0\3"), ("linux", b"en0\0")]
+)
+def test_scope_must_match_on_actual_socket(monkeypatch, system, option):
+    monkeypatch.setattr(network.sys, "platform", system)
+    monkeypatch.setattr(network, "_index", lambda name: 3)
+    monkeypatch.setattr(network, "verify_device", Mock())
+    sock = Mock()
+    sock.getsockopt.return_value = option
+    network.verify_native_scope(sock, "en0", SOURCE)
+    sock.getsockopt.return_value = 0 if system == "darwin" else bytes(4)
+    with pytest.raises(ValueError, match="interface"):
+        network.verify_native_scope(sock, "en0", SOURCE)

@@ -1,0 +1,92 @@
+"""Run the 0.4 offline verification set. Never start a GUI, helper or local listener."""
+
+import os
+import platform
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+# Only reviewed pure tests belong here. Never pass a free-form test selector to this tool.
+SUITES = {
+    "aggregate": "*",
+    "comparison": "spread_and_deltas missing_zero_and_unmatched_roles incompatible real_windows_and_provenance",
+    "contract": "*",
+    "engine": "bundled_location bundled_discovery",
+    "exchange": "*",
+    "latency": "distribution_and_loss invalid_port platform_arguments ping_formats unavailable_vs_timeout refuses_iperf_alias phase_dispatch",
+    "metrics": "sum_only_once server_evidence_overrides_sender_intervals final_only_reverse mixed_boundary_stays_a_gap udp_loss_receiver_only partial_and_error invalid_metric",
+    "native": "*",
+    "native_cli": "*",
+    "native_protocol": "*",
+    "native_io": "*",
+    "network": "reject_invalid_host validate_bind denied_wifi windows_wifi ambiguous_route route_changes_and_observed_endpoints link_local_normalisation reject_mapped_non_unicast",
+    "path_safety": "*",
+    "runner": "plan",
+    "server": "bad_settings safe_preview",
+    "storage": "private_restart_duplicate_quota interrupted_write migration profiles",
+    "windows_package": "*",
+}
+
+
+def install_guard():
+    attempted = []
+
+    def audit(event, args):
+        if event in {
+            "socket.__new__",
+            "socket.connect",
+            "socket.bind",
+            "socket.sendto",
+            "socket.sendmsg",
+            "socket.getaddrinfo",
+            "socket.gethostbyname",
+            "socket.gethostbyaddr",
+            "socket.getnameinfo",
+            "subprocess.Popen",
+            "os.system",
+            "os.posix_spawn",
+            "os.spawn",
+            "os.exec",
+            "os.fork",
+            "os.forkpty",
+            "os.startfile",
+        }:
+            attempted.append(event)
+            raise RuntimeError("Offline test rejected " + event)
+
+    sys.addaudithook(audit)
+    return attempted
+
+
+def main():
+    os.environ["PINT_FLOW_OFFLINE"] = "1"
+    attempted = install_guard()
+    sys.dont_write_bytecode = True
+    os.chdir(ROOT)
+    sys.path.insert(0, str(ROOT))
+    os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    for key in ("FLOW_TEST_ENGINE", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+        os.environ.pop(key, None)
+    targets = []
+    for suite, names in SUITES.items():
+        path = f"tests/test_{suite}.py"
+        targets.extend([path] if names == "*" else [f"{path}::test_{n}" for n in names.split()])
+    with (
+        tempfile.TemporaryDirectory() as root,
+        patch.object(platform, "platform", return_value="Offline"),
+    ):
+        os.environ["FLOW_HOME"] = root
+        import pytest
+
+        code = pytest.main(["-q", "--strict-markers", "-p", "no:cacheprovider", *targets])
+    if attempted:
+        print("Offline guard intercepted", sorted(set(attempted)), file=sys.stderr)
+        return 1
+    print("Offline audit recorded zero Python socket, resolver or child process attempts.")
+    return int(code)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

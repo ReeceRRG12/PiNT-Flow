@@ -30,6 +30,7 @@ def package():
         "LICENSE",
         "THIRD_PARTY.md",
         "packaging/flow.service",
+        "docs/native.md",
         "docs/managed.md",
         "docs/wlan-001.md",
         "docs/latency.md",

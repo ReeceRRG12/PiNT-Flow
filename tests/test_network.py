@@ -90,6 +90,8 @@ def test_windows_wifi(monkeypatch):
 
 
 def test_ambiguous_route(monkeypatch):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
+    monkeypatch.setattr(n.sys, "platform", "linux")
     probe = MagicMock()
     probe.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 32400)
     monkeypatch.setattr(
@@ -116,7 +118,7 @@ def test_ambiguous_route(monkeypatch):
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
-def test_local_route(host):
+def test_local_route(host, live_io):
     try:
         result = n.inspect_path(host, 5201, host)
     except OSError as exc:

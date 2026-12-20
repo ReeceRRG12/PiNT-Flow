@@ -16,6 +16,7 @@ from flow.desktop import Window
 from flow.exchange import load
 from flow.model import Plan
 from flow.pilot import free_ports
+from flow.safety import require_live
 from flow.server import Server
 
 
@@ -27,6 +28,7 @@ def pump(duration):
 
 
 if __name__ == "__main__":
+    require_live()
     app = QApplication([])
     app.setStyle("Fusion")
     out = root / ".local/shots"
@@ -35,8 +37,12 @@ if __name__ == "__main__":
         os.environ["FLOW_HOME"] = tmp
         w = Window(sys.argv[1])
         w.show()
+        w.client.transport.setCurrentText("iPerf3")
+        engine = w.stock_engine()
+        if not engine:
+            raise RuntimeError("The selected engine is unavailable.")
         port = free_ports(1)
-        server = Server(w.engine, port=port, mode="timed", seconds=18)
+        server = Server(engine, port=port, mode="timed", seconds=18)
         try:
             server.start()
             w.client.apply(

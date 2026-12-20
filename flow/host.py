@@ -14,12 +14,12 @@ from .storage import Store
 
 
 def add_parser(cmd):
-    p = cmd.add_parser("join", help="Join an approved controller as a wired server")
+    p = cmd.add_parser("join", help="Join an approved controller as a wired iPerf3 server")
     p.add_argument("--controller", required=True)
     p.add_argument("--control-port", type=int, default=5210)
     p.add_argument("--bind", required=True, help="Specific wired IP")
     p.add_argument("--instance", default="lab")
-    p.add_argument("--engine", default="")
+    p.add_argument("--engine", required=True, help="absolute trusted iPerf3 path")
     p.add_argument("--port", type=int, default=5201)
     p.add_argument("--slots", type=int, default=4)
     p.add_argument("--seconds", type=int, default=3600)

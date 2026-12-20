@@ -1,14 +1,38 @@
-# Local readiness review | 19 December 2026
+# PiNT Flow readiness
 
-## PiNT Flow 0.3
+## 0.4 measurement modes
 
-The Windows and Apple Silicon desktop releases include iPerf3 3.22.2. Source and Linux host installations still use an external engine. The package checks run Flow’s server, sequential TCP uploads and downloads and a UDP upload over loopback with the private engine, then check process and listener cleanup. Windows uses the same EXE on hosted Server 2022 and 2025 runners. See [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.3) for results.
+PiNT Flow TCP/1 is the default for an invited client and server. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 
-Physical Windows 10 and 11 checks remain open. Record the Windows build and architecture. Install on a clean PC without iPerf3, open Flow and confirm it shows 0.3 and **Bundled**. Run the [first desktop test](../README.md#first-desktop-test), check both results in History and confirm Stop releases the listener. Repeat against an authorised second machine in each direction.
+| Check | What it establishes | What remains uncertain |
+| --- | --- | --- |
+| Native doctor | Reports the local engine, default port and whether the process permits live operation | Server state, permissions and reachability |
+| In-memory simulation | Exercises TLS, invitation checks, pacing, receiver totals and portable evidence without real sockets | Operating system socket behaviour and network performance |
+| Guarded offline suite | Exercises selected Python paths under an audit hook that blocks socket, resolver and child process attempts | Native extensions, packaged app behaviour and physical interfaces |
+| Local source preview | Checks local addresses and the chosen adapter | LAN permission, forwarding and remote listener availability |
+| Loopback | A completed run exercises local connections and receiver reporting on one host | A real LAN path, adapter binding, wireless capacity and interaction with other applications |
 
-## PiNT Flow 0.2
+See [native design and limits](native.md) and [headless commands](headless.md#operation). Set `PINT_FLOW_OFFLINE=1` before starting Flow to block live operation including loopback. The guarded source suite uses `python scripts/check_offline.py`.
 
-The x64 installer now accepts Windows 10 from version 1809 (build 17763) and Windows 11. The previous installer required build 22000. Windows builds use [Qt 6.12 or earlier](https://doc.qt.io/qt-6.12/windows.html). The installer check runs on Windows Server 2022, below the old build limit. See the [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.2) for package checks.
+## macOS and physical network checks
+
+A connection problem on a Mac using Wi-Fi and Ethernet on the same subnet coincided with a loss of web access before measurement payload was transferred. The wider cause remains unconfirmed. The source and permission checks in 0.4 do not establish that the incident is resolved.
+
+* Check **System Settings → Privacy & Security → Local Network** for the intended app. Check the selected client address, server address, port, listener lifetime and network policy. A timeout alone cannot identify which check failed.
+* When two adapters share a subnet, verify that the selected device and source match the intended path. Keep the original network configuration. Stop testing if unrelated connectivity changes.
+* Physical checks remain outstanding for permission approval, delay and denial, real LAN transfers, dual-interface browsing continuity, link loss, sleep and abnormal termination. Independent timing and throughput calibration also remain open.
+
+The tables below cover older versions. Their results apply only to the builds and environments listed.
+
+## Previous release 0.3
+
+The Windows and Apple Silicon desktop releases included iPerf3 3.22.2. Source and Linux host installations used an external engine. Package checks covered TCP upload and download, UDP upload, and child and listener cleanup on loopback. Windows used the same EXE on hosted Server 2022 and 2025 runners. See the [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.3) for results.
+
+Those checks did not establish physical Windows 10 or 11 performance, or explain connection failures on a real network.
+
+## Previous release 0.2
+
+The x64 installer accepted Windows 10 from version 1809 (build 17763) and Windows 11. The previous installer required build 22000. Windows builds used [Qt 6.12 or earlier](https://doc.qt.io/qt-6.12/windows.html). The installer check ran on Windows Server 2022, below the old build limit. See the [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.2) for package checks.
 
 ## Beta 4 development checks
 
@@ -33,10 +57,10 @@ These results predate native packaging.
 | Windows 11 | x64 | b4 | Named vetted build required | Native UI, import, process cleanup | Parser fixtures only. No Windows host or build | README Windows recipe | Experimental |
 | WLAN-001 | Wired host and 2–4 stations | b4 | Record per device | Repeatable physical comparison | No physical AP or station evidence | wlan-001.md | Pending |
 
-## Hardware checks and residual risks
+## Outstanding hardware evidence and residual risks
 
-* On a physical Pi 4B with 64-bit Raspberry Pi OS, install the base wheel and trusted host dependencies. Check version, doctor, JSON status, timeout, Ctrl+C and stock traffic in both directions. Repeat on native Linux x86-64. Verify a restricted service account and process-group cleanup before using systemd.
-* Check a wired pair first. Record direction, line rate, MTU, CPU load, temperature, wired ceiling and power stability. Verify lower rate and saturation separately. Do not infer wireless capacity from loopback.
-* Add mixed Mac and Windows clients after validating a named Windows build, Stop and process-tree cleanup. Check physical display scales, keyboard and screen reader, real Wi-Fi permissions, VPN path mismatch, route change and roaming. Repeat with a real switch and four stations. Run a longer disk and CPU soak. These are outstanding checks.
-* Ordinary startup, browsing and importing cannot start a listener. A stock port is accessible independently of pairing. Keep hosts on approved networks. Controller credentials are short-lived and excluded from records. Manually entered notes and screenshots may still be sensitive. Raw retention is limited independently of the archive. Abruptly killing an owner outside service supervision can leave an orphan. Check the exact owner and port before recovery as described in the headless guide.
-* Clock estimates include observed exchange delay. Live alignment also accounts for uncertainty in the receiver window origin. These estimates cannot bound all drift or OS scheduling. Intervals use client process timing and receiver counters when available. Reject unmatched intervals. Managed groups are bounded and operator-triggered. Full unattended orchestration, native Beacon controls and protocol emulation remain outside scope.
+* Physical Pi 4B, native Linux x86-64 and Windows 10 and 11 checks remain separate from hosted package checks. Service isolation, cancellation, process cleanup and recovery after an abrupt shutdown need platform evidence.
+* Wired and Wi-Fi performance depend on the endpoints and path. Line rate, MTU, CPU load, temperature, power stability and switching equipment affect interpretation. Loopback cannot establish wireless capacity.
+* Mixed desktop testing, display scaling, keyboard and screen reader access, network permissions, VPNs, route changes, roaming, four-station trials and extended resource use remain independent checks.
+* The earlier stock listener accepted clients independently of controller pairing. Abrupt termination of its owner could leave a helper running. Notes, raw captures and screenshots may contain private information.
+* Clock estimates include observed exchange delay and uncertainty in the receiver window origin. They cannot bound all drift or operating system scheduling. Unmatched intervals do not support an aligned group result.

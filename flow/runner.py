@@ -7,8 +7,9 @@ from datetime import datetime, timedelta
 from .latency import Probe
 from .metrics import Stream, parse
 from .model import new_run, utc
-from .network import inspect_path, path_warnings
+from .network import inspect_path, path_warnings, stock_device, verify_device
 from .process import Managed
+from .safety import require_live
 
 
 def arguments(plan, engine, destination, direction=None):
@@ -37,6 +38,9 @@ def arguments(plan, engine, destination, direction=None):
         add("-O", plan.warmup)
     if plan.bind:
         add("-B", plan.bind)
+        device = stock_device(plan.bind)
+        if device:
+            add("--bind-dev", device)
     if plan.protocol == "UDP":
         add("-u")
         add("-l", plan.payload)
@@ -137,16 +141,23 @@ def run(
         if cancel.wait(seconds):
             raise Cancelled
 
-    def route():
+    def route(expected=None):
         check()
         data = inspect_path(plan.host, plan.port, plan.bind)
         if approved_ip and data["destination"] != approved_ip:
             raise ValueError("Destination no longer matches local approval.")
+        verify_device(data["source"], data["interface"])
+        if expected:
+            changes = path_warnings(expected, data["source"], data["destination"], data)
+            if changes:
+                raise ValueError("Path changed. " + " ".join(changes))
         check()
         return data
 
     def leg(direction, rep, path):
         args = arguments(plan, engine, path["destination"], direction)
+        if "--bind-dev" in args and args[args.index("--bind-dev") + 1] != path["interface"]:
+            raise ValueError("The selected device changed before launch.")
         if managed and engine.supports("--get-server-output"):
             args.append("--get-server-output")
         first = len(record["intervals"])
@@ -183,25 +194,40 @@ def run(
                 "repetition": rep,
             }
 
+        def verify_connections(connections):
+            if not connections:
+                raise ValueError("iPerf3 did not confirm the connection endpoints.")
+            for peer in connections:
+                if not isinstance(peer, dict) or path_warnings(
+                    path, peer.get("local_host", ""), peer.get("remote_host", "")
+                ):
+                    raise ValueError("iPerf3 connection does not match the selected path.")
+
         def feed(line):
             entry["output_at"] = elapsed()
             if stream:
                 points = reader.feed(line)
                 if reader.start and "engine_start" not in entry:
+                    verify_connections(reader.start.get("connected"))
                     entry["engine_start"] = elapsed()
                     entry["engine_utc"] = utc()
+                    phase("warm-up" if plan.warmup else "measured")
                 for point in points:
                     emit("interval", stamp(point))
 
-        phase("warm-up" if plan.warmup else "measured")
+        phase("setup")
+        require_live()
+        verify_device(path["source"], path["interface"])
         entry["launch_at"] = elapsed()
         proc = Managed(args, feed).start()
-        observed = []
+        next_device = entry["start"] + 0.5
         next_path = entry["start"] + 5
         deadline = entry["start"] + plan.duration + plan.warmup + plan.timeout + 4
         try:
             while proc.poll() is None:
                 check()
+                if proc.error:
+                    raise ValueError(proc.error)
                 now = elapsed()
                 if (
                     phase_name == "warm-up"
@@ -210,15 +236,12 @@ def run(
                     phase("measured")
                 if now >= deadline:
                     raise TimeoutError("Engine exceeded its deadline")
+                if now >= next_device:
+                    verify_device(path["source"], path["interface"])
+                    next_device = now + 0.5
                 if now >= next_path:
                     next_path = now + 5
-                    try:
-                        current = inspect_path(path["destination"], plan.port, plan.bind)
-                        observed.extend(
-                            path_warnings(path, path["source"], path["destination"], current)
-                        )
-                    except (OSError, ValueError):
-                        observed.append("Path unavailable during test.")
+                    route(path)
                 cancel.wait(0.045)
         finally:
             if proc.poll() is None:
@@ -247,7 +270,12 @@ def run(
             raise ValueError("Incomplete engine output")
         if not raw.strip():
             raise ValueError(proc.stderr or "No engine output")
-        data = reader.finish() if stream else parse(json.loads(raw), direction)
+        if stream:
+            data = reader.finish()
+        else:
+            report = json.loads(raw)
+            data = parse(report, direction)
+            verify_connections(report["start"].get("connected"))
         entry["receiver_timing"] = receiver_bounds(entry, data["intervals"], plan.warmup)
         if stream:
             record["intervals"][first:] = [stamp(i) for i in data["intervals"]]
@@ -259,16 +287,9 @@ def run(
             raise ValueError(proc.stderr or "Engine failed")
         if not data["summaries"]:
             raise ValueError("No final summary")
-        entry["observed"] = record["observed"] = d = data["observed"]
-        try:
-            current = inspect_path(plan.host, plan.port, plan.bind)
-        except (OSError, ValueError):
-            current = None
-            observed.append("Path unavailable after test.")
-        observed.extend(
-            path_warnings(path, d.get("source", ""), d.get("destination", ""), current)
-        )
-        record["warnings"] += list(dict.fromkeys(observed + data["warnings"]))
+        entry["observed"] = record["observed"] = data["observed"]
+        route(path)
+        record["warnings"] += list(dict.fromkeys(data["warnings"]))
         for item in data["summaries"]:
             r = {**item, "repetition": rep}
             record["summaries"].append(r)
@@ -278,6 +299,7 @@ def run(
     try:
         plan.validate()
         check()
+        require_live()
         for direction in plan.legs:
             arguments(plan, engine, plan.host, direction)
         path = record["path"] = route()
@@ -309,7 +331,7 @@ def run(
                 pause("cooldown", plan.cooldown)
             pause("idle", plan.idle)
             for direction in plan.legs:
-                path = route()
+                path = route(record["path"])
                 if before_load:
                     before_load()
                 leg(direction, rep, path)

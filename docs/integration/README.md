@@ -1,6 +1,14 @@
 # External integration v1 | Beacon v0.5 and PiNT Hardware
 
-This is the handover point for work in **other** repositories. Both clients can operate offline. No Beacon installation, shared database, working tree dependency, API key or background service is required. This repository implements the producer and controller. It does not claim that either consumer has shipped support.
+This guide covers the Flow producer, controller and portable result contracts. Flow works without a Beacon installation, shared database, working tree dependency, API key or background service. Check each consumer’s own capabilities before choosing a live protocol.
+
+## Flow 0.4 engine choice
+
+[PiNT Flow TCP/1](../native.md) is the default for one native client and one native server. The session uses a private invitation and TCP 5202 by default. Both parties must support this protocol. The measurement connection and invitation are separate from `network.control/1`. Existing managed groups and stock peers use iPerf3. No engine fallback takes place.
+
+Native and stock results use [network.run/1](run-v1.schema.json). Identify the native engine by `engine` equal to `PiNT Flow TCP/1`. Keep `config.protocol` as `TCP`. Check the record source and outcome independently. Both a successful native simulation and an interrupted one have `source` equal to `simulated`. A live native run can be partial if only one direction completed. Keep results from different engines separate.
+
+The CLI defaults to native capabilities. The [headless guide](../headless.md#operation) covers private invitation handling, limits and status. Use `PINT_FLOW_OFFLINE=1` before starting the process for offline verification and review. An importer must never use a file to select an executable, supply an invitation or start a connection.
 
 ## Choose the boundary
 
@@ -10,10 +18,13 @@ This is the handover point for work in **other** repositories. Both clients can 
 
 ### Local process contract
 
-Use `python -m flow.cli --json` as the command prefix or the installed `pint-flow-host --json`. Read UTF-8 JSON objects, one per line on stdout. Keep stderr separate. Do not interpolate shell commands. Foreground commands remain alive until stopped or expired. Wait for Ready and verify status before testing. Use a unique local instance name per service. The status socket is private to the Unix account. It never accepts network connections or acts on a saved PID.
+Use `python -m flow.cli --json` as the command prefix or the installed `pint-flow-host --json`. Read UTF-8 JSON objects, one per line on stdout. Keep stderr separate. Do not interpolate shell commands. Foreground servers stay active until completion, cancellation, expiry or failure. Wait for Ready and verify status before testing. A test connection can consume a one-use listener. Use a unique local instance name per service. The status socket is private to the Unix account. It never accepts network connections or acts on a saved PID.
+
+The following commands report contracts and native capabilities, then demonstrate an explicitly selected stock server on loopback. Substitute an absolute path to a trusted iPerf3 executable.
 
 ```sh
 python -m flow.cli --json version
+python -m flow.cli --json doctor
 python -m flow.cli --json doctor --engine /usr/bin/iperf3
 python -m flow.cli --json interfaces
 python -m flow.cli --json server start --instance bench --engine /usr/bin/iperf3 --bind 127.0.0.1 --port 5201 --mode timed --seconds 120
@@ -22,15 +33,21 @@ python -m flow.cli --json server status --instance bench
 python -m flow.cli --json server stop --instance bench
 ```
 
-Version advertises the supported contracts. Doctor reports `network.capabilities/1`, application version, engine path and version, discovered flags, control protocol and maximum client count. Gate features on actual flags. Missing engine or invalid arguments must leave offline evidence readable. Exit 0 means success, 1 execution error, 2 CLI syntax error and 3 inactive instance. Standard `network.server/1` status contains state, running, bind, port, mode, elapsed and remaining_s in seconds, client, error, example, addresses, limits and engine. Inactive has just state and running plus schema. Persistent has null remaining_s. A timed or one-off host stops even mid-test at expiry. An engine error can end in Failed. An expired or terminated process will subsequently be Inactive. Preserve its final event.
+Version advertises the supported contracts. Both doctor responses use `network.capabilities/1`. The native response includes application version, engine name, port, supported operations, one-client limit, live availability and a notice. With `--engine`, the response describes the stock engine path, version, discovered flags, control protocol and maximum managed client count. Gate features on actual flags. Missing engines and invalid arguments must leave offline evidence readable.
+
+Exit 0 means success, 1 execution error, 2 CLI syntax error and 3 inactive instance. Standard `network.server/1` status contains state, running, bind, port, mode, elapsed and remaining_s in seconds, client, error, example, addresses, limits and engine. The native CLI presents its invitation only on the controlling terminal. Status messages omit it. Inactive has just state and running plus schema. A persistent stock listener has null remaining_s. A timed or one-off host stops even mid-test at expiry. Preserve the final event because the next status query can report Inactive.
 
 ```json
 {"schema":"network.server/1","state":"Inactive","running":false}
 ```
 
-For multiple endpoints start one managed host via [the two-client walkthrough](../managed.md). Its status includes endpoint_id, state, running, remaining_s, engine, bind, first port, slots and an array of per-listener status objects. Wait for operator approval. One distinct port and process per selected client, maximum four. `--ticket-stdin` reads one invitation line from a private pipe instead of prompting. Do not pass it in argv, persist it or capture it in logs. Show the short comparison code from stderr to the operator only. The same status and stop commands apply using the join instance name. Sessions normally last an hour. The host rejects a job that would exceed its remaining lifetime.
+For multiple endpoints, select iPerf3 in Client on the controller and participating desktops. Use a trusted iPerf3 path on the managed host and follow [the two-client walkthrough](../managed.md). Its status includes endpoint_id, state, running, remaining_s, engine, bind, first port, slots and an array of per-listener status objects. Wait for operator approval. One distinct port and process per selected client, maximum four. `--ticket-stdin` reads one invitation line from a private pipe instead of prompting. Do not pass it in argv, persist it or capture it in logs. Show the short comparison code from stderr to the operator only. The same status and stop commands apply using the join instance name. Sessions normally last an hour. The host rejects a job that would exceed its remaining lifetime.
 
 ## Authenticated control
+
+This section applies only to managed iPerf3 sessions. Native invitations and controller invitations are incompatible.
+
+Keep the stock port pool separate from any native listener on the same host. For example, two managed clients starting at TCP 5201 also use TCP 5202, the default native port.
 
 Preferred integration uses the installed Python library. Build a local `flow.storage.Store` with a dedicated private directory for each physical endpoint. Its endpoint UUID persists across launches. Never copy a populated archive to other devices. Construct `flow.control.Controller(bind, port, store)` on an explicit operator request. Use `invite()` once per peer. Use `peers()`, compare codes out of band and call `approve(id)` only after a visible match. `revoke(id)` stops the peer and closes its channel. Use `start(plan, client_ids, baseline_mbps, experiment, notes)`, poll status and report, call `cancel()` to stop the group and `close()` in a finally block. The call starts a worker. Wait for `job.join()` or the final report before reading group evidence. One endpoint UUID counts once. Never treat streams as stations.
 
@@ -47,6 +64,6 @@ The wire identifier is **network.control/1**. Use the library for framing, certi
 
 Use `experiment_id` for matched scenarios, `group_id` for a single coordinated start, `id` for deduplication and `endpoint_id` for a device. Profile revisions snapshot settings. Match the experiment code verbatim across controllers. UTC bounds derive from a UTC anchor and monotonic intervals. The managed leg records the observed engine start event when available. This is a process observation, not a hardware timestamp. Null clock quality precludes cross-host aggregation. For live receiver intervals also require [engine timing bounds](results.md). Respect source, outcome, sender/receiver role and omissions independently. Never assume a stock file is live. Never merge simulated data into physical experiments.
 
-Controller **Save group JSON** writes an unredacted `network.group/1` document. Join clients to separately exported run files by run_id. The report carries planned_controller_utc_s, server_id, server_clock, settings, expected and missing endpoint arrays, actual starts, per-client summaries, latency and clock quality, tolerance_ms and directions. Each direction includes mbps, ap_mbps, contributors, excluded, overlap_s, excluded_s, partial, loss_percent and reason. Missing rates are null. Read [the numerical method](../wlan-001.md). Clock tolerance does not correct missing data. Manual AP labels do not verify association. A native consumer should present warnings, allow review of reduced membership, and keep configuration, observed BSSID and independent OFDMA evidence distinct.
+Controller **Save group JSON** writes an unredacted `network.group/1` document. Join clients to separately exported run files by run_id. The report carries planned_controller_utc_s, server_id, server_clock, settings, expected and missing endpoint arrays, actual starts, per-client summaries, latency and clock quality, tolerance_ms and directions. Each direction includes mbps, ap_mbps, contributors, excluded, overlap_s, excluded_s, partial, loss_percent and reason. Missing rates are null. Read [the numerical method](../wlan-001.md). Clock tolerance does not correct missing data. Manual AP labels do not verify association. A consumer should present warnings, allow review of reduced membership, and keep configuration, observed BSSID and independent OFDMA evidence distinct.
 
 Test two and four loopback participants with `python -m flow.pilot --clients 2` and `--clients 4`, adding an absolute `--engine` path as necessary. These use genuine local traffic, never physical Wi-Fi. For completely offline simulated arithmetic use the examples and `tests/test_aggregate.py`. Validate a Pi 4B and at least two real wireless stations before accepting field behaviour.

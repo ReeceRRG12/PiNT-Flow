@@ -1,0 +1,136 @@
+"""Native TLS, limits, failure paths and receiver evidence. Never use an OS socket."""
+
+import json
+import threading
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from flow import exchange, native, simulation
+
+
+def test_tls_pair_and_record_round_trip(tmp_path):
+    result = simulation.simulate()
+    assert result["outcome"] == "simulated", result["warnings"]
+    assert result["source"] == "simulated" and result["engine"] == native.NAME
+    assert "PF1." not in json.dumps(result)
+    assert "raw" not in result and result["host"] == "Simulation"
+    assert [row["direction"] for row in result["summaries"]] == ["upload", "download"]
+    assert len(result["intervals"]) == 4
+    for row in result["summaries"]:
+        points = [i for i in result["intervals"] if i["direction"] == row["direction"]]
+        assert row["role"] == "receiver"
+        assert row["bytes"] == sum(p["bytes"] for p in points)
+        assert 0 < row["bytes"] <= 250_000
+        assert row["seconds"] == pytest.approx(sum(p["seconds"] for p in points))
+        assert row["mbps"] == pytest.approx(8 * row["bytes"] / row["seconds"] / 1e6)
+    assert not any(t.name == "PiNT Flow simulated peer" for t in threading.enumerate())
+    exchange.validate(result)
+    schema = json.loads(Path("docs/integration/run-v1.schema.json").read_text())
+    Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER).validate(
+        result
+    )
+    evidence = tmp_path / "simulation.json"
+    exchange.export(result, evidence, "json")
+    assert exchange.load(evidence) == {**result, "raw": []}
+    exchange.validate(exchange.redacted(result))
+
+
+def test_offline_mode_covers_low_level_entry_points(monkeypatch):
+    from flow import pilot, safety, transport
+    from flow.engine import Engine, probe
+    from flow.model import Plan
+    from flow.process import Managed
+    from flow.server import Server
+
+    monkeypatch.setenv("FLOW_TEST_ENGINE", "/ignored")
+    monkeypatch.setenv("FLOW_LIVE", "1")
+    monkeypatch.setenv("PINT_FLOW_OFFLINE", "1")
+    assert safety._offline()
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", safety.NOTICE)
+    stock = Engine("fixture", "fixture", frozenset(("-s", "-B", "-p", "--version4", "-1")))
+    client = Plan(bind="127.0.0.1", port=native.PORT, duration=2, rate=1)
+    listener = native.NativeServer("127.0.0.1")
+    for operation in (
+        listener.start,
+        Server(stock).start,
+        lambda: native.run_native(client, "", threading.Event()),
+        lambda: Managed(["fixture"]).start(),
+        lambda: probe("/ignored", "--version"),
+        lambda: transport.Gate("127.0.0.1", 0, None),
+        lambda: transport.join("127.0.0.1", 5210, ""),
+        lambda: pilot.free_ports(1),
+    ):
+        with pytest.raises(ValueError) as caught:
+            operation()
+        assert str(caught.value) == safety.OFFLINE_NOTICE
+    with pytest.raises(ValueError) as caught, pilot.lab(stock):
+        pytest.fail("The offline lab must refuse before entering")
+    assert str(caught.value) == safety.OFFLINE_NOTICE
+    assert listener.status()["state"] == "Idle" and not listener.status()["invite"]
+
+
+def test_clock_and_legacy_results_cannot_be_mixed():
+    from flow.comparison import compare
+    from flow.native_io import rate_bps
+
+    assert rate_bps(1.001) == 1_001_000
+    record = dict(
+        engine=native.NAME,
+        source="live",
+        outcome="completed",
+        config=dict(duration=2, protocol="TCP", direction="upload", warmup=0),
+        summaries=[dict(direction="upload", role="receiver", mbps=1, seconds=2)],
+    )
+    assert compare(record, record)["rows"][0]["delta"] == 0
+    result = compare(record, {**record, "engine": "iperf 3.22.2"})
+    assert result["rows"][0]["delta"] is None
+    assert any("protocols differ" in reason for reason in result["reasons"])
+
+
+def test_cancel_during_tls_simulation(monkeypatch):
+    from flow import native_protocol
+
+    cancel = threading.Event()
+    send = native_protocol.Wire.send
+
+    def interrupt(wire, data, deadline):
+        send(wire, data, deadline)
+        if len(data) > 1000:
+            cancel.set()
+
+    monkeypatch.setattr(native_protocol.Wire, "send", interrupt)
+    result = simulation.simulate(cancel=cancel)
+    assert cancel.is_set() and result["outcome"] == "cancelled"
+    assert not result["summaries"]
+    assert not any(t.name == "PiNT Flow simulated peer" for t in threading.enumerate())
+    exchange.validate(result)
+
+
+def test_non_native_protocol_is_never_a_fallback(monkeypatch):
+    from flow import native_io, process
+
+    monkeypatch.setattr(process.Managed, "start", lambda *_: pytest.fail("Fallback to stock"))
+
+    def refuse(*_):
+        raise ValueError("Identity rejected")
+
+    monkeypatch.setattr(native_io, "authenticate", refuse)
+    result = simulation.simulate()
+    assert result["outcome"] == "failed" and result["source"] == "simulated"
+    assert "Identity rejected" in result["warnings"]
+    assert not result["summaries"]
+
+
+def test_simulated_peer_failure_survives_eof(monkeypatch):
+    from flow import native_protocol
+
+    def reject(*args):
+        raise ValueError("Test plan exceeds server limits")
+
+    monkeypatch.setattr(native_protocol, "serve", reject)
+    result = simulation.simulate()
+    assert result["outcome"] == "failed"
+    assert "Test plan exceeds server limits" in result["warnings"][-1]
+    assert not result["summaries"]

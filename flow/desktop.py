@@ -1,5 +1,6 @@
 """Desktop shell. Nothing listens until the operator explicitly starts a role."""
 
+import re
 import socket
 import sys
 
@@ -28,7 +29,9 @@ from .controller_ui import ControllerPage
 from .engine import bundled_path, discover
 from .history_ui import History
 from .model import Plan
+from .native import NAME as NATIVE_NAME
 from .network import interfaces
+from .safety import OFFLINE_NOTICE
 from .server_ui import ServerPage
 from .storage import Store, home
 from .widgets import button, label, mark, panel, row, spin, theme
@@ -70,9 +73,11 @@ class Window(QMainWindow):
         body.setContentsMargins(26, 22, 26, 12)
         body.setSpacing(16)
         self.title = label("Client", "heading")
-        self.health = label("", "muted")
+        self.health = label("Offline" if OFFLINE_NOTICE else "iPerf3 optional", "muted")
         self.health.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         body.addLayout(row(self.title, None, self.health))
+        if OFFLINE_NOTICE:
+            body.addWidget(label(OFFLINE_NOTICE, "muted", True))
         body.addWidget(self.pages)
         outer.addLayout(body, 1)
         self.client = Client(self)
@@ -108,7 +113,7 @@ class Window(QMainWindow):
             self.history.refresh()
 
     def reuse(self, r):
-        if not self.client.start.isEnabled():
+        if not self.client.setup.isEnabled():
             self.notice("Finish the active test before loading settings.")
             return
         try:
@@ -116,12 +121,30 @@ class Window(QMainWindow):
                 raise ValueError("Incomplete settings. Review this report without replay.")
             p = Plan(**r["config"])
             p.validate()
+            if r.get("source") == "simulated" or r.get("redacted"):
+                raise ValueError("Simulated and redacted runs are for review only.")
+            engine = r.get("engine") or ""
+            use_native = engine == NATIVE_NAME
+            # Standalone iPerf3 records retain its version line. Desktop 1.8
+            # records only the numeric version of its stock engine.
+            if not (
+                use_native
+                or re.match(r"^iperf3?\s+3\.\d+", engine, re.IGNORECASE)
+                or (
+                    r.get("app") == "PiNT Desktop" and re.fullmatch(r"3\.\d+(?:\.\d+)?", engine)
+                )
+            ):
+                raise ValueError("Unknown measurement engine. Review this run without replay.")
+            if use_native != self.client.is_native:
+                name = NATIVE_NAME if use_native else "iPerf3"
+                raise ValueError(f"Select {name} in Client before reusing these settings.")
             self.group.button(0).click()
             self.client.apply(p)
-            self.client.advance.setChecked(True)
-            self.client.code.setText(r.get("beacon_code", ""))
-            self.client.label_input.setText(r.get("label", ""))
-            self.client.notes.clear()
+            if not use_native:
+                self.client.advance.setChecked(True)
+                self.client.code.setText(r.get("beacon_code", ""))
+                self.client.label_input.setText(r.get("label", ""))
+                self.client.notes.clear()
             self.notice("Settings copied. Check the authorised destination before Start.")
         except (ValueError, TypeError) as exc:
             self.notice(str(exc))
@@ -168,7 +191,9 @@ class Window(QMainWindow):
 
     def settings(self, path):
         w, layout = panel()
-        self.engine_note = label("", "muted", True)
+        self.engine_note = label(
+            OFFLINE_NOTICE or "iPerf3 has not been checked.", "muted", True
+        )
         self.file = QLineEdit(path or self.config.value("engine", ""))
         self.file.setAccessibleName("Custom iPerf3 executable")
 
@@ -182,9 +207,11 @@ class Window(QMainWindow):
             self.file.clear()
             self.load_engine(True)
 
-        heading = label("Measurement engine", "subtitle")
+        heading = label("Optional iPerf3 engine", "subtitle")
         if bundled_path():
-            layout.addLayout(row(heading, None, button("Use bundled iPerf3", use_bundled)))
+            bundled = button("Use bundled iPerf3", use_bundled)
+            bundled.setEnabled(not OFFLINE_NOTICE)
+            layout.addLayout(row(heading, None, bundled))
             self.file.setPlaceholderText("Bundled iPerf3")
             hint = "Flow includes iPerf3. Leave this field blank to use it."
         else:
@@ -192,18 +219,17 @@ class Window(QMainWindow):
             hint = "Leave this field blank to check system locations."
         layout.addWidget(
             label(
-                f"{hint} Only select an executable you trust. Checking it runs its version and help commands.",
+                f"{NATIVE_NAME} works independently. {hint} Only select an executable you trust. "
+                "Checking it or starting iPerf3 runs its version and help commands.",
                 "muted",
                 True,
             )
         )
-        layout.addLayout(
-            row(
-                self.file,
-                button("Browse…", browse),
-                button("Check and use", lambda: self.load_engine(True), "primary"),
-            )
-        )
+        browse_button = button("Browse…", browse)
+        check = button("Check and use", lambda: self.load_engine(True), "primary")
+        for widget in (self.file, browse_button, check):
+            widget.setEnabled(not OFFLINE_NOTICE)
+        layout.addLayout(row(self.file, browse_button, check))
         layout.addWidget(self.engine_note)
         light = QCheckBox("Light appearance")
         light.setChecked(self.config.value("light", False, type=bool))
@@ -258,10 +284,19 @@ class Window(QMainWindow):
         )
         layout.addStretch()
         self.settings_box = layout
-        self.load_engine()
         return w
 
+    def stock_engine(self):
+        if OFFLINE_NOTICE:
+            return None
+        if self.engine is None:
+            self.load_engine()
+        return self.engine
+
     def load_engine(self, save=False):
+        if OFFLINE_NOTICE:
+            self.notice(OFFLINE_NOTICE)
+            return
         path = self.file.text().strip()
         try:
             self.engine = discover(path)
@@ -288,6 +323,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         self.client.cancel.set()
+        self.client.invite.setText("")
         self.server.shutdown()
         self.controller.shutdown()
         if self.client.job and self.client.job.thread.is_alive():

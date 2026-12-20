@@ -1,44 +1,92 @@
 # Headless host
 
-The CLI and desktop use the same stock iPerf3 listener. The CLI needs Python 3.11 or later on Debian, Ubuntu or 64-bit Raspberry Pi OS, on x86-64 or ARM64. Install the base package without the desktop extra. A trusted local iPerf3 executable is separate. An administrator can provision the distribution packages `python3-venv` and `iperf3` using the host's normal change procedure. No desktop, account with a cloud service or elevated runtime privileges are needed for port 5201.
+PiNT Flow 0.4 provides a native TCP client and single-session server. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
 
-From this checkout, with a local wheel directory containing the build and runtime dependencies for the target CPU and Python version, run the following commands. On a connected build host, omit `--no-index --find-links /path/to/wheels` if you intend to use the default package index.
+## Offline installation from source
+
+Use a dedicated virtual environment and trusted wheels for the target platform. Include setuptools 77 or later and the build and runtime dependencies listed in `pyproject.toml`. From the checkout, substitute your local wheel directory.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install --no-index --find-links /path/to/wheels .
-iperf3 --version
-iperf3 --help
-pint-flow-host version
-pint-flow-host --json doctor --engine /usr/bin/iperf3
-pint-flow-host interfaces
-pint-flow-host server start --bind 127.0.0.1 --port 5201
+python -m pip check
 ```
 
-Use `python -m flow.cli` in place of `pint-flow-host` when working from source with dependencies already present. The default one-off server accepts a single client and exits after at most 300 seconds including test time. From another terminal on the same host, wait for Ready and run the stock client.
-
-```sh
-iperf3 -c 127.0.0.1 -p 5201 -t 3 -b 10M -J
-```
-
-Loopback measures the host. For two sequential tests, use `--mode timed --seconds 90`. For an authorised LAN test, select the actual local wired IP from `interfaces`, then substitute it on both sides. An explicit `0.0.0.0` or `::` exposes all interfaces in that family. Listed addresses are candidates. Actual reachability depends on routing and local policy. Any reachable stock iPerf3 client can connect regardless of controller pairing. TCP is needed on the chosen port for control and TCP data. UDP tests also need UDP on the same port. Review existing rules without changing them here.
+With dependencies already available, the checkout supports `python -m flow.cli` in place of `pint-flow-host`.
 
 ## Operation
 
+Run as an unprivileged user. Place `--json` before the command to get one JSON object per line. Use these checks before choosing a live test.
+
 ```sh
-pint-flow-host --json server start --instance lab --bind 127.0.0.1 --mode timed --seconds 90
-# In a second terminal with the same account and runtime directory
-pint-flow-host --json server status --instance lab
-pint-flow-host --json server stop --instance lab
+pint-flow-host --json version
+pint-flow-host --json doctor
+pint-flow-host --json simulate
 ```
 
-The first terminal reports changes of state. The second shows the current peer if observed, engine version, lifetime, configured limits, command example and errors. Use Ctrl+C, SIGTERM or Stop for normal cleanup. `--mode persistent` deliberately removes the local deadline. `--max-duration 30` requests an engine limit including omitted seconds. `--max-rate-mbps 50` requests the engine's averaged abort threshold, which permits bursts. Both default to disabled. Unsupported limits prevent startup. Check [ESnet's server options](https://software.es.net/iperf/invoking.html) and the selected binary's help.
+* `version` reports the application version and supported contracts.
+* `doctor` reports `PiNT Flow TCP/1`, port `5202` and one client. The normal build reports `live` as `true`. This describes local capability and does not contact a peer.
+* `simulate` runs a fixed example in memory. Success gives `source` and `outcome` both set to `simulated`. History stays unchanged.
+* `interfaces` lists local addresses and adapters. Keep identifying details private.
 
-Use global `--json` before the subcommand for one JSON object per event. Exit codes are 0 for normal exit or expiry, 1 for operational errors, 2 for command syntax errors and 3 for an inactive instance. The default instance is `default`. A private Unix socket under `$XDG_RUNTIME_DIR/pint-perf-UID` (fallback `/tmp/pint-perf-UID`) accepts only local Status and Stop. Use a short runtime path and a short instance name. A lock prevents two owners of the same name. No stored PID is signalled. Stale sockets are replaced on the next start. After a forced kill, a surviving external process may still occupy the port. Verify its ownership before stopping it manually. Never kill an unknown listener.
+Set `PINT_FLOW_OFFLINE=1` before launching Flow to block live sessions, loopback tests, pairing and iPerf3 execution. The same setting applies to desktop and CLI processes on macOS, Windows and Linux. Check that `doctor` reports `live` as `false` in that environment.
 
-## Optional systemd example
+Source checkouts can also have a local offline restriction. Check the native doctor’s `notice` field before attempting live operation.
 
-[The unit](../packaging/flow.service) is an inactive example for a dedicated unprivileged `pint-perf` account and group with no interactive login. Inspect the paths, loopback bind and persistent mode before use. Provision a read-only installation at `/opt/pint-flow` with the virtual environment above. If the administrator elects to install the unit as `/etc/systemd/system/flow.service`, reload the units with `systemctl daemon-reload` and start manually with `systemctl start flow`. Inspect with `systemctl status flow` and `journalctl -u flow`. Journal entries can include local and peer addresses. Use `systemctl stop flow` to stop the managed group. Boot activation is optional and outside this walkthrough.
+## Native test in two terminals
 
-For removal, stop each instance, disable the unit if enabled, remove any installed unit and reload systemd. Remove only the dedicated virtual environment and its now-unused runtime directory. Keep any shared system iPerf3 installation. No network settings need to be undone.
+The following commands use real loopback sockets on one machine. They exercise the two endpoints without measuring a physical link. For a LAN test, use two authorised computers. Replace the first bind and the client host with the server’s assigned IPv4 address. Replace the client bind with the client’s own IPv4 address. Choose the same TCP port on both sides.
+
+In a private, unrecorded terminal start the server in the foreground.
+
+```sh
+pint-flow-host --json server start --instance bench --bind 127.0.0.1 --port 5202
+```
+
+Wait for **Ready**. The one-use invitation appears only on the controlling terminal. A native server requires access to a private `/dev/tty`. The public JSON and local status socket omit the invitation. Transfer it privately and keep it out of command arguments, environment variables, shell history and logs.
+
+In the second terminal start the client. Paste the invitation at the hidden prompt.
+
+```sh
+pint-flow-host --json client --host 127.0.0.1 --bind 127.0.0.1 --port 5202
+```
+
+The client accepts a single invitation line from a private input pipe when standard input is non-interactive. Check the resulting `network.run/1` record for `outcome`, observed endpoints, receiver figures and warnings. The CLI writes the record to standard output. Preserve it privately if needed.
+
+| Setting | Default | Options |
+| --- | --- | --- |
+| Direction | `sequential` | Client `--direction upload`, `download` or `sequential` |
+| Seconds per direction | 2 | Client `--duration` and server `--max-duration` from 1 to 10 |
+| Mbps per direction | 1 | Client `--rate` and server `--max-rate-mbps` from 0.1 to 100 |
+| Listener lifetime | 120 seconds | Server `--seconds` from 1 to 300, including active transfers |
+
+The server accepts one connection and enforces both limits. A failed pairing, expiry or separate TCP connection check can consume the session. Start a fresh listener for another attempt. See [native operation and evidence](native.md).
+
+## Status and stop
+
+Use Ctrl+C in the foreground terminal or these commands in another shell under the same account on the server.
+
+```sh
+pint-flow-host --json server status --instance bench
+pint-flow-host --json server stop --instance bench
+```
+
+Use the original instance name and runtime directory. The standard instance name is `default`. Control uses a private Unix socket under `XDG_RUNTIME_DIR` or a per-user directory in `/tmp`. An inactive result means the local endpoint did not answer. Check process ownership before acting on a remaining helper after abnormal exit.
+
+Exit codes are 0 for success, 1 for an operational error, 2 for syntax errors and 3 for an inactive instance. Inspect the final server event and client outcome separately. A listener can expire without a client measurement.
+
+## Optional stock iPerf3
+
+Use a trusted, separately installed iPerf3 executable. Supply its absolute path explicitly. The following commands check it and open a local timed stock listener.
+
+```sh
+pint-flow-host --json doctor --engine /usr/bin/iperf3
+pint-flow-host --json server start --instance stock --engine /usr/bin/iperf3 --bind 127.0.0.1 --port 5201 --mode timed --seconds 120
+```
+
+Connect with a standard iPerf3 client or select **iPerf3** in the Flow desktop client. The headless `client` command speaks only the native protocol. A stock CLI listener defaults to `once` with a 300-second lifetime. Use `timed` for repeated tests or both Quick Test directions. A `persistent` listener runs until stopped. Any reachable stock client can test without pairing.
+
+For a [managed group](managed.md), choose iPerf3 in Client before opening Advanced or Controller. The wired host uses `join` with an explicit engine. Keep the controller port and test ports separate. Protect stock ports independently.
+
+The optional [systemd example](../packaging/flow.service) runs a persistent stock server on loopback. It requires the specified account, paths and iPerf3 installation. Review those settings and the listener exposure before using it. Installation of the wheel does not install or enable the service. The native invitation requires an interactive server terminal.

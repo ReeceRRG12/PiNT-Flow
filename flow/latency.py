@@ -11,10 +11,20 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from ipaddress import ip_address
 from pathlib import Path
 from statistics import median
 
-from .network import _same, _system_dir, inspect_path, validate_bind, validate_host
+from .network import (
+    _same,
+    _system_dir,
+    bind_device,
+    inspect_path,
+    validate_bind,
+    validate_host,
+    verify_device,
+)
+from .safety import require_live
 
 _INTERVAL = 1.0
 _TIMEOUT = 0.9
@@ -46,8 +56,12 @@ def statistics(samples: list[dict]) -> dict:
     return result
 
 
-def _command(destination: str, bind: str) -> list[str]:
+def _command(destination: str, bind: str, device: str = "") -> list[str]:
     v6 = ":" in destination
+    if device and sys.platform != "darwin":
+        raise ValueError(
+            "System ping cannot guarantee both source and device here. Use a separate approved TCP endpoint."
+        )
     if sys.platform == "win32":
         if bind and not v6:
             raise ValueError(
@@ -64,6 +78,8 @@ def _command(destination: str, bind: str) -> list[str]:
         return args + (["/S", bind] if bind else []) + [destination]
     if sys.platform == "darwin":
         args = ["/sbin/ping6" if v6 else "/sbin/ping", "-n", "-c", "1"]
+        if device:
+            args.extend(["-B" if v6 else "-b", device])
         return args + (["-S", bind] if bind else []) + [destination]
     binary = next((p for p in ("/usr/bin/ping", "/bin/ping") if Path(p).is_file()), None)
     if not binary:
@@ -75,6 +91,7 @@ def _command(destination: str, bind: str) -> list[str]:
 
 
 def _icmp(args: list[str]) -> tuple[str, float | None]:
+    require_live()
     try:
         reply = subprocess.run(
             args,
@@ -99,10 +116,15 @@ def _icmp(args: list[str]) -> tuple[str, float | None]:
     raise OSError("System ping denied, unsupported or returned an unrecognised reply.")
 
 
-def _tcp(destination: str, port: int, source: str) -> tuple[str, float | None]:
+def _tcp(
+    destination: str, port: int, source: str, device: str = ""
+) -> tuple[str, float | None]:
+    require_live()
     family = socket.AF_INET6 if ":" in destination else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as connection:
         connection.settimeout(_TIMEOUT)
+        if device:
+            bind_device(connection, device, source)
         connection.bind((source, 0))
         began = time.monotonic()
         try:
@@ -144,6 +166,7 @@ class Probe:
     ) -> None:
         if self._thread or self._stop.is_set():
             raise RuntimeError("Use a fresh latency probe for each test.")
+        require_live()
         self._thread = threading.Thread(
             target=self._work, args=(origin, phase, emit), name="latency", daemon=True
         )
@@ -153,12 +176,18 @@ class Probe:
         self, origin: float, phase: Callable[[], str], emit: Callable[[dict], None]
     ) -> None:
         try:
+            require_live()
             # The routing query opens no TCP connection and sends no probe payload.
             path = inspect_path(self.host, self.port or 1, self.bind)
             if self._stop.is_set():
                 return
             self.path = path
             dest, source = path["destination"], path["source"]
+            device = (
+                path["interface"] if self.bind and not ip_address(source).is_loopback else ""
+            )
+            if self.bind and not _same(source, self.bind):
+                raise ValueError("Latency source differs from the selected address.")
             if self.port:
                 if self.port == self.listener[1] and _same(dest, self.listener[0]):
                     raise ValueError(
@@ -166,13 +195,20 @@ class Probe:
                     )
             else:
                 bind = self.bind if sys.platform == "win32" and ":" not in dest else source
-                args = _command(dest, bind)
+                args = _command(dest, bind, device)
             previous = None
             while not self._stop.is_set():
+                require_live()
+                if device:
+                    verify_device(source, device)
+                if self._stop.is_set():
+                    break
                 label = phase()
                 now = time.monotonic()
                 try:
-                    status, rtt = _tcp(dest, self.port, source) if self.port else _icmp(args)
+                    status, rtt = (
+                        _tcp(dest, self.port, source, device) if self.port else _icmp(args)
+                    )
                 except OSError as exc:
                     self.warnings.append(f"Latency probe unavailable. {exc}")
                     status, rtt = "error", None

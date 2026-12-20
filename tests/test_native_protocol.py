@@ -1,0 +1,278 @@
+"""Deterministic virtual time, bounded in-memory frames and deliberately interrupted peers."""
+
+import ssl
+import struct
+from unittest.mock import Mock
+
+import pytest
+
+from flow import native_protocol as p
+
+
+class Clock:
+    def __init__(self):
+        self.now = self.drift = 0
+        self.stopped = False
+
+    def time(self):
+        return self.now + self.drift
+
+    def monotonic(self):
+        return self.now
+
+    def wait(self, seconds):
+        assert 0 <= seconds <= p.POLL
+        self.now += seconds
+
+    def is_set(self):
+        return self.stopped
+
+
+class Frames:
+    def __init__(self, incoming=b"", lifetime=30):
+        self.input = bytearray(incoming)
+        self.output = bytearray()
+        self.clock = Clock()
+        self.guard = p.Guard(self.clock, lifetime, clock=self.clock)
+        self.wire = p.Wire(self, self.guard, self.wait_io)
+
+    def wait_io(self, writing, deadline):
+        self.clock.wait(0.05)
+
+    def send(self, data):
+        self.output.extend(data)
+        return len(data)
+
+    def recv(self, size):
+        part = self.input[:size]
+        del self.input[:size]
+        return bytes(part)
+
+
+TOKEN = b"a" * 43
+ENDPOINTS = ("192.0.2.50", "192.0.2.51", 5202)
+TERMS = p.Terms("sequential", 2, 1_000_000)
+
+
+def hello(**changes):
+    fields = dict(
+        version=p.MAGIC,
+        token=TOKEN,
+        client=b"\xc0\x00\x02\x32",
+        server=b"\xc0\x00\x02\x33",
+        port=5202,
+        mode=2,
+        duration=2,
+        bps=1_000_000,
+        budget=250_000,
+    )
+    fields.update(changes)
+    return p._REQUEST.pack(*fields.values())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(version=b"PNTF\x02"),
+        dict(token=b"b" * 43),
+        dict(client=bytes(4)),
+        dict(server=bytes(4)),
+        dict(port=5201),
+        dict(mode=3),
+        dict(duration=3, budget=375_000),
+        dict(bps=2_000_000, budget=500_000),
+        dict(bps=0, budget=0),
+        dict(budget=250_001),
+        dict(duration=0, budget=0),
+    ],
+)
+def test_no_load_or_approval_on_wrong_terms(changes):
+    f = Frames(hello(**changes))
+    with pytest.raises(ValueError):
+        p.serve(f.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+    assert not f.output
+
+
+def test_exact_terms_both_sides_and_fresh_approval():
+    approval = b"Y" + p._TERMS.pack(*TERMS.fields())
+    client = Frames(approval)
+    p.request(client.wire, TOKEN, ENDPOINTS, TERMS, 5)
+    assert client.output == hello() + b"G"
+    server = Frames(client.output)
+    assert p.approve(server.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5) == TERMS
+    assert server.output == approval
+    for bad in (b"", b"N" + approval[1:], approval[:-1] + b"\x00"):
+        client = Frames(bad)
+        with pytest.raises((ValueError, ConnectionError)):
+            p.request(client.wire, TOKEN, ENDPOINTS, TERMS, 5)
+        assert client.output == hello()
+    closed = Frames(hello())
+    with pytest.raises(ConnectionError):
+        p.serve(closed.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+    assert closed.output == approval
+
+
+def test_insufficient_server_lifetime_before_or_after_approval():
+    f = Frames(hello(), lifetime=4)
+    with pytest.raises(TimeoutError):
+        p.serve(f.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+    assert not f.output
+    f = Frames(hello() + b"G", lifetime=5)
+    receive = f.recv
+
+    def slow(size):
+        if size == 1:
+            f.clock.now = 2
+        return receive(size)
+
+    f.recv = slow
+    with pytest.raises(TimeoutError):
+        p.serve(f.wire, TOKEN, ENDPOINTS, 1_000_000, 2, 5)
+    assert f.output == b"Y" + p._TERMS.pack(*TERMS.fields())
+
+
+@pytest.mark.parametrize("bps", [100_000, 100_011, 999_999, 1_000_000, 52_428_800, 100_000_000])
+@pytest.mark.parametrize("duration", [1, 2, 10])
+def test_exact_budget_and_measurement_across_range(bps, duration):
+    terms = p.Terms("upload", duration, bps)
+    counts = tuple((i + 1) * bps // 8 - i * bps // 8 for i in range(duration))
+    f = Frames(b"R" + p._report_format(terms).pack(duration * 1_000_000, *counts))
+    times, sizes = [], []
+
+    def send(data):
+        if len(data) > 4:
+            (size,) = p._LENGTH.unpack(data[:4])
+            assert len(data) - 4 == size <= terms.chunk
+            times.append(f.clock.now)
+            sizes.append(size)
+        return len(data)
+
+    f.send = send
+    report = p.transmit(f.wire, terms)
+    assert times == pytest.approx([i / 100 for i in range(duration * 100)])
+    assert sum(sizes) == terms.budget == sum(report.counts)
+    assert f.clock.now == duration and report.micros == duration * 1_000_000
+    # Synthesize receiver arrival times independently, without storing the full payload.
+    receiver = Frames()
+
+    def data():
+        yield b"S"
+        for when, size in zip(times, sizes, strict=True):
+            receiver.clock.now = when
+            yield p._LENGTH.pack(size)
+            yield bytes(size)
+        receiver.clock.now = duration
+        yield p._LENGTH.pack(0)
+
+    parts = data()
+    receiver.recv = lambda size: next(parts)
+    received = p.receive(receiver.wire, terms)
+    assert received.counts == counts
+    assert receiver.output == b"R" + p._report_format(terms).pack(duration * 1_000_000, *counts)
+
+
+def test_delayed_sender_drops_credit_and_reports_receiver_time():
+    terms = p.Terms("upload", 1, 1_000_000)
+    f = Frames(b"R")
+    times = []
+
+    def send(data):
+        if len(data) > 4:
+            times.append(f.clock.now)
+            if len(times) == 1:
+                f.clock.now = 0.501
+        elif len(data) == 4:
+            f.clock.now += 0.08
+            f.input += struct.pack("!II", 1_020_000, len(times) * terms.chunk)
+        return len(data)
+
+    f.send = send
+    report = p.transmit(f.wire, terms)
+    assert len(times) == 51 and times[:3] == [0, 0.501, 0.51]
+    assert report.micros == 1_020_000
+    assert report.uncertainty == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize(
+    "micros,one,two",
+    [
+        (0, 125000, 125000),
+        (1_000_000, 125000, 125000),
+        (4_000_000, 125000, 125000),
+        (2_000_000, 250000, 0),
+        (2_000_000, 125000, 124999),
+        (2_000_000, 125000, 125001),
+    ],
+)
+def test_reject_false_receiver_evidence(micros, one, two):
+    f = Frames(b"R" + struct.pack("!III", micros, one, two))
+    with pytest.raises(ValueError):
+        p.transmit(f.wire, TERMS)
+
+
+def test_burst_after_idle_and_oversize_frames():
+    chunk = p._LENGTH.pack(TERMS.chunk) + bytes(TERMS.chunk)
+    f = Frames(b"S" + chunk * 6)
+    read = f.recv
+
+    def delayed(size):
+        if size > 1:
+            f.clock.now = 1.5
+        return read(size)
+
+    f.recv = delayed
+    with pytest.raises(ValueError, match="pacing"):
+        p.receive(f.wire, TERMS)
+    for size in [TERMS.chunk + 1, 2**32 - 1]:
+        f = Frames(b"S" + p._LENGTH.pack(size))
+        with pytest.raises(ValueError, match="frame"):
+            p.receive(f.wire, TERMS)
+        assert f.output == b"R"
+
+
+def test_fragmentation_stalls_eof_and_cancellation():
+    f = Frames()
+    f.send = Mock(side_effect=[ssl.SSLWantWriteError(), 1, 2])
+    f.recv = Mock(side_effect=[ssl.SSLWantReadError(), b"a", b"bc", b""])
+    f.wire.send(b"abc", 1)
+    assert f.wire.read(3, 1) == b"abc"
+    with pytest.raises(ConnectionError):
+        f.wire.read(1, 1)
+    f.recv = Mock(side_effect=ssl.SSLWantReadError)
+    with pytest.raises(TimeoutError):
+        f.wire.read(1, 0.3)
+    f.clock.stopped = True
+    with pytest.raises(p.Cancelled):
+        f.wire.send(b"test", 1)
+    assert f.send.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "reason,error",
+    [
+        ("cancel", p.Cancelled),
+        ("sleep", ValueError),
+        ("adapter", ValueError),
+        ("late", TimeoutError),
+    ],
+)
+def test_stop_during_payload(reason, error):
+    f = Frames(b"R")
+
+    def send(data):
+        if len(data) > 4:
+            if reason == "cancel":
+                f.clock.stopped = True
+            elif reason == "sleep":
+                f.clock.drift = 3
+            elif reason == "adapter":
+                f.guard.verify = Mock(side_effect=ValueError("address lost"))
+                f.clock.now = 0.26
+            else:
+                f.clock.now = TERMS.duration
+        return len(data)
+
+    f.send = Mock(side_effect=send)
+    with pytest.raises(error):
+        p.transmit(f.wire, TERMS)
+    assert f.send.call_count == 2

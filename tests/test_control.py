@@ -16,7 +16,7 @@ from flow.storage import Store
 
 
 @pytest.fixture
-def engine():
+def engine(live_io):
     path = os.getenv("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Set FLOW_TEST_ENGINE")

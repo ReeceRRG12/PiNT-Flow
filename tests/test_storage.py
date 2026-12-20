@@ -84,7 +84,7 @@ def test_profiles(tmp_path):
     assert old != changed and Store(tmp_path).profiles()["My profile"].duration == 2
 
 
-def test_real_pair(tmp_path):
+def test_real_pair(tmp_path, live_io):
     from flow.exchange import export, load
 
     path = os.getenv("FLOW_TEST_ENGINE")

@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .network import validate_bind
+from .safety import require_live
 
 _MAX = 8 << 20
 
@@ -168,6 +169,7 @@ class Channel:
 
 class Gate:
     def __init__(self, bind: str, port: int, on_peer: Callable[[Channel], None]):
+        require_live()
         address = validate_bind(bind)
         self._context, self._pin = _identity()
         self._lock = threading.Lock()
@@ -257,6 +259,7 @@ class Gate:
 
 
 def join(host: str, port: int, invite: str) -> Channel:
+    require_live()
     target = validate_bind(host)
     if not isinstance(invite, str) or not re.fullmatch(
         r"[a-f0-9]{64}\.[A-Za-z0-9_-]{43}", invite

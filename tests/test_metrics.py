@@ -61,7 +61,7 @@ def test_final_only_reverse():
         parse(data, "upload")
 
 
-def test_stream_bidir_with_fragmented_reads():
+def test_stream_bidir_with_fragmented_reads(live_io):
     stream = Stream("bidir")
     updates = []
     script = """from pathlib import Path
@@ -164,7 +164,7 @@ def test_invalid_metric(key, value):
         (["-u", "-l", "800", "--bidir"], ["upload", "download"]),
     ],
 )
-def test_live_stream(flags, expected):
+def test_live_stream(flags, expected, live_io):
     path = os.environ.get("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Real loopback requires FLOW_TEST_ENGINE")

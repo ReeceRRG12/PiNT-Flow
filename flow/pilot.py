@@ -13,6 +13,7 @@ from .control import Controller
 from .endpoint import Endpoint
 from .engine import discover
 from .model import Plan
+from .safety import require_live
 from .storage import Store
 
 LOOP = "127.0.0.1"
@@ -27,6 +28,7 @@ def wait_for(condition, seconds=5):
 
 
 def free_ports(count):
+    require_live()
     for _ in range(40):
         opened = []
         # The following TLS connections also need ephemeral client ports.
@@ -48,6 +50,7 @@ def free_ports(count):
 
 @contextmanager
 def lab(engine, n=2, direction="upload", duration=2):
+    require_live()
     with TemporaryDirectory() as root:
         controller = Controller(LOOP, 0, Store(Path(root) / "controller"))
         endpoints = []
@@ -81,12 +84,13 @@ def lab(engine, n=2, direction="upload", duration=2):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine", default="")
+    parser.add_argument("--engine", required=True)
     parser.add_argument("--clients", type=int, choices=(2, 4), default=2)
     parser.add_argument(
         "--direction", choices=("upload", "download", "bidir"), default="upload"
     )
     args = parser.parse_args()
+    require_live()
     with lab(discover(args.engine), args.clients, args.direction) as (c, eps, p):
         c.start(p, [e.store.endpoint for e in eps[1:]], 100, "loopback")
         c.job.join(25)

@@ -53,7 +53,7 @@ def test_safe_preview():
 
 
 @pytest.fixture
-def real():
+def real(live_io):
     path = os.environ.get("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Set FLOW_TEST_ENGINE to a trusted absolute path for real loopback tests")

@@ -8,6 +8,8 @@ from collections.abc import Callable
 
 import psutil
 
+from .safety import require_live
+
 
 class Managed:
     def __init__(self, args: list[str], on_line: Callable[[str], None] | None = None):
@@ -61,6 +63,7 @@ class Managed:
                 self.error = str(exc)
 
     def start(self):
+        require_live()
         with self._lock:
             if self.child or self._stop.is_set():
                 raise RuntimeError("Cancelled or already started")
@@ -79,15 +82,23 @@ class Managed:
                 stderr=subprocess.PIPE,
                 **opts,
             )
-            for stream, buf, limit, cb in (
-                (self.child.stdout, self._out, 16 << 20, self.callback),
-                (self.child.stderr, self._err, 65536, None),
-            ):
-                t = threading.Thread(
-                    target=self._read, args=(stream, buf, limit, cb), daemon=True
-                )
-                t.start()
-                self._threads.append(t)
+            try:
+                for stream, buf, limit, cb in (
+                    (self.child.stdout, self._out, 16 << 20, self.callback),
+                    (self.child.stderr, self._err, 65536, None),
+                ):
+                    t = threading.Thread(
+                        target=self._read, args=(stream, buf, limit, cb), daemon=True
+                    )
+                    t.start()
+                    self._threads.append(t)
+            except BaseException:
+                # Failure to create a reader leaves no caller holding the process.
+                self.child.kill()
+                self.wait(2)
+                for stream in (self.child.stdout, self.child.stderr):
+                    stream.close()
+                raise
         return self
 
     def poll(self):

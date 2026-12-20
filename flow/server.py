@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import socket
+import subprocess
 from ipaddress import ip_address
 from threading import Event, RLock, Thread
 from time import monotonic
@@ -11,8 +12,9 @@ from typing import TYPE_CHECKING
 
 import psutil
 
-from .network import interfaces, validate_bind
+from .network import assigned_device, interfaces, validate_bind, verify_device
 from .process import Managed
+from .safety import require_live
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -109,6 +111,7 @@ class Server:
         self._lock = RLock()
         self._cancelled = Event()
         self._ready = Event()
+        self._device = ""
         self._state = "Idle"
         self._error = self._client = ""
         self._start = self._end = 0.0
@@ -150,6 +153,7 @@ class Server:
 
     def _watch(self, process: Managed) -> None:
         final = "Stopped"
+        next_check = 0
         failure = ""
         try:
             while not self._cancelled.is_set():
@@ -170,13 +174,19 @@ class Server:
                 if elapsed >= 3 and not self._ready.is_set():
                     failure = "Could not confirm the iPerf3 listener within 3 seconds."
                     break
+                if self._device and elapsed >= next_check:
+                    verify_device(self.bind, self._device)
+                    next_check = elapsed + 0.5
                 self._sockets(process)
                 self._cancelled.wait(0.2 if self._ready.is_set() else 0.03)
         except (OSError, RuntimeError, ValueError) as exc:
             failure = str(exc)
         finally:
             if process.poll() is None:
-                process.stop()
+                try:
+                    process.stop()
+                except (OSError, psutil.Error, subprocess.TimeoutExpired) as exc:
+                    failure = f"Could not confirm iPerf3 shutdown. {exc}"
             with self._lock:
                 self._end = monotonic()
                 self._client = ""
@@ -188,9 +198,12 @@ class Server:
         with self._lock:
             if self._state != "Idle":
                 raise RuntimeError("This listener has already started or stopped.")
+            require_live()
             self._state = "Starting"
             self._start = monotonic()
             try:
+                if not ip_address(self.bind).is_unspecified:
+                    self._device = assigned_device(self.bind)
                 # No client connection, even for one-off servers. The child still
                 # owns the authoritative bind, which can fail after this check.
                 info = socket.getaddrinfo(
@@ -207,13 +220,17 @@ class Server:
                     check.bind(info[4])
                 self._process = Managed(self.args, on_line=self._observe)
                 self._process.start()
-            except (OSError, ValueError, RuntimeError) as exc:
+                self._thread = Thread(target=self._watch, args=(self._process,), daemon=True)
+                self._thread.start()
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                self._thread = None
+                self._cancelled.set()
+                if self._process:
+                    self._process.stop()
                 self._state = "Failed"
                 self._end = monotonic()
                 self._error = f"Cannot start on {self.bind} port {self.port}. {exc}"
                 raise RuntimeError(self._error) from exc
-            self._thread = Thread(target=self._watch, args=(self._process,), daemon=True)
-            self._thread.start()
         if not self._ready.wait(5):
             self.stop()
             raise RuntimeError("Listener startup timed out.")
@@ -230,6 +247,8 @@ class Server:
             thread = self._thread
         if thread:
             thread.join(timeout=5)
+            if thread.is_alive():
+                raise RuntimeError("Could not confirm iPerf3 shutdown.")
 
     def status(self) -> dict:
         with self._lock:

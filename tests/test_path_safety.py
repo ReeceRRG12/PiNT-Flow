@@ -1,0 +1,335 @@
+"""Synthetic adapters, sockets and stock output only. No engine or network required."""
+
+import json
+import platform
+import socket
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from flow import latency, network, runner, safety
+from flow.engine import Engine
+from flow.model import Plan
+
+WIFI = "192.0.2.50"
+WIRED = "192.0.2.49"
+PEER = "192.0.2.51"
+LOCAL = "127.0.0.1"
+ENGINE = Engine(
+    "fake",
+    "fixture",
+    frozenset({"-c", "-p", "-t", "-i", "-B", "-b", "--bind-dev", "--json-stream"}),
+)
+
+
+def forbidden(*args, **kwargs):
+    pytest.fail("Unexpected live operation")
+
+
+@pytest.fixture(autouse=True)
+def adapters(monkeypatch):
+    def row(ip):
+        return SimpleNamespace(family=socket.AF_INET, address=ip, netmask="255.255.255.0")
+
+    rows = {"lo0": [row(LOCAL)], "en0": [row(WIFI)], "en17": [row(WIRED)]}
+    stats = {k: SimpleNamespace(isup=True, mtu=1500, speed=0) for k in rows}
+    monkeypatch.setattr(network.psutil, "net_if_addrs", lambda: rows)
+    monkeypatch.setattr(network.psutil, "net_if_stats", lambda: stats)
+    monkeypatch.setattr(network, "_index", lambda device: 3)
+    monkeypatch.setattr(network, "_output", forbidden)
+    monkeypatch.setattr(network, "_mac_wifi", forbidden)
+    monkeypatch.setattr(platform, "platform", lambda: "Fixture")
+    monkeypatch.setattr(socket, "socket", forbidden)
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    monkeypatch.setattr(latency.subprocess, "run", forbidden)
+    monkeypatch.setattr(runner, "Managed", forbidden)
+    return rows, stats
+
+
+def test_native_preview_is_local_only():
+    path = network.native_path(PEER, 5202, WIFI)
+    assert path["source"] == WIFI and path["interface"] == "en0"
+    assert path["destination"] == PEER and path["candidates"] == [PEER]
+    assert network.native_path(LOCAL, 5202, LOCAL)["kind"] == "Loopback"
+    sock = Mock()
+    network.bind_device(sock, "lo0", LOCAL)
+    sock.setsockopt.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "destination,source",
+    [
+        ("host.example", WIFI),
+        ("::1", LOCAL),
+        (LOCAL, "::1"),
+        (PEER, ""),
+        (PEER, "0.0.0.0"),
+        (PEER, "192.0.2.85"),
+        (LOCAL, WIFI),
+        (PEER, LOCAL),
+        (WIFI, WIFI),
+        (WIRED, WIFI),
+        ("192.0.2.0", WIFI),
+        ("192.0.2.255", WIFI),
+        ("255.255.255.255", WIFI),
+        ("224.0.0.1", WIFI),
+        ("0.0.0.0", WIFI),
+    ],
+)
+def test_native_refuses_unsafe_paths(destination, source):
+    with pytest.raises(ValueError):
+        network.native_path(destination, 5202, source)
+
+
+def test_owner_ambiguity_and_source_loss(adapters):
+    rows, stats = adapters
+    rows["en17"] = rows["en0"]
+    with pytest.raises(ValueError, match="exactly one"):
+        network.selected_device(WIFI)
+    stats["en0"].isup = False
+    with pytest.raises(ValueError, match="changed"):
+        network.verify_device(WIFI, "en0")
+    stats["en17"].isup = False
+    with pytest.raises(ValueError):
+        network.verify_device(WIFI, "en17")
+
+
+@pytest.mark.parametrize(
+    "platform,expected",
+    [
+        ("darwin", (socket.IPPROTO_IP, 25, 3)),
+        ("linux", (socket.SOL_SOCKET, 25, b"en0\0")),
+        ("win32", (socket.IPPROTO_IP, 31, b"\0\0\0\3")),
+    ],
+)
+def test_socket_device_scope(monkeypatch, platform, expected):
+    monkeypatch.setattr(network.sys, "platform", platform)
+    if platform == "linux":
+        monkeypatch.setattr(socket, "SO_BINDTODEVICE", 25, raising=False)
+    sock = Mock()
+    network.bind_device(sock, "en0", WIFI)
+    sock.setsockopt.assert_called_once_with(*expected)
+    sock.setsockopt.side_effect = PermissionError()
+    with pytest.raises(PermissionError):
+        network.bind_device(sock, "en0", WIFI)
+
+
+def test_stock_and_latency_hold_precedes_all_io(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "Held")
+    plan = Plan(host=PEER, bind=WIFI)
+    record = runner.run(plan, ENGINE, Event())
+    assert record["warnings"] == ["Held"] and not record["legs"]
+    for fn, args in (
+        (network.inspect_path, (PEER, 5201, WIFI)),
+        (latency._icmp, (["stub"],)),
+        (latency._tcp, (PEER, 1234, WIFI)),
+        (latency.Probe(PEER).start, (0, None, None)),
+    ):
+        with pytest.raises(ValueError, match="Held"):
+            fn(*args)
+
+
+def test_stock_device_scope_and_no_unsupported_fallback(monkeypatch):
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    plan = Plan(host=PEER, bind=WIFI)
+    args = runner.arguments(plan, ENGINE, PEER)
+    index = args.index("-B")
+    assert args[index : index + 4] == ["-B", WIFI, "--bind-dev", "en0"]
+    unsupported = Engine("fake", "fixture", ENGINE.flags - {"--bind-dev"})
+    with pytest.raises(ValueError, match="--bind-dev"):
+        runner.arguments(plan, unsupported, PEER)
+    assert latency._command(PEER, WIFI, "en0")[-5:] == ["-b", "en0", "-S", WIFI, PEER]
+    monkeypatch.setattr(network.sys, "platform", "win32")
+    with pytest.raises(ValueError):
+        runner.arguments(plan, ENGINE, PEER)
+    with pytest.raises(ValueError):
+        latency._command(PEER, WIFI, "en0")
+
+
+def test_stock_scoped_route_and_mismatches(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        network, "interfaces", lambda: [{"name": "en0", "up": True, "addresses": [WIFI]}]
+    )
+    lookup = Mock(return_value="interface: en0")
+    monkeypatch.setattr(network, "_output", lookup)
+    assert network.inspect_path(PEER, 5201, WIFI)["interface"] == "en0"
+    lookup.assert_called_once_with("/sbin/route", "-n", "get", "-inet", "-ifscope", "en0", PEER)
+    for reply in (
+        "",
+        "interface: en17",
+        "interface: en0\nflags: <REJECT>",
+        "interface: en0\ninterface: en17",
+    ):
+        lookup.return_value = reply
+        with pytest.raises(ValueError, match="verify"):
+            network.inspect_path(PEER, 5201, WIFI)
+
+
+def test_mac_automatic_route_is_passive_and_requires_unique_source(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    wired = {"name": "en17", "up": True, "addresses": [WIRED, "2001:db8::49"]}
+    wifi = {"name": "en0", "up": True, "addresses": [WIFI]}
+    monkeypatch.setattr(network, "interfaces", lambda: [wifi, wired])
+    lookup = Mock(return_value="  interface: en17")
+    monkeypatch.setattr(network, "_output", lookup)
+    path = network.inspect_path(PEER, 5201)
+    assert path["source"] == WIRED and path["interface"] == "en17"
+    lookup.assert_called_once_with("/sbin/route", "-n", "get", "-inet", PEER)
+    wired["up"] = False
+    with pytest.raises(ValueError, match="unique source"):
+        network.inspect_path(PEER, 5201)
+    wired["up"] = True
+    wired["addresses"].append("192.0.2.52")
+    with pytest.raises(ValueError, match="unique source"):
+        network.inspect_path(PEER, 5201)
+    record = runner.run(Plan(host=PEER), ENGINE, Event())
+    assert not record["legs"] and record["outcome"] == "invalid"
+    assert network.inspect_path(PEER, 5201, WIRED)["source"] == WIRED
+
+
+def test_mac_automatic_loopback_requires_unique_family(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    local = {"name": "lo0", "up": True, "addresses": [LOCAL, "::1"], "kind": "Loopback"}
+    monkeypatch.setattr(network, "interfaces", lambda: [local])
+    path = network.inspect_path(LOCAL, 5201)
+    assert path["source"] == LOCAL and path["interface"] == "lo0"
+    local["addresses"].append("127.0.0.2")
+    with pytest.raises(ValueError, match="unique source"):
+        network.inspect_path(LOCAL, 5201)
+
+
+def test_mac_refuses_ambiguous_dns_without_a_probe(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_: [(socket.AF_INET, 1, 6, "", (ip, 5201)) for ip in (PEER, "192.0.2.52")],
+    )
+    with pytest.raises(ValueError, match="unique destination"):
+        network.inspect_path("fixture.example", 5201)
+
+
+def test_no_measurement_phase_until_engine_confirms_endpoints(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    plan = Plan(host=PEER, bind=WIFI)
+    proc = Mock(error="", stderr="", truncated=False, stdout="stub")
+    proc.start.return_value = proc
+    proc.poll.return_value = proc.wait.return_value = 1
+
+    def start(args, feed):
+        try:
+            feed(json.dumps(output))
+        except ValueError as exc:
+            proc.error = str(exc)
+        return proc
+
+    monkeypatch.setattr(runner, "Managed", start)
+    for source, expected in (
+        (None, ["setup"]),
+        (WIRED, ["setup"]),
+        (WIFI, ["setup", "measured"]),
+    ):
+        output = {"event": "error", "data": "Operation timed out"}
+        if source:
+            output = {
+                "event": "start",
+                "data": {
+                    "test_start": {"protocol": "TCP"},
+                    "connected": [{"local_host": source, "remote_host": PEER}],
+                },
+            }
+        proc.error = ""
+        record = runner.run(plan, ENGINE, Event())
+        assert [p["name"] for p in record["phases"]] == expected
+        assert record["outcome"] == "invalid"
+
+
+def test_link_loss_stops_active_engine(monkeypatch, adapters):
+    _, stats = adapters
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=clock))
+    proc = Mock(error="", stderr="", truncated=False, stdout="")
+    proc.poll.side_effect = [None, None, 1]
+    proc.wait.return_value = 1
+
+    def start():
+        clock.return_value = 0.6
+        stats["en0"].isup = False
+        return proc
+
+    proc.start.side_effect = start
+    monkeypatch.setattr(runner, "Managed", lambda *_: proc)
+    record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event())
+    proc.stop.assert_called_once()
+    assert record["outcome"] == "invalid"
+    assert any("active interface" in warning for warning in record["warnings"])
+
+
+def test_stock_listener_drops_when_adapter_disappears(monkeypatch, adapters):
+    from flow.server import Server
+
+    listener = Server(
+        Engine("fixture", "fixture", frozenset(("-s", "-B", "-p", "--version4", "-1"))),
+        bind=WIFI,
+    )
+    listener._device = "en0"
+    listener._start = 10
+    monkeypatch.setattr("flow.server.monotonic", lambda: 10.2)
+    adapters[1]["en0"].isup = False
+    child = Mock()
+    child.poll.return_value = None
+    listener._watch(child)
+    child.stop.assert_called_once()
+    assert listener.status()["state"] == "Failed"
+    assert "active interface" in listener.status()["error"]
+
+
+def test_stock_reader_start_failure_does_not_abandon_child(monkeypatch):
+    from flow import process
+
+    fake = Mock()
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(process.subprocess, "Popen", Mock(return_value=fake))
+    monkeypatch.setattr(
+        process.threading.Thread, "start", Mock(side_effect=RuntimeError("no thread"))
+    )
+    with pytest.raises(RuntimeError, match="no thread"):
+        process.Managed(["fixture"]).start()
+    fake.kill.assert_called_once()
+    fake.wait.assert_called_once_with(2)
+    fake.stdout.close.assert_called_once()
+    fake.stderr.close.assert_called_once()
+
+
+def test_stock_watch_start_failure_does_not_abandon_server(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from flow import server
+
+    engine = Engine("fixture", "fixture", frozenset(("-s", "-B", "-p", "--version4", "-1")))
+    listener = server.Server(engine, bind=WIFI)
+    child = Mock()
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(server, "Managed", Mock(return_value=child))
+    monkeypatch.setattr(server.socket, "socket", MagicMock())
+    monkeypatch.setattr(
+        server.socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, 1, 6, "", (WIFI, 5201))]
+    )
+    monkeypatch.setattr(server.Thread, "start", Mock(side_effect=RuntimeError("no thread")))
+    with pytest.raises(RuntimeError, match="no thread"):
+        listener.start()
+    assert listener.status()["state"] == "Failed"
+    child.stop.assert_called_once()
+    listener.stop()

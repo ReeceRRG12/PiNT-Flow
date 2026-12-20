@@ -5,11 +5,14 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 import psutil
+
+from .safety import require_live
 
 
 def _ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -237,11 +240,180 @@ def interfaces() -> list[dict]:
     return result
 
 
-def _route_interface(destination: str) -> str | None:
+def assigned_device(bind: str) -> str:
+    """Require one current owner. Never substitute the default interface."""
+    address = _ip(validate_bind(bind))
+    if getattr(address, "ipv4_mapped", None):
+        raise ValueError("Use a native IPv4 or IPv6 source address.")
+    family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+    stats = psutil.net_if_stats()
+    owners = [
+        name
+        for name, rows in psutil.net_if_addrs().items()
+        if name in stats
+        and stats[name].isup
+        and any(row.family == family and _same(row.address, str(address)) for row in rows)
+    ]
+    if len(owners) != 1:
+        raise ValueError("Select a source address assigned to exactly one active interface.")
+    return owners[0]
+
+
+def selected_device(bind: str) -> str:
+    """Native transfers require an explicitly assigned IPv4 address, even on loopback."""
+    if not isinstance(bind, str) or not bind or ":" in bind:
+        raise ValueError("Select an explicit local IPv4 address.")
+    return assigned_device(bind)
+
+
+def stock_device(bind: str) -> str:
+    """Only request stock device binding on platforms with a known implementation."""
+    if not bind or _ip(bind).is_loopback:
+        return ""
+    if sys.platform != "darwin" and not sys.platform.startswith("linux"):
+        raise ValueError(
+            "iPerf3 cannot enforce this interface here. Select Automatic route or use native mode."
+        )
+    return assigned_device(bind)
+
+
+def verify_device(bind: str, device: str) -> None:
+    if assigned_device(bind) != device:
+        raise ValueError("The selected source changed interface. Stopping the test.")
+
+
+def bind_device(sock: socket.socket, device: str, bind: str) -> None:
+    """Apply per-socket interface selection before the caller binds the source address."""
+    verify_device(bind, device)
+    ip = _ip(bind)
+    if ip.is_loopback:
+        return
+    if sys.platform.startswith("linux"):
+        sock.setsockopt(
+            socket.SOL_SOCKET, getattr(socket, "SO_BINDTODEVICE", 25), device.encode() + b"\0"
+        )
+        return
+    index = _index(device)
+    if not index:
+        raise ValueError("The selected interface has no usable index.")
+    v6 = ip.version == 6
+    level = socket.IPPROTO_IPV6 if v6 else socket.IPPROTO_IP
+    if sys.platform == "darwin":
+        # Darwin netinet/{in,in6}.h. Python does not always export these options.
+        option = (
+            getattr(socket, "IPV6_BOUND_IF", 125) if v6 else getattr(socket, "IP_BOUND_IF", 25)
+        )
+        sock.setsockopt(level, option, index)
+    elif sys.platform == "win32":
+        # Winsock expects IPv4 IP_UNICAST_IF in network order, IPv6 in host order.
+        option = getattr(socket, "IPV6_UNICAST_IF" if v6 else "IP_UNICAST_IF", 31)
+        sock.setsockopt(level, option, index if v6 else struct.pack("!I", index))
+    else:
+        raise ValueError("This platform cannot enforce the selected network interface.")
+
+
+def verify_native_scope(sock: socket.socket, device: str, bind: str) -> None:
+    """Read back the IPv4 interface selection on the connected or accepted socket."""
+    verify_device(bind, device)
+    if _ip(bind).is_loopback:
+        return
+    if sys.platform.startswith("linux"):
+        selected = sock.getsockopt(
+            socket.SOL_SOCKET, getattr(socket, "SO_BINDTODEVICE", 25), 256
+        )
+        matches = selected.rstrip(b"\0") == device.encode()
+    elif sys.platform == "darwin":
+        selected = sock.getsockopt(socket.IPPROTO_IP, getattr(socket, "IP_BOUND_IF", 25))
+        matches = bool(selected) and selected == _index(device)
+    elif sys.platform == "win32":
+        raw = sock.getsockopt(socket.IPPROTO_IP, getattr(socket, "IP_UNICAST_IF", 31), 4)
+        index = _index(device)
+        matches = bool(index) and raw == struct.pack("!I", index)
+    else:
+        matches = False
+    if not matches:
+        raise ValueError("The socket did not retain the selected network interface.")
+
+
+def _check_endpoints(source: str, destination: str) -> None:
+    local, peer = _ip(source), _ip(destination)
+    if getattr(peer, "ipv4_mapped", None):
+        peer = peer.ipv4_mapped
+    if peer.version == 4 and (peer.is_reserved or peer.packed[0] == 0):
+        raise ValueError("Choose a unicast IPv4 host address.")
+    if local.is_loopback != peer.is_loopback:
+        raise ValueError("Use loopback at both ends or select two non-loopback addresses.")
+    if peer.is_loopback:
+        return
+    family = socket.AF_INET if peer.version == 4 else socket.AF_INET6
+    for rows in psutil.net_if_addrs().values():
+        for row in rows:
+            if row.family != family:
+                continue
+            if _same(row.address, str(peer)):
+                raise ValueError(
+                    "The destination is this computer. Use loopback for a local test."
+                )
+            if peer.version == 4:
+                if getattr(row, "broadcast", None) == str(peer):
+                    raise ValueError("A broadcast address cannot be used as a destination.")
+                if getattr(row, "netmask", None):
+                    subnet = ipaddress.IPv4Network((row.address, row.netmask), strict=False)
+                    if subnet.prefixlen < 31 and peer in (
+                        subnet.network_address,
+                        subnet.broadcast_address,
+                    ):
+                        raise ValueError(
+                            "Choose a host address. Network and broadcast addresses are unavailable."
+                        )
+
+
+def native_path(host: str, port: int, bind: str) -> dict:
+    """Offline preview. Never open a socket or resolve a hostname to check a native path."""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Port must be between 1 and 65535.")
+    if not isinstance(host, str) or ":" in host:
+        raise ValueError("Enter a numeric IPv4 destination.")
+    destination = validate_bind(host)
+    device = selected_device(bind)
+    _check_endpoints(bind, destination)
+    stats = psutil.net_if_stats().get(device)
+    if not stats or not stats.isup:
+        raise ValueError("The selected interface is no longer active.")
+    loopback = _ip(bind).is_loopback
+    kind = "Loopback" if loopback else _kind(device, {}, {})
+    warning = (
+        "Loopback measures this host and bypasses the physical network."
+        if loopback
+        else "Local interface selected. Server reachability has not been tested."
+    )
+    return {
+        "host": host,
+        "port": port,
+        "bind": bind,
+        "source": bind,
+        "destination": destination,
+        "candidates": [destination],
+        "interface": device,
+        "family": "IPv4",
+        "kind": kind,
+        "mtu": stats.mtu,
+        "speed_mbps": (stats.speed or None) if kind == "Ethernet" else None,
+        "phy_mbps": None,
+        "wifi": {},
+        "warnings": [warning],
+    }
+
+
+def _route_interface(destination: str, device: str = "") -> str | None:
     if sys.platform == "darwin":
         family = "-inet6" if ":" in destination else "-inet"
-        line = _output("/sbin/route", "-n", "get", family, destination)
-        match = re.search(r"interface:\s*(\S+)", line)
+        scope = ["-ifscope", device] if device else []
+        line = _output("/sbin/route", "-n", "get", family, *scope, destination)
+        if re.search(r"\b(REJECT|BLACKHOLE)\b", line):
+            return None
+        names = re.findall(r"(?m)^\s*interface:[ \t]*(\S+)", line)
+        return names[0] if len(names) == 1 else None
     elif sys.platform.startswith("linux"):
         exe = next(
             (
@@ -253,7 +425,8 @@ def _route_interface(destination: str) -> str | None:
         )
         if not exe:
             return None
-        match = re.search(r"\bdev\s+(\S+)", _output(exe, "route", "get", destination))
+        scope = ["oif", device] if device else []
+        match = re.search(r"\bdev\s+(\S+)", _output(exe, "route", "get", destination, *scope))
     else:
         return None
     return match.group(1) if match else None
@@ -274,46 +447,125 @@ def _same(first: str, second: str) -> bool:
         return False
 
 
-def inspect_path(host: str, port: int, bind: str = "") -> dict:
-    """Choose the first routable DNS candidate and return it for pinning in the engine."""
-    host = validate_host(host)
-    if type(port) is not int or not 1 <= port <= 65535:
-        raise ValueError("Port must be between 1 and 65535.")
-    family = socket.AF_UNSPEC
-    if bind != "":
-        bind = validate_bind(bind)
-        family = socket.AF_INET6 if ":" in bind else socket.AF_INET
-    resolved = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
-    candidates = {_scoped(addr): (af, addr) for af, _, _, _, addr in resolved}
-    warnings = []
-    if len(candidates) > 1:
-        warnings.append("Multiple destination addresses. The selected address is shown.")
+def _mac_source(
+    destination: str, bind: str, device: str, adapters: list[dict]
+) -> tuple[str, str]:
+    """Use the local route table and current addresses. Never connect a probe socket."""
+    peer = _ip(destination)
+    if peer.is_loopback:
+        route = device
+    else:
+        route = (
+            _route_interface(destination, device) if device else _route_interface(destination)
+        )
+        if not route or (device and route != device):
+            raise ValueError("Cannot verify the route through the selected interface.")
+    matches = []
+    for adapter in adapters:
+        if not adapter.get("up") or (route and adapter["name"] != route):
+            continue
+        if peer.version == 6 and peer.scope_id and int(peer.scope_id) != adapter.get("index"):
+            continue
+        for address in adapter["addresses"]:
+            if (":" in address) != (peer.version == 6):
+                continue
+            if bind and not _same(address, bind):
+                continue
+            ip = _ip(address)
+            if (
+                ip.is_loopback == peer.is_loopback
+                and ip.is_link_local == peer.is_link_local
+                and not ip.is_unspecified
+            ):
+                matches.append((address, adapter["name"]))
+    if len(matches) != 1:
+        raise ValueError(
+            "Cannot verify a unique source on this route. Select an active source address."
+        )
+    source, route = matches[0]
+    verify_device(source, route)
+    _check_endpoints(source, destination)
+    return source, route
+
+
+def _socket_source(candidates, bind, device):
+    """Other platforms use a device-scoped kernel source query without a payload."""
     error = None
     for destination, (af, addr) in candidates.items():
         try:
             # UDP connect asks the kernel to choose a source. No payload or handshake.
             with socket.socket(af, socket.SOCK_DGRAM) as probe:
                 if bind:
+                    bind_device(probe, device, bind)
                     probe.bind((bind, 0))
                 probe.connect(addr)
                 source = _scoped(probe.getsockname())
-            break
+                if bind and not _same(bind, source):
+                    raise ValueError("The route did not use the selected source address.")
+                _check_endpoints(source, destination)
+            return destination, source
         except OSError as exc:
             error = exc
-    else:
-        raise OSError(
-            f"No usable route from the selected source. {error or 'No addresses found.'}"
-        ) from error
+    raise OSError(
+        f"No usable route from the selected source. {error or 'No addresses found.'}"
+    ) from error
 
-    adapters = interfaces()
+
+def inspect_path(host: str, port: int, bind: str = "") -> dict:
+    """Choose a destination and source for the stock engine and independent probes."""
+    host = validate_host(host)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Port must be between 1 and 65535.")
+    require_live()
+    family = socket.AF_UNSPEC
+    device = ""
+    if bind != "":
+        bind = validate_bind(bind)
+        family = socket.AF_INET6 if ":" in bind else socket.AF_INET
+        device = assigned_device(bind)
+
+    mac = sys.platform == "darwin"
+    if mac and (":" in host or re.fullmatch(r"[.0-9]+", host)):
+        candidates = [host]
+    else:
+        resolved = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
+        sockets = {_scoped(addr): (af, addr) for af, _, _, _, addr in resolved}
+        candidates = list(sockets)
+    warnings = []
+    if len(candidates) > 1:
+        warnings.append("Multiple destination addresses. The selected address is shown.")
+    if mac:
+        if len(candidates) != 1:
+            raise ValueError("Cannot verify a unique destination. Enter a numeric IP address.")
+        adapters = interfaces()
+        destination = candidates[0]
+        source, route = _mac_source(destination, bind, device, adapters)
+    else:
+        destination, source = _socket_source(sockets, bind, device)
+        adapters = interfaces()
+        scoped = device and not _ip(bind).is_loopback
+        route = (
+            _route_interface(destination, device) if scoped else _route_interface(destination)
+        )
+
     owners = [row for row in adapters if any(_same(source, ip) for ip in row["addresses"])]
-    route = _route_interface(destination)
     predicted = next((row for row in adapters if row["name"] == route), None)
     if bind:
-        warnings.append("Binding a source address cannot guarantee a physical path.")
+        verify_device(bind, device)
+        if (
+            len(owners) != 1
+            or owners[0]["name"] != device
+            or not owners[0]["up"]
+            or (route and route != device)
+        ):
+            raise ValueError("Cannot verify the route through the selected interface.")
+        predicted = owners[0]
+        warnings.append(
+            f"Binding to {source} on {device}. Server reachability has not been tested."
+        )
     if route and owners and predicted not in owners:
         warnings.append("The predicted route differs from the source interface.")
-    if not route and len(owners) == 1:
+    if not bind and not route and len(owners) == 1:
         predicted = owners[0]
         warnings.append("Interface inferred from source address. Route unconfirmed.")
     if not predicted:
@@ -338,7 +590,7 @@ def inspect_path(host: str, port: int, bind: str = "") -> dict:
         "bind": bind,
         "source": source,
         "destination": destination,
-        "candidates": list(candidates),
+        "candidates": candidates,
         "interface": adapter.get("name") or route or "Unknown",
         "family": f"IPv{ip.version}",
         "kind": kind,

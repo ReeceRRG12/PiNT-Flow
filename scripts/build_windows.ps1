@@ -20,7 +20,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Version lookup failed' }
 $setup = (Resolve-Path "dist\PiNT-Flow-$version-Windows-x64.exe").Path
 Get-FileHash -Algorithm SHA256 $setup
 if (-not $SmokeTest) { return }
-if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use a disposable runner for this installation test' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Use a GitHub-hosted Windows runner for this installation test'
+}
+# Exercise the installed Python package independently of the bundled iPerf3 binary.
+python -I -B scripts/check_native_hosted.py
+if ($LASTEXITCODE -ne 0) { throw 'Native TCP loopback checks failed' }
 $testRoot = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
 $install = Join-Path $testRoot 'PiNT Flow'
 $env:FLOW_HOME = Join-Path $testRoot 'State'

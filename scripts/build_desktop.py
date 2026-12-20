@@ -111,4 +111,15 @@ if __name__ == "__main__":
             ["plutil", "-replace", "CFBundleShortVersionString", "-string", VERSION, plist],
             check=True,
         )
+        subprocess.run(
+            [
+                "plutil",
+                "-replace",
+                "NSLocalNetworkUsageDescription",
+                "-string",
+                "PiNT Flow connects to the test peer you select or accepts a test you start on your local network.",
+                plist,
+            ],
+            check=True,
+        )
         subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flow.engine import discover  # noqa: E402
 from flow.model import Plan  # noqa: E402
 from flow.runner import run  # noqa: E402
+from flow.safety import require_live  # noqa: E402
 from flow.server import Server  # noqa: E402
 
 HOST = "127.0.0.1"
@@ -47,6 +48,7 @@ def transfer(engine, port, protocol, direction):
 
 
 def check(path):
+    require_live()
     # Resolve the installed layout as the frozen app does, without a custom path.
     with (
         patch.object(sys, "frozen", True, create=True),

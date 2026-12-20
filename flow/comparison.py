@@ -38,6 +38,10 @@ def _reasons(a, b):
         yield "Only completed tests can be compared."
     if (a.get("source") == "simulated") != (b.get("source") == "simulated"):
         yield "Simulation and measured data cannot be compared."
+    if a.get("engine") != b.get("engine") and any(
+        str(r.get("engine", "")).startswith("PiNT Flow TCP/") for r in (a, b)
+    ):
+        yield "The native measurement engines or protocols differ."
     left, right = a.get("config") or {}, b.get("config") or {}
     for key in ("protocol", "direction", "duration", "warmup"):
         if left.get(key) is None or right.get(key) is None:

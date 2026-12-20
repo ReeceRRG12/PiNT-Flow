@@ -1,6 +1,8 @@
+import sys
 import threading
 import time
 from dataclasses import asdict, replace
+from ipaddress import ip_address
 from statistics import median
 from uuid import NAMESPACE_URL, uuid5
 
@@ -16,20 +18,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import native
 from .chart import Timeline
 from .engine import command
 from .model import Plan
-from .network import inspect_path, interfaces
+from .network import inspect_path, interfaces, native_path
 from .profiles import DEFAULTS
 from .runner import arguments, run
+from .safety import OFFLINE_NOTICE
 from .widgets import Task, button, combo, field, label, panel, row, spin
 
 
-def path_text(d):
+def path_text(d, sources=None):
+    kind = d["kind"]
+    if sources and kind == "Unknown":
+        kind = sources.get((d["interface"], d["source"])) or kind
     return (
-        f"{d['interface']}  ·  {d['kind']}  ·  {d['family']}     {d['source']}  →  {d['destination']}\n"
+        f"{d['interface']}  ·  {kind}  ·  {d['family']}     {d['source']}  →  {d['destination']}\n"
         + "  ".join(d["warnings"])
     )
+
+
+def permission_hint(host):
+    if sys.platform != "darwin" or host.rstrip(".").casefold() == "localhost":
+        return ""
+    try:
+        address = ip_address(host)
+    except ValueError:
+        pass  # Keep hostnames unresolved during setup.
+    else:
+        if (getattr(address, "ipv4_mapped", None) or address).is_loopback:
+            return ""
+    return "\nmacOS may require Local Network access. Check System Settings → Privacy & Security → Local Network."
 
 
 def fmt(v):
@@ -95,27 +115,37 @@ class Client(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
         self.host = QLineEdit("127.0.0.1")
-        self.port = spin(1, 65535, 5201)
-        self.bind = combo(["Automatic route"])
+        self.port = spin(1, 65535, native.PORT)
+        self.bind = combo([])
         self.bind.setMinimumWidth(164)
         self.bind.setSizeAdjustPolicy(
             self.bind.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        for nic in interfaces():
-            if nic["up"]:
-                for addr in nic["addresses"]:
-                    self.bind.addItem(f"{nic['name']}  ·  {addr}", addr)
+        self.sources = {
+            (nic["name"], addr): nic.get("kind")
+            for nic in interfaces()
+            if nic["up"]
+            for addr in nic["addresses"]
+        }
         self.setup, self.form = panel()
+        self.transport = combo([native.NAME, "iPerf3"])
+        self.transport.setAccessibleName("Client engine")
         self.saved = window.store.profiles()
         self.profile = combo(list(DEFAULTS) + [k for k in self.saved if k not in DEFAULTS])
         self.profile.setMaximumWidth(220)
         self.profile.setAccessibleName("Test profile")
         self.start = button("Start test", self.begin, "primary")
+        self.demo = button("Run simulation", self.simulate, "primary" if OFFLINE_NOTICE else "")
+        self.demo.setToolTip(
+            "Offline example, 1 Mbps for two seconds each way. No history entry."
+        )
         self.stop = button("Stop", self.cancel.set)
         self.stop.setEnabled(False)
         self.advance = button("Advanced", lambda: None)
         self.advance.setCheckable(True)
-        self.header = row(label("Test setup", "subtitle"), None, self.profile, self.advance)
+        self.header = row(
+            label("Test setup", "subtitle"), None, self.transport, self.profile, self.advance
+        )
         self.form.addLayout(self.header)
         self.form.addLayout(
             row(
@@ -126,7 +156,7 @@ class Client(QWidget):
         )
         self.inspect_button = button("Check path", self.inspect)
         self.inspect_button.setMaximumWidth(125)
-        self.path = label("Check the route to preview this path.", "muted", True)
+        self.path = label("", "muted", True)
         self.form.addLayout(row(self.path, self.inspect_button))
         self.advanced = QWidget()
         grid = QGridLayout(self.advanced)
@@ -139,6 +169,40 @@ class Client(QWidget):
             "download": "Download",
             "bidir": "Both simultaneously",
         }
+        self.native_box = QWidget()
+        options = QVBoxLayout(self.native_box)
+        options.setContentsMargins(0, 0, 0, 0)
+        self.native_direction = combo([])
+        for key in ("sequential", "upload", "download"):
+            self.native_direction.addItem(self.dir_map[key], key)
+        self.native_duration = spin(1, 10, 2, " s")
+        self.native_rate = spin(0.1, 100.0, 1.0, " Mbps")
+        self.native_rate.setDecimals(6)
+        self.native_rate.setSingleStep(0.1)
+        self.invite = QLineEdit()
+        self.invite.setEchoMode(QLineEdit.Password)
+        self.invite.setPlaceholderText("Paste the one-use invitation from Server")
+        if OFFLINE_NOTICE:
+            self.invite.setEnabled(False)
+            self.invite.setPlaceholderText("Live invitations are disabled in offline mode")
+        options.addLayout(
+            row(
+                field("Direction", self.native_direction),
+                field("Time per direction", self.native_duration),
+                field("Rate limit", self.native_rate),
+            )
+        )
+        options.addLayout(field("Private invitation", self.invite))
+        options.addWidget(
+            label(
+                "Choose the server’s IPv4 address and your local source. "
+                "Use one TCP stream and stay within the server limits. "
+                "For stock servers or UDP, select iPerf3.",
+                "muted",
+                True,
+            )
+        )
+        self.form.addWidget(self.native_box)
         self.controls = {
             "protocol": ("Protocol", combo(["TCP", "UDP"])),
             "direction": ("Client direction", combo(list(self.dir_map.values()))),
@@ -169,7 +233,8 @@ class Client(QWidget):
             signal.connect(self.preview)
         self.controls["probe_port"][1].setSpecialValueText("ICMP")
         self.controls["rate"][1].setSpecialValueText("Saturate TCP")
-        self.controls["rate"][1].setDecimals(3)
+        # A positive rate as low as 1 bit/s must never round down to uncapped TCP.
+        self.controls["rate"][1].setDecimals(6)
         self.controls["dscp"][1].setSpecialValueText("Off")
         self.commands = QPlainTextEdit()
         self.commands.setReadOnly(True)
@@ -210,14 +275,10 @@ class Client(QWidget):
         self.form.addWidget(self.estimate)
         layout.addWidget(self.setup)
         w, self.results = panel()
-        self.state = label("Ready", "subtitle")
-        self.result = label("Awaiting first test", "metric", True)
-        self.detail = label(
-            "Final results favour receiver goodput. Dashed traces are sender observations.",
-            "muted",
-            True,
-        )
-        self.results.addLayout(row(self.state, None, self.stop, self.start))
+        self.state = label("", "subtitle")
+        self.result = label("", "metric", True)
+        self.detail = label("", "muted", True)
+        self.results.addLayout(row(self.state, None, self.demo, self.stop, self.start))
         self.results.addWidget(self.result)
         self.chart = Timeline()
         self.results.addWidget(self.chart)
@@ -225,19 +286,76 @@ class Client(QWidget):
         layout.addWidget(w)
         layout.addStretch()
         self.profile.currentTextChanged.connect(self.select_profile)
-        self.select_profile(self.profile.currentText())
-        self.inspect()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
+        self.transport.currentIndexChanged.connect(self._switch)
+        self.native_direction.currentIndexChanged.connect(self.preview)
+        self.native_duration.valueChanged.connect(self.preview)
+        self.native_rate.valueChanged.connect(self.preview)
+        self.start.setEnabled(not OFFLINE_NOTICE)
+        if OFFLINE_NOTICE:
+            self.start.setToolTip(OFFLINE_NOTICE)
+        self._switch()
         for sig in (
             self.host.textChanged,
             self.port.valueChanged,
             self.bind.currentIndexChanged,
         ):
             sig.connect(self.changed)
-        self.preview()
+
+    @property
+    def is_native(self):
+        return self.transport.currentIndex() == 0
+
+    def _switch(self):
+        use_native = self.is_native
+        self.invite.setText("")
+        self.chart.clear()
+        self.state.setText("Offline" if OFFLINE_NOTICE else "Ready")
+        self.result.setText("Awaiting first test")
+        self.detail.setText(
+            "Run a fixed offline example at 1 Mbps for two seconds each way."
+            if use_native
+            else "Receiver rates take priority. Dashed traces show sender observations."
+        )
+        self.native_box.setVisible(use_native)
+        self.demo.setVisible(use_native)
+        self.advance.setChecked(False)
+        self.advance.setVisible(not use_native)
+        self.profile.setVisible(not use_native)
+        self.inspect_button.setEnabled(use_native or not OFFLINE_NOTICE)
+        self.inspect_button.setText("Check source" if use_native else "Check path")
+        self.bind.blockSignals(True)
+        self.bind.clear()
+        if not use_native:
+            self.bind.addItem("Automatic route")
+        for (name, addr), kind in self.sources.items():
+            if use_native and ":" in addr:
+                continue
+            device = f"{name} ({kind})" if kind and kind not in ("Unknown", name) else name
+            self.bind.addItem(f"{device}  ·  {addr}", addr)
+        if use_native:
+            if self.bind.findData("127.0.0.1") < 0:
+                self.bind.insertItem(0, "Loopback  ·  127.0.0.1", "127.0.0.1")
+            self.bind.setCurrentIndex(self.bind.findData("127.0.0.1"))
+        self.bind.blockSignals(False)
+        self.port.setValue(native.PORT if use_native else 5201)
+        if not use_native:
+            self.select_profile(self.profile.currentText())
+        focus = [self.transport, self.profile, self.advance, self.host, self.port, self.bind]
+        focus.append(self.inspect_button)
+        if use_native:
+            focus.extend(
+                (self.native_direction, self.native_duration, self.native_rate, self.invite)
+            )
+        focus.extend((self.demo, self.start, self.stop))
+        for first, second in zip(focus, focus[1:]):
+            QWidget.setTabOrder(first, second)
+        self.changed()
 
     def select_profile(self, name):
+        if self.is_native:
+            return
         if name in self.saved:
             p = self.saved[name]
         else:
@@ -255,6 +373,8 @@ class Client(QWidget):
         self.window.notice("Review destination and probe target before starting.")
 
     def save_profile(self, duplicate):
+        if self.is_native:
+            return
         name = self.profile.currentText()
         if duplicate:
             name, ok = QInputDialog.getText(
@@ -278,10 +398,25 @@ class Client(QWidget):
             self.window.notice(str(exc))
 
     def changed(self, *_):
-        self.path.setText("Path changed. Check the route before testing.")
+        self.invite.setText("")
+        self.bind.setToolTip(self.bind.currentText())
+        self.path.setText(
+            "Check the selected local source without contacting the server."
+            if self.is_native
+            else "Check the route before testing."
+        )
         self.preview()
 
     def plan(self):
+        if self.is_native:
+            return Plan(
+                host=self.host.text().strip(),
+                port=self.port.value(),
+                bind=self.bind.currentData() or "",
+                direction=self.native_direction.currentData(),
+                duration=self.native_duration.value(),
+                rate=self.native_rate.value(),
+            )
         settings = {}
         for k, (_, w) in self.controls.items():
             if k == "protocol":
@@ -301,28 +436,40 @@ class Client(QWidget):
         )
 
     def apply(self, plan):
+        if self.is_native:
+            native.validate_plan(plan)
+            if plan.timeout != Plan.timeout:
+                raise ValueError("The native desktop client uses a five-second timeout.")
+            self.invite.setText("")
         self.host.setText(plan.host)
         self.port.setValue(plan.port)
         index = self.bind.findData(plan.bind) if plan.bind else 0
         self.bind.setCurrentIndex(max(index, 0))
-        for k, v in asdict(plan).items():
-            if k not in self.controls:
-                continue
-            w = self.controls[k][1]
-            if k == "direction":
-                w.setCurrentText(self.dir_map[v])
-            elif k == "protocol":
-                w.setCurrentText(v)
-            elif k == "probe":
-                w.setText(v)
-            else:
-                w.setValue(v)
+        if self.is_native:
+            self.native_direction.setCurrentIndex(
+                self.native_direction.findData(plan.direction)
+            )
+            self.native_duration.setValue(plan.duration)
+            self.native_rate.setValue(plan.rate)
+        else:
+            for k, v in asdict(plan).items():
+                if k not in self.controls:
+                    continue
+                w = self.controls[k][1]
+                if k == "direction":
+                    w.setCurrentText(self.dir_map[v])
+                elif k == "protocol":
+                    w.setCurrentText(v)
+                elif k == "probe":
+                    w.setText(v)
+                else:
+                    w.setValue(v)
         if index < 0:
+            self.bind.addItem(f"Unavailable · {plan.bind}", plan.bind)
+            self.bind.setCurrentIndex(self.bind.count() - 1)
             self.path.setText(
                 "Saved interface unavailable. Select an assigned address before starting."
             )
-            self.bind.addItem(f"Unavailable · {plan.bind}", plan.bind)
-            self.bind.setCurrentIndex(self.bind.count() - 1)
         self.preview()
 
     def preview(self, *_):
@@ -330,6 +477,8 @@ class Client(QWidget):
         self.controls["payload"][1].setEnabled(p.protocol == "UDP")
         try:
             p.validate()
+            if self.is_native:
+                native.validate_plan(p)
             timing = f"{p.estimate} s estimated  ·  1 client  ·  {p.protocol}  ·  {self.dir_map[p.direction]}"
             load = (
                 f"{p.per_stream / 1e6:g} Mbps per stream  ·  {p.load:g} Mbps total  ·  ~{p.load * (p.duration + p.warmup) * len(p.legs) * p.repetitions / 8:g} MB"
@@ -337,12 +486,14 @@ class Client(QWidget):
                 else "Uncapped TCP may saturate this path."
             )
             probe = f"  ·  Probe {p.probe} ({p.probe_port or 'ICMP'})" if p.probe else ""
-            self.estimate.setText(f"{timing}\n{load}{probe}")
+            self.estimate.setText(f"{timing}\n{load}{probe}{permission_hint(p.host)}")
+            if self.is_native:
+                return
             engine = self.window.engine
             self.commands.setPlainText(
                 "\n".join(command(arguments(p, engine, p.host, d)) for d in p.legs)
                 if engine
-                else "Select iPerf3 in Settings."
+                else "Check iPerf3 in Settings to preview the commands."
             )
         except ValueError as e:
             self.estimate.setText(str(e))
@@ -351,29 +502,81 @@ class Client(QWidget):
     def inspect(self):
         if self.check and self.check.thread.is_alive():
             return
+        if OFFLINE_NOTICE and not self.is_native:
+            self.window.notice(OFFLINE_NOTICE)
+            return
         p = self.plan()
-        self.path.setText("Checking route…")
+        use_native = self.is_native
+        if use_native:
+            try:
+                native.validate_plan(p)
+            except ValueError as exc:
+                self.path.setText(str(exc))
+                return
+        inspect = native_path if use_native else inspect_path
+        self.path.setText("Checking local source…" if self.is_native else "Checking route…")
 
         def finish(text):
-            if self.plan() == p:
+            if self.plan() == p and self.is_native == use_native:
                 self.path.setText(text)
 
+        sources = self.sources if use_native else None
         self.check = Task(self).start(
-            lambda _: path_text(inspect_path(p.host, p.port, p.bind)), finish, finish
+            lambda _: path_text(inspect(p.host, p.port, p.bind), sources), finish, finish
         )
 
+    def _prepare(self, phase, detail):
+        self.cancel.clear()
+        self.start.setEnabled(False)
+        self.demo.setEnabled(False)
+        self.setup.setEnabled(False)
+        self.advance.setChecked(False)
+        self.stop.setEnabled(True)
+        self.stop.setFocus()
+        self.phase = phase
+        self.state.setText(phase)
+        self.result.setText("Throughput pending")
+        self.detail.setText(detail)
+        self.chart.clear()
+        self.origin = time.monotonic()
+        self.timer.start(200)
+
+    def simulate(self):
+        from .simulation import simulate
+
+        def failed(message):
+            self.fail(message)
+            self.state.setText("Simulation failed")
+
+        self._prepare("Simulating", "Offline example at 1 Mbps for two seconds each way.")
+        self.job = Task(self).start(lambda _: simulate(cancel=self.cancel), self.finish, failed)
+
     def begin(self):
-        engine = self.window.engine
-        if not engine:
+        if OFFLINE_NOTICE:
+            self.window.notice(OFFLINE_NOTICE)
+            return
+        use_native = self.is_native
+        engine = None if use_native else self.window.stock_engine()
+        if not use_native and not engine:
             self.fail("Select a trusted iPerf3 executable in Settings.")
             return
         p = self.plan()
+        invite = self.invite.text().strip() if use_native else ""
         try:
             p.validate()
             if self.bind.currentText().startswith("Unavailable"):
                 raise ValueError("Select an available interface")
-            for d in p.legs:
-                arguments(p, engine, p.host, d)
+            if use_native:
+                native.validate_plan(p)
+                try:
+                    native.validate_invite(invite)
+                except ValueError:
+                    self.fail("Paste a valid one-use invitation from Server.")
+                    self.invite.setFocus()
+                    return
+            else:
+                for d in p.legs:
+                    arguments(p, engine, p.host, d)
         except ValueError as e:
             self.fail(str(e))
             return
@@ -389,32 +592,28 @@ class Client(QWidget):
                 != QMessageBox.Yes
             ):
                 return
-        self.cancel.clear()
-        self.start.setEnabled(False)
-        self.setup.setEnabled(False)
-        self.advance.setChecked(False)
-        self.stop.setEnabled(True)
-        self.phase = "Preparing"
-        self.state.setText(self.phase)
-        self.result.setText("Throughput pending")
-        self.detail.setText(
+        self.invite.setText("")
+        self._prepare(
+            "Preparing",
             "Waiting for engine results."
-            if engine.supports("--json-stream")
-            else "Final JSON only. Throughput pending until the leg ends."
+            if use_native or engine.supports("--json-stream")
+            else "Final JSON only. Throughput pending until the leg ends.",
         )
-        self.chart.clear()
-        self.origin = time.monotonic()
-        self.timer.start(200)
         metadata = dict(
-            profile=self.profile.currentText(),
-            label=self.label_input.text(),
-            notes=self.notes.text(),
-            beacon_code=self.code.text().strip(),
+            profile=native.NAME if use_native else self.profile.currentText(),
+            label="" if use_native else self.label_input.text(),
+            notes="" if use_native else self.notes.text(),
+            beacon_code="" if use_native else self.code.text().strip(),
         )
         store = self.window.store
 
         def measure(emit):
-            record = run(p, engine, self.cancel, emit, endpoint_id=store.endpoint)
+            if use_native:
+                record = native.run_native(
+                    p, invite, self.cancel, emit, endpoint_id=store.endpoint
+                )
+            else:
+                record = run(p, engine, self.cancel, emit, endpoint_id=store.endpoint)
             record.update(metadata)
             if metadata["beacon_code"]:
                 record["experiment_id"] = str(
@@ -440,7 +639,7 @@ class Client(QWidget):
 
     def event_data(self, key, data):
         if key == "path":
-            self.path.setText(path_text(data))
+            self.path.setText(path_text(data, self.sources if self.is_native else None))
         elif key == "phase":
             self.phase = data["name"].title()
             self.chart.phase(data["name"], data["at"])
@@ -457,7 +656,8 @@ class Client(QWidget):
 
     def unlock(self):
         self.timer.stop()
-        self.start.setEnabled(True)
+        self.start.setEnabled(not OFFLINE_NOTICE)
+        self.demo.setEnabled(True)
         self.stop.setEnabled(False)
         self.setup.setEnabled(True)
 
@@ -473,4 +673,16 @@ class Client(QWidget):
         self.chart.elapsed(r["elapsed"])
         self.state.setText(r["outcome"].title())
         self.result.setText(results_text(r))
+        if r["source"] == "simulated":
+            for point in r["intervals"]:
+                self.chart.point(point)
+            outcome = r["outcome"]
+            if outcome != "simulated":
+                self.state.setText(
+                    "Simulation stopped" if outcome == "cancelled" else f"Simulation {outcome}"
+                )
+            self.detail.setText(
+                "Fixed offline example. No network traffic or history entry.\n" + detail_text(r)
+            )
+            return
         self.detail.setText(detail_text(r))

@@ -16,10 +16,13 @@ from flow.desktop import Window
 from flow.endpoint import Endpoint
 from flow.model import Plan
 from flow.pilot import LOOP, free_ports
+from flow.safety import OFFLINE_NOTICE
 from flow.storage import Store
 
 
 def test_desktop_controller_join_clients(tmp_path, monkeypatch):
+    if OFFLINE_NOTICE:
+        pytest.skip(OFFLINE_NOTICE)
     path = os.environ.get("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Set FLOW_TEST_ENGINE for the managed desktop loopback test")
@@ -44,6 +47,8 @@ def test_desktop_controller_join_clients(tmp_path, monkeypatch):
             window = Window(path)
             cleanup.callback(window.close)
             window.show()
+            window.client.transport.setCurrentText("iPerf3")
+            window.stock_engine()
             window.client.apply(plan)
             assert window.client.plan() == plan
             next(b for b in window.group.buttons() if b.text() == "Controller").click()

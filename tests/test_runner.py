@@ -12,7 +12,7 @@ from flow.server import Server
 
 
 @pytest.fixture
-def live():
+def live(live_io):
     path = os.getenv("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Set FLOW_TEST_ENGINE")

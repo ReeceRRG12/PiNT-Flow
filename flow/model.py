@@ -118,12 +118,12 @@ def revision(plan):
     )
 
 
-def new_run(plan: Plan, engine):
+def new_run(plan: Plan, engine, *, simulated=False):
     group = str(uuid4())
     return dict(
         schema="network.run/1",
         id=str(uuid4()),
-        source="live",
+        source="simulated" if simulated else "live",
         experiment_id=group,
         group_id=group,
         endpoint_id=str(uuid4()),
@@ -134,11 +134,11 @@ def new_run(plan: Plan, engine):
         beacon_code="",
         clock={"method": "local", "offset_ms": None, "uncertainty_ms": None, "samples": 0},
         app=VERSION,
-        os=platform.platform(),
-        host=socket.gethostname(),
+        os="In memory" if simulated else platform.platform(),
+        host="Simulation" if simulated else socket.gethostname(),
         role="client",
         started=utc(),
-        engine=engine.version,
+        engine=engine if isinstance(engine, str) else engine.version,
         config=asdict(plan),
         warnings=[],
         intervals=[],

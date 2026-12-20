@@ -42,6 +42,7 @@ def test_distribution_and_loss():
     ],
 )
 def test_ping_formats(monkeypatch, reply, status, rtt):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
     monkeypatch.setattr(
         l.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=reply, returncode=0)
     )
@@ -49,6 +50,8 @@ def test_ping_formats(monkeypatch, reply, status, rtt):
 
 
 def test_unavailable_vs_timeout(monkeypatch):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
+
     def timeout(*a, **kw):
         raise subprocess.TimeoutExpired(a[0], kw["timeout"])
 
@@ -70,6 +73,7 @@ def test_invalid_port(port):
 
 
 def test_refuses_iperf_alias(monkeypatch):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
     with pytest.raises(ValueError):
         l.Probe("localhost", port=5201)
     monkeypatch.setattr(
@@ -85,6 +89,7 @@ def test_refuses_iperf_alias(monkeypatch):
 
 
 def test_phase_dispatch(monkeypatch):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
     monkeypatch.setattr(
         l, "inspect_path", lambda *_: {"source": "127.0.0.1", "destination": "127.0.0.1"}
     )
@@ -120,7 +125,7 @@ def test_platform_arguments(monkeypatch):
     assert "-I" in l._command("127.0.0.1", "127.0.0.1")
 
 
-def test_loopback_tcp():
+def test_loopback_tcp(live_io):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         try:
             server.bind(("127.0.0.1", 0))
@@ -142,7 +147,7 @@ def test_loopback_tcp():
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
-def test_system_loopback_echo(host):
+def test_system_loopback_echo(host, live_io):
     try:
         l.inspect_path(host, 1)
         cmd = l._command(host, "")
@@ -154,7 +159,7 @@ def test_system_loopback_echo(host):
     assert (status == "ok" and rtt is not None and rtt >= 0) or status == "below_resolution"
 
 
-def test_echo_during_iperf_loopback():
+def test_echo_during_iperf_loopback(live_io):
     import os
 
     from flow.engine import discover

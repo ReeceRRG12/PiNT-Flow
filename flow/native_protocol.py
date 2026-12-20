@@ -1,0 +1,285 @@
+"""PiNT Flow TCP/1. One authenticated TLS stream, fixed records, no peer-sized allocations."""
+
+from __future__ import annotations
+
+import ipaddress
+import secrets
+import ssl
+import struct
+import time
+from dataclasses import dataclass
+
+# Network byte order. The TLS pin is verified before a client writes this request.
+MAGIC = b"PNTF\x01"
+_REQUEST = struct.Struct("!5s43s4s4sHBBII")
+_TERMS = struct.Struct("!BBII")
+_LENGTH = struct.Struct("!I")
+_DIRECTIONS = ("upload", "download", "sequential")
+TICKS = 100
+POLL = 0.1
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Terms:
+    direction: str
+    duration: int
+    bps: int
+
+    def __post_init__(self):
+        if (
+            self.direction not in _DIRECTIONS
+            or type(self.duration) is not int
+            or not 1 <= self.duration <= 10
+            or type(self.bps) is not int
+            or not 100_000 <= self.bps <= 100_000_000
+        ):
+            raise ValueError("Native tests require 1 to 10 seconds and 0.1 to 100 Mbps.")
+
+    @property
+    def legs(self):
+        return ("upload", "download") if self.direction == "sequential" else (self.direction,)
+
+    @property
+    def budget(self):
+        return self.duration * self.bps // 8
+
+    @property
+    def chunk(self):
+        return (self.bps + 8 * TICKS - 1) // (8 * TICKS)
+
+    def fields(self):
+        return _DIRECTIONS.index(self.direction), self.duration, self.bps, self.budget
+
+
+class Guard:
+    """One hard lifetime, including setup, plus shorter deadlines for each operation."""
+
+    def __init__(self, cancel, lifetime, verify=lambda: None, clock=time):
+        self.cancel = cancel
+        self.verify = verify
+        self.now = clock.monotonic
+        self.wall = clock.time
+        self.start = self.now()
+        self.wall_start = self.wall()
+        self.expires = self.start + lifetime
+        self.next_check = self.start
+
+    def check(self, deadline, *, force=False):
+        if self.cancel.is_set():
+            raise Cancelled
+        now = self.now()
+        if now >= min(deadline, self.expires):
+            raise TimeoutError("Session deadline reached.")
+        if abs((self.wall() - self.wall_start) - (now - self.start)) > 1:
+            raise ValueError("System sleep or clock change detected. Start a new session.")
+        if force or now >= self.next_check:
+            self.verify()
+            self.next_check = now + 0.25
+            if self.cancel.is_set():
+                raise Cancelled
+            if self.now() >= min(deadline, self.expires):
+                raise TimeoutError("Session deadline reached.")
+
+    def pause_until(self, target, deadline):
+        while True:
+            self.check(deadline)
+            remaining = target - self.now()
+            if remaining <= 0:
+                return
+            self.cancel.wait(
+                min(POLL, remaining, deadline - self.now(), self.expires - self.now())
+            )
+
+
+class Wire:
+    """Adapt a non-blocking TLS stream to bounded exact reads and writes."""
+
+    def __init__(self, tls, guard, wait_io):
+        self.tls = tls
+        self.guard = guard
+        self.wait_io = wait_io
+
+    def perform(self, operation, deadline):
+        while True:
+            self.guard.check(deadline)
+            try:
+                result = operation()
+                self.guard.check(deadline)
+                return result
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError) as exc:
+                self.wait_io(isinstance(exc, ssl.SSLWantWriteError), deadline)
+
+    def send(self, data, deadline):
+        remaining = memoryview(data)
+        while remaining:
+            count = self.perform(lambda: self.tls.send(remaining), deadline)
+            if not count:
+                raise ConnectionError("Peer closed during send.")
+            remaining = remaining[count:]
+
+    def read(self, size, deadline):
+        result = bytearray()
+        while len(result) < size:
+            part = self.perform(lambda: self.tls.recv(size - len(result)), deadline)
+            if not part:
+                raise ConnectionError("Peer closed during receive.")
+            result.extend(part)
+        return bytes(result)
+
+    def expect(self, expected, deadline):
+        if self.read(len(expected), deadline) != expected:
+            raise ValueError("Unexpected PiNT Flow protocol message.")
+
+
+def _addresses(client, server, port):
+    return ipaddress.IPv4Address(client).packed, ipaddress.IPv4Address(server).packed, port
+
+
+def request(wire, token, endpoints, terms, deadline):
+    wire.guard.check(deadline, force=True)
+    wire.send(_REQUEST.pack(MAGIC, token, *_addresses(*endpoints), *terms.fields()), deadline)
+    wire.expect(b"Y" + _TERMS.pack(*terms.fields()), deadline)
+    wire.guard.check(deadline, force=True)
+    wire.send(b"G", deadline)
+
+
+def approve(wire, token, endpoints, max_bps, max_duration, deadline):
+    version, supplied, source, dest, port, mode, duration, bps, budget = _REQUEST.unpack(
+        wire.read(_REQUEST.size, deadline)
+    )
+    if (
+        version != MAGIC
+        or not secrets.compare_digest(token, supplied)
+        or (source, dest, port) != _addresses(*endpoints)
+        or mode >= len(_DIRECTIONS)
+    ):
+        raise ValueError("Unrecognised version, invitation or endpoint.")
+    terms = Terms(_DIRECTIONS[mode], duration, bps)
+    if bps > max_bps or duration > max_duration or budget != terms.budget:
+        raise ValueError(
+            "Request exceeds the approved test limits or has an invalid byte budget."
+        )
+    if wire.guard.now() + len(terms.legs) * duration >= wire.guard.expires:
+        raise TimeoutError("Insufficient listener lifetime for the requested test.")
+    wire.guard.check(deadline, force=True)
+    wire.send(b"Y" + _TERMS.pack(*terms.fields()), deadline)
+    wire.expect(b"G", deadline)
+    return terms
+
+
+@dataclass(frozen=True)
+class Report:
+    # Receiver-observed elapsed microseconds and application bytes per one-second window.
+    micros: int
+    counts: tuple[int, ...]
+    origin: float
+    uncertainty: float
+
+
+def _report_format(terms):
+    return struct.Struct("!I" + "I" * terms.duration)
+
+
+def _check_report(terms, micros, counts, sent):
+    if (
+        not 0 < sent <= terms.budget
+        or sum(counts) != sent
+        or not (terms.duration - 0.1) * 1e6 <= micros <= (terms.duration + 1) * 1e6
+    ):
+        raise ValueError("Invalid receiver totals or timing.")
+    total = 0
+    for second, count in enumerate(counts, 1):
+        total += count
+        if total > terms.bps * second // 8 + 5 * terms.chunk:
+            raise ValueError("Receiver counts exceed the permitted pacing window.")
+
+
+def transmit(wire, terms, *, on_start=None):
+    guard = wire.guard
+    setup = guard.now() + 2
+    wire.expect(b"R", setup)
+    guard.check(setup, force=True)
+    # Keep no credit for missed slots. At most one 10 ms quantum in each slot.
+    payload = bytes(terms.chunk)
+    start = guard.now()
+    end = start + terms.duration
+    if end >= guard.expires:
+        raise TimeoutError("Insufficient time to send the requested transfer.")
+    wire.send(b"S", end)
+    if on_start:
+        on_start()
+    sent = slot = 0
+    while slot < terms.duration * TICKS:
+        guard.pause_until(start + slot / TICKS, end + 1)
+        slot = max(slot, int((guard.now() - start) * TICKS))
+        if slot >= terms.duration * TICKS:
+            break
+        amount = ((slot + 1) * terms.bps // (8 * TICKS)) - (slot * terms.bps // (8 * TICKS))
+        wire.send(_LENGTH.pack(amount) + payload[:amount], end)
+        sent += amount
+        slot += 1
+    guard.pause_until(end, end + 1)
+    wire.send(_LENGTH.pack(0), end + 1)
+    fmt = _report_format(terms)
+    micros, *counts = fmt.unpack(wire.read(fmt.size, end + 2))
+    _check_report(terms, micros, counts, sent)
+    # Receiver start lies between sending S and receiving the report less its duration.
+    slack = guard.now() - start - micros / 1e6
+    if slack < -0.005:
+        raise ValueError("Receiver time exceeds the local measurement window.")
+    uncertainty = max(slack, 0) / 2
+    return Report(micros, tuple(counts), start + uncertainty, uncertainty)
+
+
+def receive(wire, terms, *, on_start=None):
+    guard = wire.guard
+    setup = guard.now() + 2
+    guard.check(setup, force=True)
+    wire.send(b"R", setup)
+    wire.expect(b"S", setup)
+    start = guard.now()
+    deadline = start + terms.duration + 1
+    if on_start:
+        on_start()
+    counts = [0] * terms.duration
+    received = 0
+    burst = 5 * terms.chunk
+    allowance, last = burst, start
+    for _ in range(terms.duration * TICKS + 1):
+        (size,) = _LENGTH.unpack(wire.read(_LENGTH.size, deadline))
+        if not size:
+            break
+        if size > terms.chunk or received + size > terms.budget:
+            raise ValueError("Peer exceeded the frame or transfer limit.")
+        wire.read(size, deadline)
+        now = guard.now()
+        allowance = min(burst, allowance + (now - last) * terms.bps / 8) - size
+        if allowance < 0:
+            raise ValueError(
+                "Receiver observed a burst beyond the pacing limit. Check queueing and host scheduling."
+            )
+        last = now
+        received += size
+        counts[min(int(now - start), terms.duration - 1)] += size
+    else:
+        raise ValueError("Too many payload frames.")
+    micros = round((guard.now() - start) * 1e6)
+    _check_report(terms, micros, counts, received)
+    wire.send(_report_format(terms).pack(micros, *counts), deadline)
+    return Report(micros, tuple(counts), start, 0)
+
+
+def serve(wire, token, endpoints, max_bps, max_duration, deadline, *, on_approved=None):
+    terms = approve(wire, token, endpoints, max_bps, max_duration, deadline)
+    for index, direction in enumerate(terms.legs):
+        if wire.guard.now() + (len(terms.legs) - index) * terms.duration >= wire.guard.expires:
+            raise TimeoutError("Insufficient lifetime remaining for the requested transfer.")
+        if index == 0 and on_approved:
+            on_approved()
+        (receive if direction == "upload" else transmit)(wire, terms)
+    wire.send(b"F", wire.guard.now() + 1)
+    wire.expect(b"A", wire.guard.now() + 1)

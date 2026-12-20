@@ -30,15 +30,15 @@ Drag PiNT Flow to Applications and eject the disk image.
 The app is ad hoc signed. It has no Developer ID signature
 or notarisation. Follow your organisation's policy if macOS blocks it.
 
-Flow includes iPerf3. Settings lets you select a trusted alternative or
-return to the included copy with Use bundled iPerf3.
+PiNT Flow TCP/1 is the default engine. Use Run simulation in Client
+for the fixed example. No network performance is measured.
 
-For a local check, open Server, keep 127.0.0.1 and Timed, then select
-Start server. Once Ready, switch to Client and select Start test. Return to
-Server and select Stop server when finished. This tests only the local Mac.
-
-Only use authorised network paths. A stock iPerf3 port is accessible
-independently of controller pairing. See LICENSE and THIRD_PARTY.md.
+For native tests use two Flow peers, an explicit IPv4 source and a
+private one-use invitation. Only test authorised paths. macOS may
+request Local Network access. Check the selected interface first.
+For stock peers choose iPerf3 explicitly. The included iPerf3 is
+independent of native pairing and does not require an invitation.
+See LICENSE and THIRD_PARTY.md.
 EOF
 hdiutil create -quiet -srcfolder "$stage" -fs HFS+ -format UDZO \
     -volname "PiNT Flow $version" "$work/package.dmg"
