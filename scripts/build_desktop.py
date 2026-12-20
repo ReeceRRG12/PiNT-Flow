@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import build_iperf
+
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
@@ -50,6 +52,7 @@ if __name__ == "__main__":
     import PyInstaller.__main__
 
     Path("build").mkdir(exist_ok=True)
+    helper = build_iperf.build()
     flags = [
         "--windowed",
         "--icon",
@@ -74,8 +77,25 @@ if __name__ == "__main__":
         "--copy-metadata",
         "shiboken6",
     ]
-    if sys.platform == "darwin":
+    # Windows needs a private, unmodified DLL beside the EXE. On macOS
+    # PyInstaller signs the helper as native code inside Contents/Frameworks.
+    if sys.platform == "win32":
+        for name in (
+            "iperf3.exe",
+            "cygwin1.dll",
+            "CYGWIN_LICENSE",
+            "COPYING",
+            "COPYING.LIB",
+            "COPYING.NEWLIB",
+            "IPERF3-LICENSE.txt",
+        ):
+            flags += ["--add-data", str(helper.parent / name) + ":engine"]
+    else:
         flags += [
+            "--add-binary",
+            str(helper) + ":engine",
+            "--add-data",
+            str(helper.parent / "IPERF3-LICENSE.txt") + ":engine",
             "--osx-bundle-identifier",
             "com.pinetworktools.measurements",
             "--hidden-import",

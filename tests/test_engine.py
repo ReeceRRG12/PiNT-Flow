@@ -3,9 +3,11 @@ import socket
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from flow import engine as engines
 from flow.engine import discover
 from flow.model import Plan
 from flow.process import Managed
@@ -25,6 +27,52 @@ def port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    ("platform", "name"), [("darwin", "iperf3"), ("win32", "iperf3.exe"), ("linux", None)]
+)
+def test_bundled_location(tmp_path, monkeypatch, platform, name):
+    runtime = SimpleNamespace(platform=platform, frozen=False, _MEIPASS=str(tmp_path))
+    monkeypatch.setattr(engines, "sys", runtime)
+    assert engines.bundled_path() is None
+    runtime.frozen = True
+    expected = tmp_path / "engine" / name if name else None
+    assert engines.bundled_path() == expected
+
+
+def test_bundled_discovery(tmp_path, monkeypatch):
+    root = tmp_path / "PiNT Flow" / "_internal"
+    binary = root / "engine" / "iperf3.exe"
+    binary.parent.mkdir(parents=True)
+    custom = tmp_path / "iperf3.exe"
+    custom.touch(mode=0o700)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(
+        engines, "sys", SimpleNamespace(platform="win32", frozen=True, _MEIPASS=str(root))
+    )
+    calls = []
+
+    def probe(path, flag):
+        calls.append((path, flag))
+        return "iperf 3.22.2" if flag == "--version" else "-c -s -p -J -t"
+
+    monkeypatch.setattr(engines, "probe", probe)
+    with pytest.raises(ValueError, match="Bundled iPerf3 unavailable"):
+        discover()
+    assert calls == []
+    binary.touch(mode=0o700)
+    assert discover().path == str(binary.resolve())
+    assert calls == [(str(binary.resolve()), flag) for flag in ("--version", "--help")]
+    assert discover(str(custom)).path == str(custom.resolve())
+    with pytest.raises(ValueError, match="iPerf3 unavailable"):
+        discover(str(tmp_path / "stale.exe"))
+    if os.name != "nt":
+        binary.unlink()
+        binary.symlink_to(custom)
+        with pytest.raises(ValueError, match="outside the application"):
+            discover()
 
 
 def test_missing_wrong(tmp_path, monkeypatch):
@@ -49,7 +97,7 @@ def test_process():
         [
             sys.executable,
             "-c",
-            "import sys,time;print('ab',flush=True,end='');time.sleep(0.03);print('cd');print('err',file=sys.stderr)",
+            "import sys,time;print('ab',flush=True,end='');time.sleep(0.03);sys.stdout.buffer.write(b'cd\\r\\n');print('err',file=sys.stderr)",
         ],
         lines.append,
     ).start()

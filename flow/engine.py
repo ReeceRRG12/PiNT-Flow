@@ -1,9 +1,10 @@
-"""Only local, explicitly trusted binaries or known system installations."""
+"""Use the bundled iPerf3, an explicit override or a known system installation."""
 
 import os
 import re
 import shlex
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,9 +44,20 @@ def probe(path, flag):
     return p.stdout + "\n" + p.stderr
 
 
+def bundled_path() -> Path | None:
+    """Return the expected PyInstaller helper path even if the file is missing."""
+    if not getattr(sys, "frozen", False) or sys.platform not in ("darwin", "win32"):
+        return None
+    binary = "iperf3.exe" if sys.platform == "win32" else "iperf3"
+    return Path(sys._MEIPASS) / "engine" / binary
+
+
 def discover(path: str = "") -> Engine:
+    bundled = None if path else bundled_path()
     if path:
         paths = [Path(path)]
+    elif bundled:
+        paths = [bundled]
     elif os.name == "nt":
         paths = [
             Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "iperf3" / "iperf3.exe"
@@ -66,7 +78,10 @@ def discover(path: str = "") -> Engine:
             continue
         if os.name == "nt" and item.suffix.lower() != ".exe":
             raise ValueError("Choose a trusted local .exe")
-        exe = str(item.resolve())
+        resolved = item.resolve()
+        if bundled and not resolved.is_relative_to(Path(sys._MEIPASS).resolve()):
+            raise ValueError("Bundled iPerf3 points outside the application. Reinstall Flow.")
+        exe = str(resolved)
         version = probe(exe, "--version").partition("\n")[0].strip()
         if not re.match(r"^iperf(?:3)?\s+3\.\d+", version, re.IGNORECASE):
             raise ValueError("Incompatible engine. Select iPerf3, not iPerf2.")
@@ -75,4 +90,6 @@ def discover(path: str = "") -> Engine:
         engine = Engine(exe, version, flags)
         engine.require("-c", "-s", "-J", "-p", "-t")
         return engine
+    if bundled:
+        raise ValueError("Bundled iPerf3 unavailable. Reinstall Flow or select a trusted copy.")
     raise ValueError("iPerf3 unavailable. Select a trusted local executable in Settings.")

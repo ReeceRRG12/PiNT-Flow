@@ -1,16 +1,18 @@
 # PiNT Flow
 
-PiNT Flow 0.2 runs on Windows 10 x64 (version 1809 or later), Windows 11 x64 and Apple Silicon macOS. A separate Linux package runs without a display. One desktop app contains Client, Server, Controller and History. It operates independently of Beacon and PiNT Hardware. No account, discovery, internet service or custom throughput protocol is required.
+PiNT Flow 0.3 runs on Windows 10 x64 (version 1809 or later), Windows 11 x64 and Apple Silicon macOS. A separate Linux package runs without a display. One desktop app contains Client, Server, Controller and History. It operates independently of Beacon and PiNT Hardware. No account, discovery, internet service or custom throughput protocol is required.
 
-[Download the Windows x64 installer](https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.2/PiNT-Flow-0.2-Windows-x64.exe) · [All packages and checksums](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.2)
+[Download the Windows x64 installer](https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.3/PiNT-Flow-0.3-Windows-x64.exe) · [All packages and checksums](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.3)
 
-If the previous installer rejected Windows 10, download the new installer above. Press **Windows + R**, enter `winver` and check for build 17763 or later. Close any running copy of Flow before installing. The installer is per user and unsigned.
+**The desktop downloads include iPerf3 3.22.2.** Install Flow and run your first local test offline. No separate engine installation, first-run download or system PATH change is needed. The Linux host still uses your distribution’s iPerf3 package.
 
-Physical Windows 10 testing is pending. Live iPerf3 on Windows remains experimental. See [readiness and gaps](docs/readiness.md). Test only on authorised networks. The application does not download or bundle iPerf3.
+Use only authorised networks. The [upstream project](https://software.es.net/iperf/faq.html) does not officially support Windows. Live Windows measurements remain experimental pending physical Windows 10 and 11 testing. See [readiness and gaps](docs/readiness.md).
 
 ## First desktop test
 
-Use a trusted, separately installed iPerf3. Select its executable under Settings if needed. On Apple Silicon, copy the app from the DMG to Applications. The macOS app is ad hoc signed without notarisation. Follow your organisation's software installation policy. Linux users can start with [headless setup](packaging/HEADLESS.md).
+Close any running copy of Flow. On Windows x64 (build 17763 or later), run the unsigned per-user installer. On Apple Silicon, drag Flow from the DMG to Applications. The Mac app is ad hoc signed without notarisation. Follow your organisation's software installation policy. Linux users can start with [headless setup](packaging/HEADLESS.md).
+
+Look for **Bundled** and **Ready** on first launch. Settings retains a custom executable if you chose one previously. Select **Use bundled iPerf3** to return to the included copy. To try a different trusted iPerf3, use **Browse** or enter its absolute path and select **Check and use**.
 
 Open Server. Keep loopback, port 5201 and Timed. Select **Start server**, wait for Ready, return to Client and select **Start test**. Quick Test runs two short rate-limited TCP legs. Check the upload and download receiver figures, then return to Server and select **Stop server**. This measures the host only. Inspect History for the saved record.
 
@@ -64,9 +66,9 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe scripts\build_desktop.py
 ```
 
-Both launch shortcuts use the local virtual environment. The native build produces a Mac app in dist or a Windows directory containing PiNT Flow.exe. Use a fresh build directory for a repeat build. For a DMG, run `sh scripts/build_dmg.sh` after the Mac build. For an x64 installer start in a clean Windows checkout with Inno Setup 6 and run `./scripts/build_windows.ps1` instead of the desktop build command. The script builds the application and installer together. For Linux provision the base package and run `sh scripts/build_linux.sh` on x86-64 or ARM64, then `python scripts/package_headless.py` for the portable archive. [Headless setup and optional service](docs/headless.md) explains installation and lifecycle. The sample service is disabled. Do not use a root account for normal tests.
+Both launch shortcuts use the local virtual environment. Source checkouts and Python wheels use a separately installed iPerf3. For native builds install the macOS command line tools or set `CYGWIN_ROOT` to the Cygwin x64 build toolchain on Windows (GCC, make, binutils, tar, gzip and cygwin-devel). Packaging builds the helper from [verified source archives](THIRD_PARTY.md). It uses HTTPS to fill `.local/engine-cache` on the build machine if files are absent. Use a temporary directory without spaces for the native compiler. The native build produces a Mac app in dist or a Windows directory containing PiNT Flow.exe. Use a fresh build directory for a repeat build. For a DMG, run `sh scripts/build_dmg.sh` after the Mac build. For an x64 installer start in a clean Windows checkout with Inno Setup 6 and run `./scripts/build_windows.ps1` instead of the desktop build command. The script builds the application and installer together. For Linux provision the base package and run `sh scripts/build_linux.sh` on x86-64 or ARM64, then `python scripts/package_headless.py` for the portable archive. [Headless setup and optional service](docs/headless.md) explains installation and lifecycle. The sample service is disabled. Do not use a root account for normal tests.
 
-ESnet documents [installation and platform support](https://software.es.net/iperf/obtaining.html), [usage](https://software.es.net/iperf/invoking.html) and [source checksums](https://software.es.net/iperf/news.html). An authorised operator can install iPerf3 via Homebrew on macOS or the distribution's iperf3 package on Linux. For Windows select a vetted compatible .exe and check its exact version. See [ESnet's Windows guidance](https://software.es.net/iperf/faq.html). Flow never installs an engine. For connection errors verify server state, address family, selected local IP, port, permissions and existing firewall policy. A busy one-off server needs a fresh listener. Never stop another application's process.
+ESnet documents [installation and platform support](https://software.es.net/iperf/obtaining.html), [usage](https://software.es.net/iperf/invoking.html) and [source checksums](https://software.es.net/iperf/news.html). An authorised operator can install iPerf3 via Homebrew on macOS or the distribution's iperf3 package on Linux. For custom Windows engines, select a vetted compatible .exe and check its exact version. For connection errors verify server state, address family, selected local IP, port, permissions and existing firewall policy. A busy one-off server needs a fresh listener. Never stop another application's process.
 
 ## Evidence and engineering
 
@@ -84,4 +86,4 @@ python -m flow.pilot --clients 2 --engine "$FLOW_TEST_ENGINE"
 python -m flow.pilot --clients 4 --engine "$FLOW_TEST_ENGINE"
 ```
 
-The pilots run real bounded loopback traffic with temporary archives. The separate statistical examples are simulated. On removal stop sessions, close the app and archive any evidence you need first. Remove only this application's bundle or environment and, if desired, its private data folder `~/.network-measurements` or your explicitly chosen FLOW_HOME. The independently installed engine is separate. No service, firewall rule or network configuration was installed by this project.
+The pilots run real bounded loopback traffic with temporary archives. The separate statistical examples are simulated. On removal stop sessions, close the app and archive any evidence you need first. Remove only this application's bundle or environment and, if desired, its private data folder `~/.network-measurements` or your explicitly chosen FLOW_HOME. Removing the desktop package removes its private engine. A custom or system installation is separate. No service, firewall rule or network configuration was installed by this project.

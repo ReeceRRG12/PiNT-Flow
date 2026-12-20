@@ -45,6 +45,36 @@ jobs:
     # Build 20348 exercises installation below the old Windows 11 cut-off.
     runs-on: windows-2022
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Install build dependencies and check engine selection
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install '.[desktop,test,build]'
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
+          python -m pytest -q tests/test_windows_package.py tests/test_contract.py tests/test_metrics.py tests/test_ui.py tests/test_engine.py -k 'not live and not real and not test_stock and not test_own'
+      - name: Prepare the Cygwin build tools
+        run: ./scripts/setup_cygwin.ps1
+      - name: Build and smoke-test the per-user installer
+        run: ./scripts/build_windows.ps1 -SmokeTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/PiNT-Flow-*-Windows-x64.exe
+          if-no-files-found: error
+          retention-days: 2
+
+  windows-clean:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -55,15 +85,15 @@ jobs:
         with:
           python-version: '3.13'
           architecture: x64
-      - name: Install build dependencies and test the desktop without an engine
-        env:
-          QT_QPA_PLATFORM: offscreen
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+      - name: Verify the same installer without Cygwin build tools
         run: |
-          python -m pip install '.[desktop,test,build]'
+          python -m pip install .
           if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
-          python -m pytest -q tests/test_windows_package.py tests/test_contract.py tests/test_metrics.py tests/test_ui.py -k 'not live and not real'
-      - name: Build and smoke-test the per-user installer
-        run: ./scripts/build_windows.ps1 -SmokeTest
+          ./scripts/build_windows.ps1 -SmokeTest -TestExisting
       - name: Attach only to the matching unpublished draft
         env:
           GH_TOKEN: ${{ github.token }}

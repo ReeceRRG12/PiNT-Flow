@@ -49,7 +49,7 @@ class Managed:
                         continue
                     for line in lines:
                         try:
-                            callback(line.decode("utf8", "replace"))
+                            callback(line.removesuffix(b"\r").decode("utf8", "replace"))
                         except Exception as exc:
                             self.error = str(exc)
                             callback = None

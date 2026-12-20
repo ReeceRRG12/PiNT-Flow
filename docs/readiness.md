@@ -1,10 +1,14 @@
 # Local readiness review | 19 December 2026
 
+## PiNT Flow 0.3
+
+The Windows and Apple Silicon desktop releases include iPerf3 3.22.2. Source and Linux host installations still use an external engine. The package checks run Flow’s server, sequential TCP uploads and downloads and a UDP upload over loopback with the private engine, then check process and listener cleanup. Windows uses the same EXE on hosted Server 2022 and 2025 runners. See [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.3) for results.
+
+Physical Windows 10 and 11 checks remain open. Record the Windows build and architecture. Install on a clean PC without iPerf3, open Flow and confirm it shows 0.3 and **Bundled**. Run the [first desktop test](../README.md#first-desktop-test), check both results in History and confirm Stop releases the listener. Repeat against an authorised second machine in each direction.
+
 ## PiNT Flow 0.2
 
 The x64 installer now accepts Windows 10 from version 1809 (build 17763) and Windows 11. The previous installer required build 22000. Windows builds use [Qt 6.12 or earlier](https://doc.qt.io/qt-6.12/windows.html). The installer check runs on Windows Server 2022, below the old build limit. See the [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.2) for package checks.
-
-Physical Windows 10 and 11 checks remain open. Record the Windows build and architecture, install the EXE, launch Flow from Start and confirm that it shows 0.2. Select a trusted iPerf3 executable, run the [first desktop test](../README.md#first-desktop-test), check both results in History and verify that Stop releases the listener.
 
 ## Beta 4 development checks
 

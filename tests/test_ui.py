@@ -1,9 +1,11 @@
 import os
 import time
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
+from flow import engine
 from flow.desktop import Window
 from flow.widgets import theme
 
@@ -27,6 +29,47 @@ def test_desktop(tmp_path, monkeypatch):
         app.processEvents()
         time.sleep(0.01)
     w.close()
+
+
+def test_bundled_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path / "state"))
+    root = tmp_path / "_internal"
+    private = root / "engine" / "iperf3.exe"
+    private.parent.mkdir(parents=True)
+    private.touch(mode=0o700)
+    custom = tmp_path / "another.exe"
+    custom.touch(mode=0o700)
+    monkeypatch.setattr(
+        engine, "sys", SimpleNamespace(platform="win32", frozen=True, _MEIPASS=str(root))
+    )
+    monkeypatch.setattr(
+        engine,
+        "probe",
+        lambda _, flag: "iperf 3.22.2" if flag == "--version" else "-c -s -J -p -t",
+    )
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        assert w.engine.path == str(private.resolve())
+        assert "Bundled" in w.health.text() and not w.server.server
+        w.file.setText(str(custom))
+        w.load_engine(True)
+        assert w.engine.path == str(custom.resolve())
+        assert w.config.value("engine") == str(custom)
+    finally:
+        w.close()
+    app.processEvents()
+    w = Window()
+    try:
+        assert w.engine.path == str(custom.resolve())
+        assert "Custom" in w.health.text()
+        reset = next(b for b in w.findChildren(QPushButton) if b.text() == "Use bundled iPerf3")
+        reset.click()
+        assert w.file.text() == w.config.value("engine") == ""
+        assert w.engine.path == str(private.resolve())
+        assert "Bundled" in w.health.text() and not w.server.server
+    finally:
+        w.close()
 
 
 def test_live_client(tmp_path, monkeypatch):

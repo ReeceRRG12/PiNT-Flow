@@ -30,8 +30,8 @@ Drag PiNT Flow to Applications and eject the disk image.
 The app is ad hoc signed. It has no Developer ID signature
 or notarisation. Follow your organisation's policy if macOS blocks it.
 
-Open Settings and select a trusted, separately installed iPerf3 executable
-if Flow cannot find one. Existing reports can be opened without iPerf3.
+Flow includes iPerf3. Settings lets you select a trusted alternative or
+return to the included copy with Use bundled iPerf3.
 
 For a local check, open Server, keep 127.0.0.1 and Timed, then select
 Start server. Once Ready, switch to Client and select Start test. Return to
@@ -52,6 +52,10 @@ cmp LICENSE "$mount/LICENSE"
 cmp THIRD_PARTY.md "$mount/THIRD_PARTY.md"
 codesign --verify --deep --strict --verbose=1 "$mount/$app"
 cmp "dist/$app/Contents/MacOS/PiNT Flow" "$mount/$app/Contents/MacOS/PiNT Flow"
+engine="$mount/$app/Contents/Frameworks/engine/iperf3"
+test -x "$engine"
+test -s "$mount/$app/Contents/Resources/engine/IPERF3-LICENSE.txt"
+python scripts/check_bundled_engine.py "$engine"
 hdiutil detach "$mount"
 attached=false
 mv "$work/package.dmg" "$image"

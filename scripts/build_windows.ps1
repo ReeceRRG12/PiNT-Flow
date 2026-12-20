@@ -1,16 +1,20 @@
 # Run in an isolated Windows x64 build environment with Inno Setup 6.
 [CmdletBinding()]
-param([switch]$SmokeTest)
+param([switch]$SmokeTest, [switch]$TestExisting)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-if (-not (Test-Path -LiteralPath $compiler)) {
-    $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
+if (!$TestExisting) {
+    $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+    if (-not (Test-Path -LiteralPath $compiler)) {
+        $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
+    }
+    python scripts/build_desktop.py
+    if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
+    & $compiler /Qp packaging\windows.iss
+    if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+} elseif (!$SmokeTest) {
+    throw 'Use -TestExisting with -SmokeTest to check an already built installer'
 }
-python scripts/build_desktop.py
-if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
-& $compiler /Qp packaging\windows.iss
-if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
 $version = python -c 'from flow.brand import VERSION; print(VERSION)'
 if ($LASTEXITCODE -ne 0) { throw 'Version lookup failed' }
 $setup = (Resolve-Path "dist\PiNT-Flow-$version-Windows-x64.exe").Path
@@ -18,7 +22,7 @@ Get-FileHash -Algorithm SHA256 $setup
 if (-not $SmokeTest) { return }
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use a disposable runner for this installation test' }
 $testRoot = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
-$install = Join-Path $testRoot 'App'
+$install = Join-Path $testRoot 'PiNT Flow'
 $env:FLOW_HOME = Join-Path $testRoot 'State'
 Write-Output "Testing the installer on $([Environment]::OSVersion.VersionString)"
 $env:QT_QPA_PLATFORM = 'windows'
@@ -28,7 +32,15 @@ $binary = Join-Path $install 'PiNT Flow.exe'
 $pe = [System.IO.File]::ReadAllBytes($binary)
 $header = [BitConverter]::ToInt32($pe, 60)
 if ([BitConverter]::ToUInt16($pe, $header + 4) -ne 0x8664) { throw 'Expected an AMD64 payload' }
-if (Get-ChildItem -Path $install -Filter iperf3.exe -File -Recurse) { throw 'Unexpected engine in installer' }
+$engine = Join-Path $install '_internal\engine'
+foreach ($name in 'iperf3.exe','cygwin1.dll','IPERF3-LICENSE.txt','CYGWIN_LICENSE','COPYING','COPYING.LIB','COPYING.NEWLIB') {
+    if (!(Test-Path -LiteralPath (Join-Path $engine $name) -PathType Leaf)) { throw "Missing $name" }
+}
+if ((Get-FileHash (Join-Path $engine 'cygwin1.dll')).Hash -ne 'ed9d5379061e5de79c3375cc62246c2142ea1c97d94f4d16bfbea6fb1b7fc889') {
+    throw 'Installed Cygwin DLL does not match the published runtime source'
+}
+python scripts/check_bundled_engine.py (Join-Path $engine 'iperf3.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Bundled iPerf3 transfer checks failed' }
 $process = Start-Process -FilePath $binary -WorkingDirectory $testRoot -PassThru
 try {
     Start-Sleep -Seconds 8
@@ -43,5 +55,5 @@ try {
 }
 $uninstall = Join-Path $install 'unins000.exe'
 $job = Start-Process -FilePath $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
-if ($job.ExitCode -ne 0 -or (Test-Path -LiteralPath $binary)) { throw 'Removal failed' }
+if ($job.ExitCode -ne 0 -or (Test-Path -LiteralPath $binary) -or (Test-Path -LiteralPath $engine)) { throw 'Removal failed' }
 Write-Output 'Verified x64 application, installer, native Windows startup, history and removal.'

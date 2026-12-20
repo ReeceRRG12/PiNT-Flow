@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from .brand import NAME, VERSION
 from .client_ui import Client
 from .controller_ui import ControllerPage
-from .engine import discover
+from .engine import bundled_path, discover
 from .history_ui import History
 from .model import Plan
 from .network import interfaces
@@ -170,6 +170,7 @@ class Window(QMainWindow):
         w, layout = panel()
         self.engine_note = label("", "muted", True)
         self.file = QLineEdit(path or self.config.value("engine", ""))
+        self.file.setAccessibleName("Custom iPerf3 executable")
 
         def browse():
             f, _ = QFileDialog.getOpenFileName(self, "Choose trusted local iPerf3")
@@ -177,10 +178,21 @@ class Window(QMainWindow):
                 self.file.setText(f)
                 self.load_engine(True)
 
-        layout.addWidget(label("Measurement engine", "subtitle"))
+        def use_bundled():
+            self.file.clear()
+            self.load_engine(True)
+
+        heading = label("Measurement engine", "subtitle")
+        if bundled_path():
+            layout.addLayout(row(heading, None, button("Use bundled iPerf3", use_bundled)))
+            self.file.setPlaceholderText("Bundled iPerf3")
+            hint = "Flow includes iPerf3. Leave this field blank to use it."
+        else:
+            layout.addWidget(heading)
+            hint = "Leave this field blank to check system locations."
         layout.addWidget(
             label(
-                "Only select an executable you trust. Checking it runs its version and help commands. Leave blank to check system locations.",
+                f"{hint} Only select an executable you trust. Checking it runs its version and help commands.",
                 "muted",
                 True,
             )
@@ -250,9 +262,14 @@ class Window(QMainWindow):
         return w
 
     def load_engine(self, save=False):
+        path = self.file.text().strip()
         try:
-            self.engine = discover(self.file.text().strip())
-            self.health.setText(self.engine.version.split(" (")[0] + "  ·  Ready")
+            self.engine = discover(path)
+            source = "Custom" if path else "System"
+            if not path and bundled_path():
+                source = "Bundled"
+            version = self.engine.version.split(" (")[0]
+            self.health.setText(f"{version}  ·  {source}  ·  Ready")
             self.engine_note.setText(
                 self.engine.path
                 + "\n"
@@ -261,7 +278,7 @@ class Window(QMainWindow):
                 + "  ".join(sorted(self.engine.flags))
             )
             if save:
-                self.config.setValue("engine", self.file.text().strip())
+                self.config.setValue("engine", path)
         except ValueError as e:
             self.engine = None
             self.health.setText("iPerf3 unavailable  ·  Open Settings")
