@@ -1,7 +1,7 @@
 name: Flow LAN speed test with Desktop and Beacon
 on:
   push:
-    branches: ['release/0.4', 'test/flow-04-ip', 'test/flow-04-windows']
+    branches: ['release/0.4', 'test/flow-04-ip', 'test/flow-04-windows', 'build/flow-0.4']
   workflow_dispatch:
 
 permissions:
@@ -24,13 +24,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Desktop
-          ref: 1c57594930fa124b2f8a2f4a1ce90c15b5a9882d
+          ref: 3b7c87c42bdda2abf7a32cfd8420fa7431de80a1
           path: desktop
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: ReeceRRG12/PiNT-Beacon
-          ref: 6627481f4bd4132e5385c13dd876ad7d1a320573
+          ref: ef3ad6c6c4ba1b008e53a47ae6fe8c05f4b3a36e
           path: beacon
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -62,13 +62,18 @@ jobs:
           cd beacon
           python -m pytest -q tests/test_flow.py tests/test_flow_control.py tests/test_flow_native.py
           for suite in native import control analysis; do node "tests/flow_$suite.cjs"; done
-      - name: Build the matching Apple Silicon clients
+      - name: Build and verify Beacon on Apple Silicon
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           (cd beacon && python -m pip install -r requirements-build.txt && python package.py)
           codesign --verify --deep --strict 'beacon/dist/PiNT Beacon.app'
+          shasum -a 256 beacon/dist/*.dmg beacon/dist/*.zip
+      - name: Build Desktop for integration previews
+        if: runner.os == 'macOS' && github.ref != 'refs/heads/build/flow-0.4'
+        run: |
+          set -euo pipefail
           mkdir -p desktop/build/engine-cache
           cp beacon/vendor/iperf-3.22.2.tar.gz desktop/build/engine-cache/
           cd desktop
@@ -76,16 +81,18 @@ jobs:
           python -m PyInstaller --noconfirm pint-macos.spec
           codesign --verify --deep --strict dist/PiNT.app
           ditto -c -k --sequesterRsrc --keepParent dist/PiNT.app dist/PiNT-Desktop-macOS-arm64.zip
-          shasum -a 256 ../beacon/dist/*.dmg dist/PiNT-Desktop-macOS-arm64.zip
+          shasum -a 256 dist/PiNT-Desktop-macOS-arm64.zip
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           name: Beacon-macOS-arm64
-          path: beacon/dist/*.dmg
+          path: |
+            beacon/dist/*.dmg
+            beacon/dist/*.zip
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.ref != 'refs/heads/build/flow-0.4'
         with:
           name: Desktop-macOS-arm64
           path: desktop/dist/PiNT-Desktop-macOS-arm64.zip
@@ -134,3 +141,49 @@ jobs:
             run_side client "$app" "$mode"
             wait "$pid"
           done
+      - name: Run the full Beacon suite
+        if: runner.os == 'macOS'
+        working-directory: beacon
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests
+          for suite in analysis lab_plan lab_run lab_compare lab_io; do node "tests/$suite.cjs"; done
+
+  beacon-windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ReeceRRG12/PiNT-Beacon
+          ref: ef3ad6c6c4ba1b008e53a47ae6fe8c05f4b3a36e
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Install build requirements
+        run: python -m pip install -r requirements-build.txt
+      - name: Build Windows app and standalone EXE
+        run: python package.py --onefile
+      - name: Verify both Windows versions
+        run: |
+          $stem = "dist/PiNT-Beacon-0.5.5-Windows-AMD64"
+          Expand-Archive "$stem.zip" -DestinationPath "$env:RUNNER_TEMP/unpacked"
+          foreach ($file in @("$stem.exe", "$env:RUNNER_TEMP/unpacked/PiNT Beacon/PiNT Beacon.exe")) {
+            $meta = (Get-Item -LiteralPath $file -ErrorAction Stop).VersionInfo
+            if ($meta.FileVersion -ne '0.5.5' -or $meta.ProductVersion -ne '0.5.5') {
+              throw "Unexpected executable version in $file"
+            }
+          }
+          Get-FileHash "$stem.exe", "$stem.zip" | ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Beacon-Windows-x64
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Run the full Beacon suite
+        run: python -m unittest discover -s tests
