@@ -17,7 +17,7 @@ A successful simulation produces a `network.run/1` record with `source` and `out
 | Setting | Starting value | Enforced bounds |
 | --- | --- | --- |
 | Transport | TCP 5202, TLS 1.3 | One stream, numeric IPv4 at each end, explicit source. TCP 5201 is reserved for stock peers. |
-| Server | One connection, 120 seconds | 1 to 300 seconds including setup and any transfer. The first accepted connection consumes the listener even if negotiation fails. |
+| Server | One connection, 120 seconds | 1 to 3,600 seconds (one hour) including setup and any transfer. The first accepted connection consumes the listener even if negotiation fails. |
 | Direction | Upload then download | Upload, download or sequential. Only one direction sends measurement payload at a time. |
 | Rate | 1 Mbps | 0.1 to 100 Mbps. Each endpoint enforces its limits. No uncapped native mode. |
 | Duration | 2 seconds per direction | 1 to 10 seconds per direction. |

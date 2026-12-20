@@ -21,6 +21,8 @@ from .transport import _identity
 
 PORT = 5202
 NAME = "PiNT Flow TCP/1"
+DEFAULT_LIFETIME = 120
+MAX_LIFETIME = 3600
 
 
 def validate_address(address):
@@ -119,11 +121,13 @@ def connect(plan, path, guard, deadline):
 class NativeServer:
     """One IP test on a selected interface. The first connection consumes the listener."""
 
-    def __init__(self, bind, port=PORT, *, seconds=120, max_rate_mbps=1, max_duration=2):
+    def __init__(
+        self, bind, port=PORT, *, seconds=DEFAULT_LIFETIME, max_rate_mbps=1, max_duration=2
+    ):
         validate_address(bind)
         validate_port(port)
-        if type(seconds) is not int or not 1 <= seconds <= 300:
-            raise ValueError("Server lifetime must be 1 to 300 seconds.")
+        if type(seconds) is not int or not 1 <= seconds <= MAX_LIFETIME:
+            raise ValueError(f"Server lifetime must be 1 to {MAX_LIFETIME} seconds.")
         self._limits = protocol.Terms("sequential", max_duration, rate_bps(max_rate_mbps))
         self.bind, self.port, self.seconds = bind, port, seconds
         self._lock = threading.Lock()

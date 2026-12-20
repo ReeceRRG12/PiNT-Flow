@@ -7,7 +7,7 @@ PiNT Flow measures how much data reaches a receiver between two computers. Choos
 | | PiNT Flow TCP/1 | iPerf3 compatibility |
 | --- | --- | --- |
 | Default port | TCP 5202 | TCP 5201, also UDP 5201 for UDP tests |
-| Access | One IP test or a private Flow session | Any client that can reach the listener |
+| Access | One IP test with the first client to connect | Any client that can reach the listener |
 | First desktop test | Upload then download at 1 Mbps for 2 seconds each | Quick Test requests 20 Mbps for 3 seconds each way |
 | Desktop listener | One connection within 120 seconds | Timed for 300 seconds by default |
 | Engine | Built in | Included in desktop packages, separate on Linux |
@@ -24,7 +24,7 @@ Use matching builds with **IP test** support. The original 0.4 download predates
 2. In Desktop, open **Diagnose → PiNT Flow → Set up test**. In Beacon, open **Lab → Test a PiNT Flow server**. Enter the server IPv4 address, check the local source and select **Start test**.
 3. Read the upload and download receiver rates. The default sends up to 1 Mbps for two seconds each way. To test a higher rate, raise the server limit and choose a client cap within it, up to 100 Mbps. Reaching a cap leaves maximum link speed unknown.
 
-Use trusted networks only. Any reachable client can take the single connection on TCP 5202. TLS encrypts the traffic without verifying the peer’s identity. The listener closes after one connection or 120 seconds by default. Restart it for each test.
+Use trusted networks only. Any reachable client can take the single connection on TCP 5202. TLS encrypts the traffic without verifying the peer’s identity. The listener closes after one connection or 120 seconds by default. For more time to get ready, set **Lifetime** to up to 3600 seconds (one hour) before starting the server. This includes the test itself. Restart the server for each test.
 
 You can also use Flow’s **Client → IP test**. Enter the server IPv4 address, choose the local source interface, check the source and start the test. A separate TCP port check can consume the one connection.
 

@@ -78,7 +78,7 @@ class ServerPage(QWidget):
         self.bind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.port = spin(1, 65535, native.PORT)
         self.mode = QComboBox()
-        self.lifetime = spin(1, 300, 120, " s")
+        self.lifetime = spin(1, native.MAX_LIFETIME, native.DEFAULT_LIFETIME, " s")
         setup.addLayout(
             _fields(
                 ("Bind address", self.bind, 4),
@@ -184,8 +184,13 @@ class ServerPage(QWidget):
         self.mode.blockSignals(False)
         self.mode.setEnabled(not use_native)
         self.port.setValue(native.PORT if use_native else 5201)
-        self.lifetime.setMaximum(300 if use_native else 86400)
-        self.lifetime.setValue(120 if use_native else 300)
+        self.lifetime.setMaximum(native.MAX_LIFETIME if use_native else 86400)
+        self.lifetime.setValue(native.DEFAULT_LIFETIME if use_native else 300)
+        self.lifetime.setToolTip(
+            f"Up to {native.MAX_LIFETIME} seconds (1 hour). The first connection uses the test slot."
+            if use_native
+            else ""
+        )
         self._populate(self.adapters)
         self._capabilities()
 

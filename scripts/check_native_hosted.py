@@ -105,11 +105,12 @@ def session(guard, expected):
         server.stop()
         if expired or expected == "Completed":
             # A user can immediately press Start server on the same address and port.
-            restarted = NativeServer(LOOP, port, seconds=5)
+            restarted = NativeServer(LOOP, port, seconds=3600)
             try:
                 restarted.start()
                 check(restarted.status()["state"] == "Ready", "Same-port restart failed.")
-                print("Same-port restart passed after", expected, flush=True)
+                check(restarted.status()["remaining_s"] > 3500, "One-hour lifetime lost.")
+                print("One-hour same-port restart passed after", expected, flush=True)
             finally:
                 restarted.stop()
         guard.clean()

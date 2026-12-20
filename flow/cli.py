@@ -76,7 +76,8 @@ def _parser() -> argparse.ArgumentParser:
             child.add_argument(
                 "--seconds",
                 type=int,
-                help="listener lifetime, native 1 to 300 seconds (default 120), iPerf3 300",
+                help=f"listener lifetime, native 1 to {native.MAX_LIFETIME} seconds "
+                f"(default {native.DEFAULT_LIFETIME}), iPerf3 300",
             )
             child.add_argument(
                 "--max-duration",
@@ -194,7 +195,7 @@ def _server(args: argparse.Namespace):
         return native.NativeServer(
             args.bind,
             native.PORT if args.port is None else args.port,
-            seconds=120 if args.seconds is None else args.seconds,
+            seconds=native.DEFAULT_LIFETIME if args.seconds is None else args.seconds,
             max_duration=2 if args.max_duration is None else args.max_duration,
             max_rate_mbps=1 if args.max_rate_mbps is None else args.max_rate_mbps,
         )

@@ -243,9 +243,18 @@ def test_listener_consumed_even_for_failed_handshake(transport, monkeypatch):
         server.start()
 
 
-def test_listener_expiry_releases_resources(transport, monkeypatch):
+def test_listener_lifetime_limits():
+    assert native.NativeServer(SOURCE).seconds == 120
+    assert native.NativeServer(SOURCE, seconds=3600).status()["remaining_s"] == 3600
+    for invalid in (0, 3601, True, 1.5):
+        with pytest.raises(ValueError, match="lifetime"):
+            native.NativeServer(SOURCE, seconds=invalid)
+
+
+@pytest.mark.parametrize("seconds", [1, 3600])
+def test_listener_expiry_releases_resources(transport, monkeypatch, seconds):
     listener, _, _ = transport
-    server = native.NativeServer(SOURCE, seconds=1)
+    server = native.NativeServer(SOURCE, seconds=seconds)
     now = [0.0]
     clock = Mock()
     clock.time = clock.monotonic = lambda: now[0]
@@ -253,6 +262,8 @@ def test_listener_expiry_releases_resources(transport, monkeypatch):
     monkeypatch.setattr(protocol, "Guard", lambda *args: real_guard(*args, clock=clock))
 
     def idle(read, write, errors, timeout):
+        if not now[0] and seconds == 3600:
+            now[0] = 3599
         now[0] += timeout
         return [], [], []
 

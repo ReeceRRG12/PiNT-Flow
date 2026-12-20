@@ -59,6 +59,7 @@ def test_desktop(tmp_path, monkeypatch):
             host="", port=native.PORT, direction="sequential", rate=1, duration=2
         )
         assert (server.port.value(), server.lifetime.value()) == (native.PORT, 120)
+        assert server.lifetime.maximum() == 3600
         wait_for(app, lambda: server.scan is None)
         for page in (client, server):
             assert [page.transport.itemText(i) for i in range(page.transport.count())] == [
@@ -80,6 +81,7 @@ def test_desktop(tmp_path, monkeypatch):
         client.transport.setCurrentText("iPerf3")
         server.transport.setCurrentText("iPerf3")
         assert client.port.value() == server.port.value() == 5201
+        assert (server.lifetime.maximum(), server.lifetime.value()) == (86400, 300)
         assert not client.inspect_button.isEnabled() and not client.start.isEnabled()
         assert not server.start.isEnabled() and server.mode.currentData() == "timed"
         assert server.bind.currentData() == "127.0.0.1"
@@ -247,13 +249,15 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch):
         server.port.setValue(5201)
         assert not server.start.isEnabled() and "reserved" in server.exposure.text()
         server.port.setValue(native.PORT)
+        server.lifetime.setValue(3600)
+        assert "3600 s" in server.exposure.text()
         server.start.click()
         wait_for(app, lambda: server.state.text() == "Ready")
         assert calls == [
             dict(
                 bind="192.0.2.51",
                 port=native.PORT,
-                seconds=120,
+                seconds=3600,
                 max_duration=2,
                 max_rate_mbps=1,
             )

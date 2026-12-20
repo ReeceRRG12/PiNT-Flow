@@ -10,10 +10,12 @@ from . import native_io as io
 from . import native_protocol as protocol
 from . import network
 from .model import Plan, new_run, utc
-from .native_io import NAME, PORT, NativeServer
+from .native_io import DEFAULT_LIFETIME, MAX_LIFETIME, NAME, PORT, NativeServer
 from .safety import require_live
 
 __all__ = [
+    "DEFAULT_LIFETIME",
+    "MAX_LIFETIME",
     "NAME",
     "PORT",
     "NativeServer",

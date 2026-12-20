@@ -57,7 +57,7 @@ Neither command needs interactive input. Check the resulting `network.run/1` rec
 | Direction | `sequential` | Client `--direction upload`, `download` or `sequential` |
 | Seconds per direction | 2 | Client `--duration` and server `--max-duration` from 1 to 10 |
 | Mbps per direction | 1 | Client `--rate` and server `--max-rate-mbps` from 0.1 to 100 |
-| Listener lifetime | 120 seconds | Server `--seconds` from 1 to 300, including active transfers |
+| Listener lifetime | 120 seconds | Server `--seconds` from 1 to 3600, including active transfers |
 
 The server accepts one connection and enforces both limits. A failed handshake, expiry or separate TCP connection check can consume the session. Start a fresh listener for another attempt. See [native operation and evidence](native.md).
 
