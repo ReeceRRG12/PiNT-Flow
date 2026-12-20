@@ -3,7 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 app='PiNT Flow.app'
-image="$PWD/dist/PiNT-Flow-0.1.0-beta.4-macOS-arm64.dmg"
+version=$(plutil -extract CFBundleShortVersionString raw "dist/$app/Contents/Info.plist")
+image="$PWD/dist/PiNT-Flow-$version-macOS-arm64.dmg"
 [ ! -e "$image" ] || { echo "Move the existing DMG before rebuilding." >&2; exit 1; }
 codesign --verify --deep --strict "dist/$app"
 lipo -verify_arch arm64 "dist/$app/Contents/MacOS/PiNT Flow"
@@ -22,11 +23,11 @@ mkdir "$stage" "$mount"
 ditto --noextattr --norsrc "dist/$app" "$stage/$app"
 ln -s /Applications "$stage/Applications"
 cp LICENSE THIRD_PARTY.md "$stage/"
-cat > "$stage/Read me.txt" <<'EOF'
-PiNT Flow 0.1.0 Beta 4 | Apple Silicon
+cat > "$stage/Read me.txt" <<EOF
+PiNT Flow $version | Apple Silicon
 
 Drag PiNT Flow to Applications and eject the disk image.
-This evaluation build is ad hoc signed. It has no Developer ID signature
+The app is ad hoc signed. It has no Developer ID signature
 or notarisation. Follow your organisation's policy if macOS blocks it.
 
 Open Settings and select a trusted, separately installed iPerf3 executable
@@ -40,7 +41,7 @@ Only use authorised network paths. A stock iPerf3 port is accessible
 independently of controller pairing. See LICENSE and THIRD_PARTY.md.
 EOF
 hdiutil create -quiet -srcfolder "$stage" -fs HFS+ -format UDZO \
-    -volname 'PiNT Flow Beta 4' "$work/package.dmg"
+    -volname "PiNT Flow $version" "$work/package.dmg"
 hdiutil verify "$work/package.dmg"
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$work/package.dmg"
 attached=true

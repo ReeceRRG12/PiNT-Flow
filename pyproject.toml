@@ -11,7 +11,12 @@ license = "MIT"
 dependencies = ["psutil>=6,<8", "cryptography>=44,<51"]
 
 [project.optional-dependencies]
-desktop = ["PySide6-Essentials>=6.8,<7", "pyobjc-core>=10; sys_platform == 'darwin'"]
+desktop = [
+    # Qt 6.12 is the last branch supporting Windows 10.
+    "PySide6-Essentials>=6.8,<6.13; sys_platform == 'win32'",
+    "PySide6-Essentials>=6.8,<7; sys_platform != 'win32'",
+    "pyobjc-core>=10; sys_platform == 'darwin'",
+]
 test = ["jsonschema>=4.17.3,<5", "pytest>=8,<10", "ruff>=0.12"]
 build = ["pyinstaller>=6,<7"]
 

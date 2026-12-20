@@ -2,18 +2,19 @@
 [Setup]
 AppId={{60B23DED-83CB-457B-AE4F-E8BE6B2B9BE5}
 AppName=PiNT Flow
-AppVersion=0.1.0 Beta 4
-VersionInfoVersion=0.1.0.4
+AppVersion=0.2
+VersionInfoVersion=0.2.0.0
 AppPublisher=Pi Network Tools
 DefaultDirName={localappdata}\Programs\PiNT Flow
 DefaultGroupName=PiNT Flow
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0.22000
+; Windows 10 version 1809, the minimum for Qt 6.12 on x64.
+MinVersion=10.0.17763
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=PiNT-Flow-0.1.0-beta.4-Windows-x64
+OutputBaseFilename=PiNT-Flow-0.2-Windows-x64
 SetupIconFile=..\build\app.ico
 UninstallDisplayIcon={app}\PiNT Flow.exe
 LicenseFile=..\LICENSE

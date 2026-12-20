@@ -11,14 +11,17 @@ python scripts/build_desktop.py
 if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
 & $compiler /Qp packaging\windows.iss
 if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-$setup = (Resolve-Path 'dist\PiNT-Flow-0.1.0-beta.4-Windows-x64.exe').Path
+$version = python -c 'from flow.brand import VERSION; print(VERSION)'
+if ($LASTEXITCODE -ne 0) { throw 'Version lookup failed' }
+$setup = (Resolve-Path "dist\PiNT-Flow-$version-Windows-x64.exe").Path
 Get-FileHash -Algorithm SHA256 $setup
 if (-not $SmokeTest) { return }
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use a disposable runner for this installation test' }
 $testRoot = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
 $install = Join-Path $testRoot 'App'
 $env:FLOW_HOME = Join-Path $testRoot 'State'
-$env:QT_QPA_PLATFORM = 'offscreen'
+Write-Output "Testing the installer on $([Environment]::OSVersion.VersionString)"
+$env:QT_QPA_PLATFORM = 'windows'
 $job = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $install)) -PassThru -Wait
 if ($job.ExitCode -ne 0) { throw "Setup failed with code $($job.ExitCode)" }
 $binary = Join-Path $install 'PiNT Flow.exe'
@@ -31,6 +34,9 @@ try {
     Start-Sleep -Seconds 8
     $process.Refresh()
     if ($process.HasExited) { throw "App exited during startup with code $($process.ExitCode)" }
+    if ('qwindows.dll' -notin $process.Modules.ModuleName) { throw 'Qt Windows platform did not load' }
+    $archive = Join-Path $env:FLOW_HOME 'measurements.sqlite3'
+    if (!(Test-Path -LiteralPath $archive) -or (Get-Item $archive).Length -eq 0) { throw 'History did not initialise' }
     if (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object OwningProcess -EQ $process.Id) { throw 'Unexpected listener' }
 } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit(5000) }
@@ -38,4 +44,4 @@ try {
 $uninstall = Join-Path $install 'unins000.exe'
 $job = Start-Process -FilePath $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
 if ($job.ExitCode -ne 0 -or (Test-Path -LiteralPath $binary)) { throw 'Removal failed' }
-Write-Output 'Verified x64 application, installer, offscreen startup and removal.'
+Write-Output 'Verified x64 application, installer, native Windows startup, history and removal.'

@@ -1,4 +1,4 @@
-"""Local unsigned test build using the active virtual environment."""
+"""Build the native desktop application using the active virtual environment."""
 
 import os
 import platform
@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
-from flow.brand import NAME  # noqa: E402
+from flow.brand import NAME, VERSION  # noqa: E402
 
 
 def app_icon():
@@ -82,3 +82,13 @@ if __name__ == "__main__":
             "objc",
         ]
     PyInstaller.__main__.run([*flags, str(ROOT / "run.py")])
+    if sys.platform == "darwin":
+        # PyInstaller's generated bundle defaults to 0.0.0. Set the Finder version
+        # and renew the ad hoc signature before creating the disk image.
+        bundle = ROOT / "dist" / f"{NAME}.app"
+        plist = bundle / "Contents" / "Info.plist"
+        subprocess.run(
+            ["plutil", "-replace", "CFBundleShortVersionString", "-string", VERSION, plist],
+            check=True,
+        )
+        subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)

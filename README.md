@@ -1,12 +1,16 @@
 # PiNT Flow
 
-v0.1.0 Beta 4 for Apple Silicon macOS, Windows 11 x64 and a display-free Linux host. One desktop app contains Client, Server, Controller and History. It operates independently of Beacon and PiNT Hardware. No account, discovery, internet service or custom throughput protocol is required.
+PiNT Flow 0.2 runs on Windows 10 x64 (version 1809 or later), Windows 11 x64 and Apple Silicon macOS. A separate Linux package runs without a display. One desktop app contains Client, Server, Controller and History. It operates independently of Beacon and PiNT Hardware. No account, discovery, internet service or custom throughput protocol is required.
 
-**Beta software.** See [readiness and gaps](docs/readiness.md). Windows live iPerf3 remains experimental. Test only on authorised networks. The application does not download or bundle iPerf3.
+[Download the Windows x64 installer](https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.2/PiNT-Flow-0.2-Windows-x64.exe) · [All packages and checksums](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.2)
+
+If the previous installer rejected Windows 10, download the new installer above. Press **Windows + R**, enter `winver` and check for build 17763 or later. Close any running copy of Flow before installing. The installer is per user and unsigned.
+
+Physical Windows 10 testing is pending. Live iPerf3 on Windows remains experimental. See [readiness and gaps](docs/readiness.md). Test only on authorised networks. The application does not download or bundle iPerf3.
 
 ## First desktop test
 
-Use a trusted, separately installed iPerf3. Select its executable under Settings if needed. On Apple Silicon, copy the app from the DMG to Applications. On Windows x64 use the per-user installer. The Windows build is unsigned and the macOS app is ad hoc signed without notarisation. Follow your organisation's software installation policy. Linux users can start with [headless setup](packaging/HEADLESS.md).
+Use a trusted, separately installed iPerf3. Select its executable under Settings if needed. On Apple Silicon, copy the app from the DMG to Applications. The macOS app is ad hoc signed without notarisation. Follow your organisation's software installation policy. Linux users can start with [headless setup](packaging/HEADLESS.md).
 
 Open Server. Keep loopback, port 5201 and Timed. Select **Start server**, wait for Ready, return to Client and select **Start test**. Quick Test runs two short rate-limited TCP legs. Check the upload and download receiver figures, then return to Server and select **Stop server**. This measures the host only. Inspect History for the saved record.
 
@@ -51,10 +55,10 @@ python -m flow
 python scripts/build_desktop.py
 ```
 
-On Windows 11 x64 in PowerShell use a compatible Python x64 installation.
+On Windows 10 (1809+) or Windows 11, use PowerShell and Python x64. The release build uses Python 3.13 and limits Qt to [the last branch supporting Windows 10](https://doc.qt.io/qt-6.12/windows.html).
 
 ```powershell
-py -3.14 -m venv .venv
+py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install --no-index --find-links C:\wheels ".[desktop,test,build]"
 .venv\Scripts\python.exe -m flow
 .venv\Scripts\python.exe scripts\build_desktop.py

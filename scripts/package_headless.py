@@ -3,7 +3,6 @@
 import gzip
 import hashlib
 import io
-import re
 import tarfile
 import tomllib
 import zipfile
@@ -14,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def package():
     version = tomllib.loads((ROOT / "flow/brand.py").read_text())["VERSION"]
-    release = re.sub(r"b(\d+)$", r"-beta.\1", version)
-    name = f"PiNT-Flow-{release}-Linux-headless"
+    name = f"PiNT-Flow-{version}-Linux-headless"
     wheel = ROOT / "dist" / f"pint_flow-{version}-py3-none-any.whl"
     files = {wheel.name: wheel.read_bytes()}
     with zipfile.ZipFile(io.BytesIO(files[wheel.name])) as archive:

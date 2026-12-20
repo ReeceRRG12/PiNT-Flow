@@ -1,6 +1,6 @@
 # PiNT Flow | Headless Linux host
 
-This Beta 4 archive targets Debian and Ubuntu on x86-64 and ARM64, including 64-bit Raspberry Pi OS. The Python wheel is architecture-independent. Its runtime dependencies must match the target machine. Native hardware acceptance is pending.
+This archive targets Debian and Ubuntu on x86-64 and ARM64, including 64-bit Raspberry Pi OS. The Python wheel is architecture-independent. Its runtime dependencies must match the target machine. Native hardware acceptance is pending.
 
 ## Installation
 

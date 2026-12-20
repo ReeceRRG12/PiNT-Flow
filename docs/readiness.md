@@ -1,6 +1,14 @@
 # Local readiness review | 19 December 2026
 
-**Beta 4 is suitable for controlled local evaluation. Physical acceptance remains open.** The matrix records the development checks before native packaging. See the draft release notes for installer checks.
+## PiNT Flow 0.2
+
+The x64 installer now accepts Windows 10 from version 1809 (build 17763) and Windows 11. The previous installer required build 22000. Windows builds use [Qt 6.12 or earlier](https://doc.qt.io/qt-6.12/windows.html). The installer check runs on Windows Server 2022, below the old build limit. See the [release notes](https://github.com/ReeceRRG12/PiNT-Flow/releases/tag/v0.2) for package checks.
+
+Physical Windows 10 and 11 checks remain open. Record the Windows build and architecture, install the EXE, launch Flow from Start and confirm that it shows 0.2. Select a trusted iPerf3 executable, run the [first desktop test](../README.md#first-desktop-test), check both results in History and verify that Stop releases the listener.
+
+## Beta 4 development checks
+
+These results predate native packaging.
 
 | Scenario | Platform | Build | Engine version | Expected outcome | Actual outcome | Evidence | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
