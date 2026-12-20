@@ -62,6 +62,9 @@ class Guard:
         self.cancel = cancel
         self.verify = verify
         self.now = clock.monotonic
+        # A timed condition wait can round a 10 ms frame slot to a much
+        # longer OS scheduling interval. Use the clock's short sleep instead.
+        self.sleep = getattr(clock, "sleep", cancel.wait)
         self.wall = clock.time
         self.start = self.now()
         self.wall_start = self.wall()
@@ -90,9 +93,9 @@ class Guard:
             remaining = target - self.now()
             if remaining <= 0:
                 return
-            self.cancel.wait(
-                min(POLL, remaining, deadline - self.now(), self.expires - self.now())
-            )
+            delay = min(1 / TICKS, remaining, deadline - self.now(), self.expires - self.now())
+            if delay > 0:
+                self.sleep(delay)
 
 
 class Wire:

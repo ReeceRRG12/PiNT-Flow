@@ -7,7 +7,7 @@ version=$(plutil -extract CFBundleShortVersionString raw "dist/$app/Contents/Inf
 image="$PWD/dist/PiNT-Flow-$version-macOS-arm64.dmg"
 [ ! -e "$image" ] || { echo "Move the existing DMG before rebuilding." >&2; exit 1; }
 codesign --verify --deep --strict "dist/$app"
-lipo -verify_arch arm64 "dist/$app/Contents/MacOS/PiNT Flow"
+lipo "dist/$app/Contents/MacOS/PiNT Flow" -verify_arch arm64
 work=$(mktemp -d "$PWD/build/dmg.XXXXXX")
 stage="$work/stage"
 mount="$work/mounted"

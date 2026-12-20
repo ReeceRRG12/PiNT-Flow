@@ -7,6 +7,7 @@ import platform
 import socket
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -143,7 +144,22 @@ def no_load(guard):
 
 
 def sequential(guard):
-    from flow import exchange, native
+    from flow import exchange, native, network
+
+    for name, operation in (
+        ("condition wait", lambda: threading.Event().wait(0.009)),
+        ("clock sleep", lambda: time.sleep(0.009)),
+        ("local adapter check", lambda: network.selected_device(LOOP)),
+    ):
+        samples = []
+        for _ in range(12):
+            start = time.monotonic()
+            operation()
+            samples.append(1000 * (time.monotonic() - start))
+        print(
+            f"{name} in ms, mean {sum(samples) / len(samples):.2f}, max {max(samples):.2f}",
+            flush=True,
+        )
 
     print("Checking sequential transfer at 1 Mbps for two seconds per direction", flush=True)
     with session(guard, "Completed") as (_, plan, invite):
@@ -175,6 +191,10 @@ def sequential(guard):
                 rate = 8 * row["bytes"] / row["seconds"] / 1e6
                 check(math.isclose(row["mbps"], rate), "Bad receiver rate.")
             print(f"Verified {direction} received {summary['bytes']} bytes", flush=True)
+            check(
+                summary["bytes"] >= 225_000,
+                "Hosted loopback missed over 10% of the capped load.",
+            )
 
 
 def cancel_and_expire(guard):
