@@ -24,9 +24,11 @@ SUITES = {
     "native_io": "*",
     "network": "reject_invalid_host validate_bind denied_wifi windows_wifi ambiguous_route route_changes_and_observed_endpoints link_local_normalisation reject_mapped_non_unicast",
     "path_safety": "*",
+    "releases": "*",
     "runner": "plan",
     "server": "bad_settings safe_preview",
     "storage": "private_restart_duplicate_quota interrupted_write migration profiles",
+    "update_storage": "*",
     "windows_package": "*",
 }
 

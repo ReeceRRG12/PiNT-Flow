@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QScrollArea,
     QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -34,7 +35,15 @@ from .network import interfaces
 from .safety import OFFLINE_NOTICE
 from .server_ui import ServerPage
 from .storage import Store, home
+from .update_ui import AboutPage
 from .widgets import button, label, mark, panel, row, spin, theme
+
+
+def scroll_page(widget):
+    page = QScrollArea()
+    page.setWidgetResizable(True)
+    page.setWidget(widget)
+    return page
 
 
 class Window(QMainWindow):
@@ -87,29 +96,45 @@ class Window(QMainWindow):
         self.controller = ControllerPage(self)
         self.add("Controller", self.controller)
         self.history = History(self)
-        self.add("History", self.history)
+        self.history_button = self.add("History", self.history)
         nav.addStretch()
         nav.addWidget(label("SYSTEM", "eyebrow"))
         self.add("Interfaces", self.adapters())
-        self.add("Settings", self.settings(engine_path))
+        self.settings_tabs = QTabWidget()
+        self.settings_tabs.addTab(scroll_page(self.settings(engine_path)), "General")
+        self.about = AboutPage(self.config)
+        self.about_page = scroll_page(self.about)
+        self.settings_tabs.addTab(self.about_page, "About")
+        self.settings_button = self.add("Settings", self.settings_tabs, scroll=False)
         self.group.button(0).setChecked(True)
+        self.update_notice = button("", self.show_update)
+        self.update_notice.hide()
+        self.statusBar().addPermanentWidget(self.update_notice)
+        self.about.available.connect(self.update_available)
         self.statusBar().addPermanentWidget(label(f"{NAME}  {VERSION}   ", "muted"))
         self.notice(f"Local host   {socket.gethostname()}")
 
-    def add(self, name, widget):
+    def add(self, name, widget, *, scroll=True):
         b = button(name, lambda: None, "nav")
         b.setCheckable(True)
         self.nav.addWidget(b)
-        s = QScrollArea()
-        s.setWidgetResizable(True)
-        s.setWidget(widget)
-        self.group.addButton(b, self.pages.addWidget(s))
+        self.group.addButton(b, self.pages.addWidget(scroll_page(widget) if scroll else widget))
+        return b
+
+    def update_available(self, version):
+        self.update_notice.setText(f"View update   ·   {version}")
+        self.update_notice.setVisible(bool(version))
+
+    def show_update(self):
+        self.settings_button.click()
+        self.settings_tabs.setCurrentWidget(self.about_page)
+        self.about_page.verticalScrollBar().setValue(0)
 
     def navigate(self, i):
         self.pages.setCurrentIndex(i)
         self.title.setText(self.group.button(i).text())
 
-        if self.pages.currentWidget().widget() is self.history:
+        if self.group.button(i) is self.history_button:
             self.history.refresh()
 
     def reuse(self, r):
@@ -326,6 +351,7 @@ class Window(QMainWindow):
         self.client.preview()
 
     def closeEvent(self, event):
+        self.about.shutdown()
         self.client.cancel.set()
         self.server.shutdown()
         self.controller.shutdown()

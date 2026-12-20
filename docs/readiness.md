@@ -1,6 +1,6 @@
 # PiNT Flow readiness
 
-## 0.5 measurement modes
+## 0.6 measurement modes
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 
@@ -14,6 +14,12 @@ PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine 
 | Loopback | A completed run exercises local connections and receiver reporting on one host | A real LAN path, adapter binding, wireless capacity and interaction with other applications |
 
 See [native design and limits](native.md) and [headless commands](headless.md#operation). Set `PINT_FLOW_OFFLINE=1` before starting Flow to block live operation including loopback. The guarded source suite uses `python scripts/check_offline.py`.
+
+## Desktop update checks
+
+The [About page](../README.md#desktop-updates) reads the public PiNT Flow release metadata over HTTPS. The request needs no token, test record or device identifier. A stable tag must be `vX.Y` or `vX.Y.Z`. A missing patch number counts as zero. Each release needs one uploaded `PiNT-Flow-<version>-macOS-arm64.dmg` and one `PiNT-Flow-<version>-Windows-x64.exe` with GitHub's size and SHA-256 digest.
+
+The guarded suite checks version selection and staged files. The desktop tests in `tests/test_update_ui.py` use simulated replies to check preference persistence, the offline hold, redirects, cancellation and retry. Before distributing a build, verify the packaged app can reach GitHub on an authorised host. Check that the saved file carries macOS quarantine or Windows Mark of the Web. The Downloads folder must support hard links and the relevant security marking. Verify that launching with fresh preferences stays passive.
 
 ## macOS and physical network checks
 

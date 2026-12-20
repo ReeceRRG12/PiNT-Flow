@@ -4,7 +4,7 @@ This guide covers the Flow producer, controller and portable result contracts. F
 
 ## mDNS discovery
 
-Browse **`_pint-flow._tcp.local.`** on the client's selected LAN interface. For APIs that take the domain separately use `_pint-flow._tcp` and `local.`. Flow 0.5 advertises a native server while it is waiting for its one connection. Discovery leaves the final Flow 0.4 TCP handshakes unchanged.
+Browse **`_pint-flow._tcp.local.`** on the client's selected LAN interface. For APIs that take the domain separately use `_pint-flow._tcp` and `local.`. Flow 0.6 advertises a native server while it is waiting for its one connection. Discovery leaves the final Flow 0.4 TCP handshakes unchanged.
 
 **Do not probe the TCP port.** A successful connection takes the only test slot, even if the handshake fails. Resolve the DNS-SD instance, display the result for selection and connect only when the operator starts a test.
 
@@ -15,9 +15,9 @@ For example, a LAN speed test server on `192.0.2.51` publishes these records.
 | PTR for `_pint-flow._tcp.local.` | `PiNT Flow 192-0-2-51 (5202)._pint-flow._tcp.local.` |
 | SRV for that instance | `0 0 5202 pint-flow-192-0-2-51-5202.local.` |
 | A for the SRV target | `192.0.2.51` |
-| TXT for that instance | `txtvers=1` `version=0.5` `mode=speed` `wire=2` `seconds=10` |
+| TXT for that instance | `txtvers=1` `version=0.6` `mode=speed` `wire=2` `seconds=10` |
 
-For a default **Limited test**, including the headless server, TXT contains `txtvers=1` `version=0.5` `mode=limited` `wire=1` `seconds=2` `max_bps=1000000`. Each key and value is a separate `key=value` string.
+For a default **Limited test**, including the headless server, TXT contains `txtvers=1` `version=0.6` `mode=limited` `wire=1` `seconds=2` `max_bps=1000000`. Each key and value is a separate `key=value` string.
 
 * Use `txtvers` for the discovery format. `version` identifies the application build. Match `mode` and `wire` to the native PNTI handshake. Ignore unknown keys. Skip unsupported formats or conflicting modes.
 * `seconds` is the duration per direction for speed tests and the maximum per direction for limited tests. Limited tests also give the maximum rate in bits per second. A client requesting two seconds at 1 Mbps needs at least `seconds=2` and `max_bps=1000000`.
@@ -27,7 +27,7 @@ For a default **Limited test**, including the headless server, TXT contains `txt
 
 The optional desktop checkbox **Advertise via mDNS** defaults to on. The CLI equivalent for opting out is `server start --no-mdns`. Clients, offline operation, loopback, iPerf3 and managed sessions do not advertise.
 
-## Flow 0.5 engine choice
+## Flow 0.6 engine choice
 
 [PiNT Flow TCP/1](../native.md) is the default for one native client and one native server. Desktop and Beacon use `flow.native.run_ip` with a numeric IPv4 address and TCP 5202 by default. The default desktop **LAN speed test** uses `flow.native.speed_plan` and requires `NativeServer(..., speed_test=True)`. The client and listener must agree on **LAN speed test** or **Limited test**. Standalone Flow clients use the same test. It runs independently of `network.control/1`. Existing managed groups and stock peers use iPerf3. No engine fallback takes place.
 

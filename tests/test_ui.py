@@ -101,6 +101,32 @@ def test_desktop(tmp_path, monkeypatch):
         w.close()
 
 
+def test_update_notice_opens_settings_about(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        w.resize(800, 540)
+        w.show()
+        app.processEvents()
+        assert not w.update_notice.isVisible() and w.about.client.network is None
+        w.settings_button.click()
+        assert w.settings_tabs.tabText(w.settings_tabs.currentIndex()) == "General"
+        assert w.file.isVisible()
+        w.group.button(0).click()
+        w.about.available.emit("99.0")
+        assert w.update_notice.isVisible() and "99.0" in w.update_notice.text()
+        assert w.client.isVisible()
+        w.update_notice.click()
+        app.processEvents()
+        assert w.title.text() == "Settings" and w.about.isVisible()
+        assert w.settings_tabs.tabText(w.settings_tabs.currentIndex()) == "About"
+        assert not w.update_notice.isVisible() and w.about.client.network is None
+    finally:
+        w.close()
+
+
 @pytest.mark.parametrize(
     ("outcome", "label"),
     [

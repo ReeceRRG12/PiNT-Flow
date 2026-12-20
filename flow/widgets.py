@@ -157,6 +157,13 @@ def theme(light):
     QLabel#muted {{font-size:13px;color:{muted};}}
     QLabel#eyebrow {{font-size:11px;font-weight:700;letter-spacing:1.4px;color:{accent};}}
     QFrame#panel {{background:{panel};border:1px solid {border};border-radius:12px;}}
+    QTabWidget {{background:{bg};}}
+    QTabWidget::pane {{border:0;margin-top:10px;}}
+    QTabBar::tab {{color:{muted};padding:8px 18px;border-bottom:2px solid {border};font-weight:600;}}
+    QTabBar::tab:selected {{color:{accent};border-bottom-color:{accent};}}
+    QTabBar::tab:hover {{background:{selection};}}
+    QProgressBar {{background:{raised};border:0;border-radius:4px;max-height:8px;}}
+    QProgressBar::chunk {{background:{accent};border-radius:4px;}}
     QPushButton,QLineEdit,QComboBox,QAbstractSpinBox,QTextEdit,QPlainTextEdit,QTableView,QListView,QTreeView,QHeaderView::section {{
        background:{raised};border:1px solid {border};border-radius:7px;padding:6px 9px;min-height:20px;selection-background-color:{selection};selection-color:{fg};}}
     QPushButton {{padding:7px 14px;font-weight:600;}}

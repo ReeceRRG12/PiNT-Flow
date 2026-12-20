@@ -2,6 +2,8 @@
 
 PiNT Flow is provided under the repository [MIT licence](LICENSE). The original PiNT design informed the palette and layout. This standalone implementation has its own program, mark and assets.
 
+The desktop update checks, verified download handling and tests adapt code from [PiNT Terminal](https://github.com/ReeceRRG12/PiNT-Terminal/tree/8ce2eb60d6d815c0ff7b2ec614a6ce37037e206d), copyright (c) 2026 ReeceRRG12, under the same MIT licence.
+
 The development build used Python 3.14.4 (PSF), psutil 7.2.2 (BSD-3-Clause), cryptography 50.0.2 (Apache-2.0 or BSD-3-Clause), cffi 2.1.1 (MIT-0), pycparser 3.12 (BSD-3-Clause), PyObjC core 13.1 (MIT), PySide6 Essentials and shiboken6 6.12.0 (LGPL-3.0-only or applicable GPL options), Qt runtime components and PyInstaller 6.22.3 (GPL with bootloader exception).
 
 ## Local network discovery
@@ -14,6 +16,6 @@ The Windows x64 and Apple Silicon desktop packages include [ESnet iPerf3 3.22.2]
 
 ## Windows runtime
 
-The Windows helper uses an unmodified, dynamically loaded Cygwin 3.6.12-1 x64 runtime distributed under [LGPL v3 or later with the Cygwin linking exception](https://cygwin.com/licensing.html). Its `cygwin1.dll`, `CYGWIN_LICENSE`, `COPYING`, `COPYING.LIB` and `COPYING.NEWLIB` are together in `_internal/engine`. No system Cygwin installation is needed. The [corresponding source and build recipe](https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.5/cygwin-3.6.12-1-src.tar.xz) are available at no charge alongside the installer. The archive contains the Cygport recipe and the upstream Newlib/Cygwin source. To rebuild, extract the archive and run `cygport cygwin.cygport all` in the resulting directory with the necessary Cygwin development packages. See `scripts/build_iperf.py` for the exact runtime and source hashes.
+The Windows helper uses an unmodified, dynamically loaded Cygwin 3.6.12-1 x64 runtime distributed under [LGPL v3 or later with the Cygwin linking exception](https://cygwin.com/licensing.html). Its `cygwin1.dll`, `CYGWIN_LICENSE`, `COPYING`, `COPYING.LIB` and `COPYING.NEWLIB` are together in `_internal/engine`. No system Cygwin installation is needed. The [corresponding source and build recipe](https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.6/cygwin-3.6.12-1-src.tar.xz) are available at no charge alongside the installer. The archive contains the Cygport recipe and the upstream Newlib/Cygwin source. To rebuild, extract the archive and run `cygport cygwin.cygport all` in the resulting directory with the necessary Cygwin development packages. See `scripts/build_iperf.py` for the exact runtime and source hashes.
 
 Linux host archives and Python wheels do not contain iPerf3 or the Cygwin runtime. No application downloads an executable at startup.

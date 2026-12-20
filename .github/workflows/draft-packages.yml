@@ -1,7 +1,7 @@
 name: Verify Linux and Windows packages
 on:
   push:
-    branches: ['release/0.4', 'release/0.5']
+    branches: ['release/0.4', 'release/0.5', 'release/0.6']
   workflow_dispatch:
     inputs:
       release_id:
@@ -124,6 +124,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
           $selection = @(
             'tests/test_windows_package.py', 'tests/test_contract.py', 'tests/test_metrics.py',
+            'tests/test_releases.py', 'tests/test_update_storage.py', 'tests/test_update_ui.py',
             'tests/test_ui.py', 'tests/test_engine.py', 'tests/test_native.py', 'tests/test_discovery.py',
             'tests/test_native_cli.py', 'tests/test_native_protocol.py', 'tests/test_native_io.py',
             '--deselect=tests/test_ui.py::test_live_client',
@@ -133,6 +134,8 @@ jobs:
           )
           python -m pytest -q @selection
           if ($LASTEXITCODE -ne 0) { throw 'Windows regression checks failed' }
+      - name: Verify a real stable update without launching the download
+        run: python -I -B scripts/check_updates_hosted.py
       - name: Prepare the Cygwin build tools
         run: ./scripts/setup_cygwin.ps1
       - name: Build and smoke-test the per-user installer

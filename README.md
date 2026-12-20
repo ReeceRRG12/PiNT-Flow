@@ -1,4 +1,4 @@
-# PiNT Flow 0.5
+# PiNT Flow 0.6
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
@@ -15,6 +15,16 @@ PiNT Flow measures how much data reaches a receiver between two computers. Choos
 The desktop packages target Windows 10 x64 from version 1809, Windows 11 x64 and Apple Silicon macOS. The Linux package works without a display. Native tests require no iPerf3 installation, account, Beacon or PiNT Hardware.
 
 Close any running copy before upgrading. Check the package against its release checksum. On Windows, run the x64 installer. On Apple Silicon, copy PiNT Flow from the disk image into Applications. On Linux, follow the installation guide in the headless archive.
+
+## Desktop updates
+
+If you use Flow 0.5 or earlier, install [Flow 0.6 or later](https://github.com/ReeceRRG12/PiNT-Flow/releases) manually to get these controls.
+
+In **Settings → About**, choose **Check for updates** to compare the installed version with the latest stable GitHub release. **Check for updates on launch** is off by default. Turn it on to check once when the desktop starts. If a newer package is available, choose **View update** in the status bar to see the release notes. You can still check manually with launch checks turned off.
+
+Choose **Download update** to save the Windows x64 installer or Apple Silicon disk image to Downloads. You can cancel during transfer. Flow checks the size and SHA-256 against GitHub's release metadata and applies the operating system's download marking before making the file available. Existing files are preserved. The checksum verifies the file against GitHub's copy and does not independently verify the publisher.
+
+Choose **Open Downloads**, finish any tests and quit Flow before installing. Flow never runs the installer. The headless host has no automatic update checks.
 
 ## Run a PiNT IP test
 
@@ -34,7 +44,7 @@ For a light connectivity check, choose **Limited test** on both ends. It default
 
 ## Try the offline example
 
-To keep Flow offline on macOS, Windows or Linux, set the environment variable `PINT_FLOW_OFFLINE=1` before starting it. This blocks live tests, listeners, pairing and iPerf3 execution, including loopback. History and simulation remain available.
+To keep Flow offline on macOS, Windows or Linux, set the environment variable `PINT_FLOW_OFFLINE=1` before starting it. This blocks live tests, listeners, pairing and iPerf3 execution, including loopback. It also blocks update checks and downloads, even if launch checks were enabled. History and simulation remain available.
 
 In **Client**, choose **Run simulation**. The example runs both ends in memory at 1 Mbps for two seconds each way. It ignores the selected destination, sends no network traffic and adds no History entry. A loopback test uses real local sockets and bypasses the physical network. Neither measures LAN speed.
 
