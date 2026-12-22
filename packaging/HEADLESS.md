@@ -1,4 +1,4 @@
-# PiNT Flow 0.6 | Headless Linux host
+# PiNT Flow 0.6.1 | Headless Linux host
 
 The default **PiNT Flow TCP/1** client and server use one rate-limited connection to the selected IPv4 address. Native operation needs no iPerf3 installation, GUI, system service or other PiNT application. Choose a separate trusted iPerf3 installation for stock servers and managed groups.
 
@@ -29,7 +29,7 @@ pint-flow-host --json doctor
 pint-flow-host --json simulate
 ```
 
-Look for version `0.6`, engine `PiNT Flow TCP/1` and a result with both `source` and `outcome` set to `simulated`. Set `PINT_FLOW_OFFLINE=1` before launch to block live operation, including loopback. In that environment the native doctor reports `live` as `false`.
+Look for version `0.6.1`, engine `PiNT Flow TCP/1` and a result with both `source` and `outcome` set to `simulated`. Set `PINT_FLOW_OFFLINE=1` before launch to block live operation, including loopback. In that environment the native doctor reports `live` as `false`.
 
 Native LAN servers advertise [`_pint-flow._tcp.local.`](docs/integration/README.md#mdns-discovery) on the selected interface until the first connection, stop or expiry. Add `--no-mdns` to `server start` to disable this. Loopback stays private.
 

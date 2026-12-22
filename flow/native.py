@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import ssl
 import time
 from datetime import datetime, timedelta
 
@@ -128,6 +129,17 @@ def _append(record, direction, report, terms, start, emit):
     emit("summary", summary)
 
 
+def _request(wire, endpoints, terms, deadline):
+    try:
+        protocol.request(wire, endpoints, terms, deadline)
+    except (ssl.SSLEOFError, ConnectionError) as exc:
+        # The protocol closes on a refusal without sending the client a reason.
+        raise ConnectionError(
+            "The server closed the connection before the test started. Select the same test "
+            "mode at both ends, then check the server's limits and remaining time."
+        ) from exc
+
+
 def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
     validate_plan(plan)
     simulated = simulation is not None
@@ -184,7 +196,7 @@ def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
         connection = (simulation if simulated else io.connect)(plan, path, guard, deadline)
         with connection as wire:
             wire.perform(wire.tls.do_handshake, deadline)
-            protocol.request(wire, endpoints, terms, deadline)
+            _request(wire, endpoints, terms, deadline)
             record["observed"] = dict(
                 source=plan.bind,
                 destination=plan.host,

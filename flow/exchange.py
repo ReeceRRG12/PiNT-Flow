@@ -54,7 +54,8 @@ _SENSITIVE = re.compile(
     r"(?:credential|passw|secret|pairing|private_key|token|invitation|^invite$|certificate)",
     re.I,
 )
-_INVITATION = re.compile(r"PF1\.[a-f0-9]{64}\.[A-Za-z0-9_-]{43}")
+# Current invitations have no prefix. Early 0.4 builds used PF1.
+_INVITATION = re.compile(r"(?:PF1\.)?[a-f0-9]{64}\.[A-Za-z0-9_-]{43}")
 
 
 def _check(ok, field: str) -> None:
@@ -88,6 +89,11 @@ def _timestamp(value):
     return stamp
 
 
+def reject_invitations(*texts: str) -> None:
+    if any(_INVITATION.search(text) for text in texts):
+        raise ValueError("Remove private invitations from performance evidence.")
+
+
 def _tree(value, depth=0):
     _check(depth <= 20, "nesting depth")
     if isinstance(value, dict):
@@ -108,8 +114,7 @@ def _tree(value, depth=0):
             _tree(child, depth + 1)
     elif isinstance(value, str):
         _check(len(value) <= 65536 and "\x00" not in value, "text")
-        if _INVITATION.search(value):
-            raise ValueError("Remove private invitations from performance evidence.")
+        reject_invitations(value)
         value.encode("utf-8")
     elif type(value) in (int, float):
         _check(-1e20 <= value <= 1e20, "finite number")

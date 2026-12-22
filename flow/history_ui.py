@@ -60,10 +60,15 @@ def _fill(table, rows):
     table.blockSignals(False)
 
 
+def _mbps(value, sign=""):
+    """Three significant figures, without scientific notation on multi-gigabit links."""
+    return f"{value:{sign}.3g}" if abs(value) < 100 else f"{value:{sign}.0f}"
+
+
 def _rate(stats):
     if not stats or not stats["count"]:
         return "Unavailable"
-    return f"{stats['median']:.3g}   ·   n={stats['count']}\n{stats['low']:.3g} to {stats['high']:.3g}"
+    return f"{_mbps(stats['median'])}   ·   n={stats['count']}\n{_mbps(stats['low'])} to {_mbps(stats['high'])}"
 
 
 def _stamp(r):
@@ -89,7 +94,7 @@ def _details(r):
         lines.append(
             f"Run {s.get('repetition') or 1}   {s.get('direction')} {s.get('role')}   "
             + "   ·   ".join(
-                f"{s[k]:.6g} {unit}"
+                (f"{s[k]:,}" if isinstance(s[k], int) else f"{s[k]:.6g}") + f" {unit}"
                 for k, unit in [
                     ("mbps", "Mbps"),
                     ("seconds", "s"),
@@ -378,7 +383,7 @@ class History(QWidget):
         self.details.setPlainText(text)
         self.summary.setText(
             "    ·    ".join(
-                f"{d.title()} {role}    {s['median']:.3g} Mbps median, n={s['count']}, range {s['low']:.3g} to {s['high']:.3g}"
+                f"{d.title()} {role}    {_mbps(s['median'])} Mbps median, n={s['count']}, range {_mbps(s['low'])} to {_mbps(s['high'])}"
                 for (d, role), s in summarise(r).items()
                 if s["count"]
             )
@@ -460,7 +465,9 @@ class History(QWidget):
         result = compare(r, self.current)
         rows = []
         for item in result["rows"]:
-            change = "Unavailable" if item["delta"] is None else f"{item['delta']:+.3g} Mbps"
+            change = (
+                "Unavailable" if item["delta"] is None else f"{_mbps(item['delta'], '+')} Mbps"
+            )
             if item["percent"] is not None:
                 change += f"\n{item['percent']:+.2f}%"
             rows.append(

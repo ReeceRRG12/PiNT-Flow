@@ -9,7 +9,7 @@ import psutil
 from .aggregate import aggregate
 from .endpoint import FIELDS, PROTOCOL, limits, uid
 from .endpoint import Endpoint as Endpoint
-from .exchange import validate
+from .exchange import reject_invitations, validate
 from .transport import Gate
 
 
@@ -153,6 +153,8 @@ class Controller:
         if len(client_ids) != len(set(client_ids)):
             raise ValueError("Duplicate participant")
         limits(plan, len(client_ids))
+        # Every client record carries these notes and would be refused after the test.
+        reject_invitations(notes)
         with self.lock:
             servers = [
                 p

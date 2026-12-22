@@ -223,9 +223,10 @@ def test_native_simulation_is_portable_and_inert(tmp_path):
         assert load(dest)["source"] == "simulated"
 
 
-def test_reject_private_invitations_and_contradictory_origin(tmp_path):
+@pytest.mark.parametrize("prefix", ["", "PF1."])
+def test_reject_private_invitations_and_contradictory_origin(tmp_path, prefix):
     record = load(FIX.parents[1] / "flow-04-offline-example.json")
-    invitation = "PF1." + "0" * 64 + "." + "z" * 43
+    invitation = prefix + "0" * 64 + "." + "z" * 43
     dest = tmp_path / "run.json"
     for change in (
         {"notes": "Do not export " + invitation},
@@ -245,3 +246,22 @@ def test_reject_private_invitations_and_contradictory_origin(tmp_path):
         dest.write_text(json.dumps(altered))
         with pytest.raises(ValueError):
             load(dest)
+
+
+def test_generated_invitation_is_refused_before_a_group_starts():
+    import threading
+    from types import SimpleNamespace
+
+    from flow.control import Controller
+    from flow.model import Plan
+    from flow.transport import Gate
+
+    gate = SimpleNamespace(
+        _lock=threading.Lock(), _tickets={}, _closed=False, _pin="0123456789abcdef" * 4
+    )
+    invitation = Gate.invite(gate)
+    session = SimpleNamespace(closed=threading.Event(), job=None)
+    with pytest.raises(ValueError, match="private invitations"):
+        Controller.start(session, Plan(), ["client"], notes="Joined with " + invitation)
+    record = load(FIX.parents[1] / "flow-04-offline-example.json")
+    validate({**record, "notes": "SHA-256 " + "0" * 64 + ". Checked."})

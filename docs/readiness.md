@@ -1,6 +1,6 @@
 # PiNT Flow readiness
 
-## 0.6 measurement modes
+## 0.6.1 measurement modes
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 

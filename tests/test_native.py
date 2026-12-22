@@ -3,6 +3,7 @@
 import json
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -135,3 +136,43 @@ def test_simulated_peer_failure_survives_eof(monkeypatch):
     assert result["outcome"] == "failed"
     assert "Test plan exceeds server limits" in result["warnings"][-1]
     assert not result["summaries"]
+
+
+def test_refused_request_tells_the_client_what_to_check(monkeypatch):
+    from contextlib import contextmanager
+
+    from flow import native_protocol
+
+    pairs = []
+    client = native._client
+
+    def capture(plan, cancel, emit, *, simulation):
+        pairs.append(simulation)
+        return client(plan, cancel, emit, simulation=simulation)
+
+    monkeypatch.setattr(native, "_client", capture)
+    assert simulation.simulate()["outcome"] == "simulated"
+
+    @contextmanager
+    def remote(*args):
+        # A remote client never sees the simulated peer's internal error.
+        try:
+            with pairs[0](*args) as wire:
+                yield wire
+        except RuntimeError as exc:
+            assert "same test mode" in str(exc)
+            raise exc.__cause__ from None
+
+    # The in-memory peer accepts limited tests only.
+    plan = native.speed_plan(bind="192.0.2.50", host="192.0.2.51")
+    result = client(plan, threading.Event(), lambda *_: None, simulation=remote)
+    assert result["outcome"] == "failed" and not result["summaries"]
+    assert "same test mode at both ends" in result["warnings"][-1]
+
+    for error in (ConnectionResetError(), ConnectionError("Peer closed during receive.")):
+        monkeypatch.setattr(native_protocol, "request", Mock(side_effect=error))
+        with pytest.raises(ConnectionError, match="same test mode"):
+            native._request(None, None, None, None)
+    monkeypatch.setattr(native_protocol, "request", Mock(side_effect=TimeoutError("Deadline")))
+    with pytest.raises(TimeoutError, match="Deadline"):
+        native._request(None, None, None, None)

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from . import native
 from .chart import Timeline
 from .engine import command
+from .exchange import reject_invitations
 from .model import Plan
 from .network import inspect_path, interfaces, native_path
 from .profiles import DEFAULTS
@@ -37,6 +38,15 @@ def path_text(d, sources=None):
         f"{d['interface']}  ·  {kind}  ·  {d['family']}     {d['source']}  →  {d['destination']}\n"
         + "  ".join(d["warnings"])
     )
+
+
+def local_sources():
+    return {
+        (nic["name"], addr): nic.get("kind")
+        for nic in interfaces()
+        if nic["up"]
+        for addr in nic["addresses"]
+    }
 
 
 def permission_hint(host):
@@ -109,7 +119,7 @@ class Client(QWidget):
     def __init__(self, window):
         super().__init__()
         self.window = window
-        self.job = self.check = None
+        self.job = self.check = self.scan = None
         self.cancel = threading.Event()
         self.layout_box = layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -121,12 +131,7 @@ class Client(QWidget):
         self.bind.setSizeAdjustPolicy(
             self.bind.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.sources = {
-            (nic["name"], addr): nic.get("kind")
-            for nic in interfaces()
-            if nic["up"]
-            for addr in nic["addresses"]
-        }
+        self.sources = local_sources()
         self.setup, self.form = panel()
         self.transport = combo(["LAN speed test", "Limited test", "iPerf3"])
         self.transport.setAccessibleName("Client test")
@@ -158,7 +163,11 @@ class Client(QWidget):
         self.inspect_button = button("Check path", self.inspect)
         self.inspect_button.setMaximumWidth(125)
         self.path = label("", "muted", True)
-        self.form.addLayout(row(self.path, self.inspect_button))
+        self.refresh_button = button("Refresh", self.refresh_sources)
+        self.refresh_button.setMaximumWidth(90)
+        self.refresh_button.setAccessibleName("Refresh source interfaces")
+        self.refresh_button.setToolTip("Look for new or changed local adapters and addresses.")
+        self.form.addLayout(row(self.path, self.refresh_button, self.inspect_button))
         self.advanced = QWidget()
         grid = QGridLayout(self.advanced)
         grid.setContentsMargins(0, 4, 0, 4)
@@ -335,28 +344,66 @@ class Client(QWidget):
             self.host.clear()
         elif not self.host.text():
             self.host.setText("127.0.0.1")
-        self.bind.blockSignals(True)
-        self.bind.clear()
-        self.bind.addItem("Select a LAN interface" if use_native else "Automatic route")
-        for (name, addr), kind in self.sources.items():
-            if use_native and (
-                ":" in addr or addr == "0.0.0.0" or ip_address(addr).is_loopback
-            ):
-                continue
-            device = f"{name} ({kind})" if kind and kind not in ("Unknown", name) else name
-            self.bind.addItem(f"{device}  ·  {addr}", addr)
-        self.bind.blockSignals(False)
+        self._fill_sources()
         self.port.setValue(native.PORT if use_native else 5201)
         if not use_native:
             self.select_profile(self.profile.currentText())
         focus = [self.transport, self.profile, self.advance, self.host, self.port, self.bind]
-        focus.append(self.inspect_button)
+        focus.extend((self.refresh_button, self.inspect_button))
         if use_native:
             focus.extend((self.native_direction, self.native_duration, self.native_rate))
         focus.extend((self.demo, self.start, self.stop))
         for first, second in zip(focus, focus[1:]):
             QWidget.setTabOrder(first, second)
         self.changed()
+
+    def _fill_sources(self):
+        self.bind.blockSignals(True)
+        self.bind.clear()
+        self.bind.addItem("Select a LAN interface" if self.is_native else "Automatic route")
+        for (name, addr), kind in self.sources.items():
+            if self.is_native and (
+                ":" in addr or addr == "0.0.0.0" or ip_address(addr).is_loopback
+            ):
+                continue
+            device = f"{name} ({kind})" if kind and kind not in ("Unknown", name) else name
+            self.bind.addItem(f"{device}  ·  {addr}", addr)
+        self.bind.blockSignals(False)
+
+    def _keep_missing_source(self, address):
+        """Never replace a chosen source with the automatic route."""
+        self.bind.addItem(f"Unavailable · {address}", address)
+        self.bind.setCurrentIndex(self.bind.count() - 1)
+        self.path.setText(
+            "Saved interface unavailable. Select an assigned address before starting."
+        )
+
+    def refresh_sources(self):
+        if self.scan:
+            return
+        self.refresh_button.setEnabled(False)
+
+        def finish(sources, error=""):
+            self.scan.deleteLater()
+            self.scan = None
+            self.refresh_button.setEnabled(True)
+            if error:
+                self.window.notice(f"Cannot refresh local addresses. {error}")
+                return
+            self.sources = sources
+            selected = self.bind.currentData()
+            self._fill_sources()
+            index = self.bind.findData(selected) if selected else 0
+            self.bind.setCurrentIndex(max(index, 0))
+            self.changed()
+            if index < 0:
+                self._keep_missing_source(selected)
+
+        self.scan = Task(self).start(
+            lambda _: local_sources(),
+            finish,
+            lambda error: finish(None, error or "Unknown error."),
+        )
 
     def select_profile(self, name):
         if self.is_native:
@@ -475,11 +522,7 @@ class Client(QWidget):
                 else:
                     w.setValue(v)
         if index < 0:
-            self.bind.addItem(f"Unavailable · {plan.bind}", plan.bind)
-            self.bind.setCurrentIndex(self.bind.count() - 1)
-            self.path.setText(
-                "Saved interface unavailable. Select an assigned address before starting."
-            )
+            self._keep_missing_source(plan.bind)
         self.preview()
 
     def preview(self, *_):
@@ -595,6 +638,7 @@ class Client(QWidget):
             if use_native:
                 native.validate_plan(p)
             else:
+                reject_invitations(self.label_input.text(), self.notes.text(), self.code.text())
                 for d in p.legs:
                     arguments(p, engine, p.host, d)
         except ValueError as e:

@@ -404,6 +404,103 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
         w.close()
 
 
+def test_client_refresh_finds_new_adapters_and_keeps_the_chosen_source(tmp_path, monkeypatch):
+    offline_ui(monkeypatch, notice="")
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    adapters = [dict(name="en0", up=True, kind="Wi-Fi", addresses=["192.0.2.50"])]
+    monkeypatch.setattr(client_ui, "interfaces", lambda: [dict(nic) for nic in adapters])
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        c = w.client
+
+        def refresh():
+            c.refresh_button.click()
+            assert not c.refresh_button.isEnabled()
+            wait_for(app, lambda: c.scan is None)
+            assert c.refresh_button.isEnabled()
+
+        c.host.setText("192.0.2.51")
+        c.bind.setCurrentIndex(c.bind.findData("192.0.2.50"))
+        adapters.insert(
+            0, dict(name="en17", up=True, kind="Ethernet", addresses=["192.0.2.60"])
+        )
+        assert c.bind.findData("192.0.2.60") < 0
+        refresh()
+        assert c.bind.findData("192.0.2.60") > 0
+        assert c.bind.currentData() == "192.0.2.50" and c.start.isEnabled()
+        for mode in ("LAN speed test", "iPerf3"):
+            c.transport.setCurrentText(mode)
+            c.bind.setCurrentIndex(c.bind.findData("192.0.2.60"))
+            ethernet = adapters.pop(0)
+            refresh()
+            # Losing the adapter must not fall back to another source or the default route.
+            assert c.plan().bind == "192.0.2.60" and not c.start.isEnabled()
+            assert c.bind.currentText().startswith("Unavailable")
+            assert "unavailable" in c.path.text()
+            adapters.insert(0, ethernet)
+            refresh()
+            assert c.bind.currentData() == "192.0.2.60" and c.start.isEnabled()
+            assert c.bind.currentText().startswith("en17 (Ethernet)")
+        monkeypatch.setattr(client_ui, "interfaces", lambda: 1 / 0)
+        refresh()
+        assert "Cannot refresh" in w.statusBar().currentMessage()
+        assert c.bind.currentData() == "192.0.2.60"
+    finally:
+        w.close()
+
+
+def test_invitation_in_notes_stops_before_the_test(tmp_path, monkeypatch):
+    offline_ui(monkeypatch, notice="")
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    monkeypatch.setattr(client_ui, "run", lambda *_, **__: pytest.fail("Test started"))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        c = w.client
+        c.transport.setCurrentText("iPerf3")
+        w.engine = SimpleNamespace(path="/x", require=lambda *_: None, supports=lambda _: True)
+        c.notes.setText("0" * 64 + "." + "z" * 43)
+        c.start.click()
+        app.processEvents()
+        assert c.job is None and "private invitations" in c.detail.text()
+    finally:
+        w.close()
+
+
+def test_history_shows_multi_gigabit_rates_in_full(tmp_path, monkeypatch):
+    from pathlib import Path
+    from uuid import uuid4
+
+    from flow.exchange import load
+
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+        record["config"].update(duration=2, warmup=0)
+        for rate in (940, 2350):
+            record["id"] = str(uuid4())
+            for row in record["summaries"]:
+                row.update(seconds=2, bytes=rate * 250_000, mbps=rate)
+            w.store.save(record)
+        page = w.history
+        w.history_button.click()
+        wait_for(app, lambda: page.current and not page.job)
+        assert "2350 Mbps median" in page.summary.text()
+        assert "587,500,000 bytes" in page.details.toPlainText()
+        page.pin.click()
+        page.table.setCurrentCell(1, 0)
+        wait_for(app, lambda: not page.job and "940 Mbps" in page.summary.text())
+        assert page.delta.item(0, 1).text().startswith("2350 ")
+        assert page.delta.item(0, 3).text().startswith("-1410 Mbps")
+        assert "e+" not in page.summary.text() + page.details.toPlainText()
+    finally:
+        w.close()
+
+
 def test_bundled_settings(tmp_path, monkeypatch):
     offline_ui(monkeypatch, notice="")
     monkeypatch.setenv("FLOW_HOME", str(tmp_path / "state"))

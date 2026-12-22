@@ -17,7 +17,8 @@ def test_windows_installer():
     assert settings["MinVersion"] == "10.0.17763"
     assert settings["ArchitecturesAllowed"] == "x64compatible"
     assert settings["AppVersion"] == VERSION
-    assert settings["VersionInfoVersion"] == f"{VERSION}.0.0"
+    fields = VERSION.split(".")
+    assert settings["VersionInfoVersion"] == ".".join(fields + ["0"] * (4 - len(fields)))
     assert settings["OutputBaseFilename"] == f"PiNT-Flow-{VERSION}-Windows-x64"
 
 

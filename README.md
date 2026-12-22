@@ -1,4 +1,4 @@
-# PiNT Flow 0.6
+# PiNT Flow 0.6.1
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
@@ -31,14 +31,14 @@ Choose **Open Downloads**, finish any tests and quit Flow before installing. Flo
 Use matching builds of Flow and the client with **LAN speed test**. The older **IP test** build supports limited transfers only. Use a trusted LAN. A full-speed test can briefly slow other traffic.
 
 1. In Flow, open **Server → LAN speed test**. Select the interface by its LAN IPv4 address and choose **Start server**.
-2. In Desktop, open **Diagnose → PiNT Flow**. In Beacon, open **Lab → Test a PiNT Flow server**. Enter the server IPv4 address, select the local interface and choose **Start speed test**. Flow's own **Client** tab works too.
+2. In Desktop, open **Diagnose → PiNT Flow**. In Beacon, open **Lab → Test a PiNT Flow server**. Enter the server IPv4 address, select the local interface and choose **Start speed test**. Flow's own **Client** tab works too. If you connect an adapter or change its address while Flow is open, choose **Refresh** on that tab to update the source list.
 3. Check the measured upload and download in Mbps. Each direction runs for 10 seconds. **Stop** ends the test early.
 
 **Advertise via mDNS** is on by default. While a native LAN server waits for a client, it publishes its name, selected IPv4 address, TCP port and test settings on that interface. Clients with discovery support can browse [`_pint-flow._tcp.local.`](docs/integration/README.md#mdns-discovery) and select the server. You can still enter its IPv4 address if discovery is unavailable. Clear the checkbox before starting to keep the server out of discovery.
 
 Any reachable client can use the one test slot on TCP 5202. TLS encrypts the traffic without verifying the peer's identity. The server accepts one connection and closes after the test. The default lifetime is 120 seconds including the transfer. You can set **Lifetime** up to 3600 seconds (one hour). Restart the server for each test.
 
-For a light connectivity check, choose **Limited test** on both ends. It defaults to 1 Mbps for two seconds each way. The server and client must agree on the mode.
+For a light connectivity check, choose **Limited test** on both ends. It defaults to 1 Mbps for two seconds each way. The server and client must agree on the mode. If they differ, the client reports that the server closed the connection and asks you to check both ends.
 
 **On macOS**, check **System Settings → Privacy & Security → Local Network** if a connection fails. A timeout alone cannot identify a permissions problem. When Ethernet and Wi-Fi share a subnet, verify the intended source on the client. Stop if unrelated connections are affected. See [Mac path checks and remaining field work](docs/readiness.md#macos-and-physical-network-checks).
 
