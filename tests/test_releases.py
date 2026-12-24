@@ -32,7 +32,7 @@ def metadata(version="0.10"):
     }
 
 
-def parse(data, installed="0.6.1", target=("win32", "x86_64")):
+def parse(data, installed="0.6.2", target=("win32", "x86_64")):
     return parse_release(json.dumps(data).encode(), *target, installed)
 
 
@@ -51,18 +51,18 @@ def test_stable_release_for_running_build(system, cpu, index):
     assert release.size == asset["size"]
 
 
-@pytest.mark.parametrize("version", ["0.5.99", "0.6", "0.6.0", "0.6.1"])
+@pytest.mark.parametrize("version", ["0.5.99", "0.6", "0.6.0", "0.6.1", "0.6.2"])
 def test_do_not_offer_repeat_or_downgrade(version):
     assert parse(metadata(version)) is None
 
 
-@pytest.mark.parametrize("version", ["0.6.2", "0.6.10", "0.7", "0.10", "1.0.0"])
+@pytest.mark.parametrize("version", ["0.6.3", "0.6.10", "0.7", "0.10", "1.0.0"])
 def test_numeric_version_comparison(version):
     assert parse(metadata(version)).version == version
 
 
 def test_two_part_release_is_offered_its_fix_but_not_its_equal():
-    assert parse(metadata("0.6.1"), installed="0.6").version == "0.6.1"
+    assert parse(metadata("0.6.2"), installed="0.6.1").version == "0.6.2"
     assert parse(metadata("0.6.0"), installed="0.6") is None
 
 
