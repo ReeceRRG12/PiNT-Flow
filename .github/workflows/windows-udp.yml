@@ -1,0 +1,43 @@
+name: Which end of an iPerf3 UDP test fails on Windows
+# Temporary. Hosted loopback only. Linux is the control.
+on:
+  push:
+    branches: ['test/windows-udp']
+
+permissions:
+  contents: read
+
+jobs:
+  sides:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install the Cygwin build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/setup_cygwin.ps1
+      - name: Build the pinned iPerf3
+        run: |
+          if test "$RUNNER_OS" = Linux; then
+            python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf as b; print(b.archive(f"https://downloads.es.net/pub/iperf/{b.IPERF}.tar.gz", b.IPERF_SHA256))'
+            mkdir -p build/engine
+            tar xzf .local/engine-cache/iperf-*.tar.gz -C build
+            (cd build/iperf-* && ./configure --disable-shared --without-openssl > /dev/null && make -C src -j4 iperf3 > /dev/null && cp src/iperf3 ../engine/)
+          else
+            python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf; build_iperf.build()' > /dev/null
+          fi
+      - name: Test each end separately
+        run: python -u scripts/check_udp_sides.py "build/engine/$(test "$RUNNER_OS" = Windows && echo iperf3.exe || echo iperf3)"
