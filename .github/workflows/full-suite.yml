@@ -1,0 +1,61 @@
+name: Full test suite on hosted loopback
+# Temporary. Runs every test, including the managed group tests that no other job runs.
+on:
+  push:
+    branches: ['test/windows-udp-fix']
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Flow and the test tools
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if test "$RUNNER_OS" = Linux; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libdbus-1-3
+          fi
+          python -m pip install '.[desktop,test]'
+          python -m pip check
+      - name: Install the Cygwin build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/setup_cygwin.ps1
+      - name: Build the pinned iPerf3
+        run: |
+          if test "$RUNNER_OS" = Linux; then
+            # build() checks for a Mac or Windows binary, so use its download and checksum only.
+            python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf as b; print(b.archive(f"https://downloads.es.net/pub/iperf/{b.IPERF}.tar.gz", b.IPERF_SHA256))'
+            mkdir -p build/engine
+            tar xzf .local/engine-cache/iperf-*.tar.gz -C build
+            (cd build/iperf-* && ./configure --disable-shared --without-openssl > /dev/null && make -C src -j4 iperf3 > /dev/null && cp src/iperf3 ../engine/)
+          else
+            python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf; build_iperf.build()'
+          fi
+      - name: Run every test
+        run: |
+          export FLOW_HOME="$RUNNER_TEMP/flow-home"
+          export FLOW_TEST_ENGINE=$(python -c 'import sys; from pathlib import Path; print(Path("build/engine", "iperf3.exe" if sys.platform == "win32" else "iperf3").resolve())')
+          "$FLOW_TEST_ENGINE" --version
+          python -m pytest -q -rfEs --durations=8 -p no:cacheprovider tests
