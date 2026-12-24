@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from dataclasses import asdict, replace
 from types import SimpleNamespace
@@ -6,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QPoint, QPointF
+from PySide6 import QtGui
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -235,6 +237,185 @@ def test_recover_is_offered_for_a_result_that_was_not_saved(tmp_path, monkeypatc
     finally:
         page.controller = None
         w.close()
+
+
+@pytest.fixture
+def managed(tmp_path, monkeypatch):
+    """The Controller page with a stand-in session, so nothing opens a socket."""
+    offline_ui(monkeypatch, "")
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.client.transport.setCurrentText("iPerf3")
+    w.show()
+    next(b for b in w.group.buttons() if b.text() == "Controller").click()
+    page = w.controller
+    page.app = app
+    page.controller = SimpleNamespace(
+        status="Listening",
+        report={},
+        unsaved={},
+        listed=[],
+        unused=lambda _: True,
+        cancel=lambda: None,
+        close=lambda: None,
+    )
+    page.controller.peers = lambda c=page.controller: c.listed
+    yield page
+    page.controller = page.endpoint = None
+    w.close()
+
+
+def peer(name, role="client", state="Ready", code=""):
+    return dict(id=name, name=name, role=role, state=state, code=code, address="192.0.2.30")
+
+
+def test_new_device_never_moves_the_ticks_or_the_selected_row(managed):
+    page = managed
+    a, b, c = peer("a"), peer("b", state="Pending", code="222222"), peer("c")
+    page._participants([a, b])
+    assert page.table.currentRow() == 0 and not page._selected()
+    page.table.item(1, 0).setCheckState(Qt.Checked)
+    page.table.selectRow(1)
+    # The details follow the selection at once, not at the next refresh.
+    assert "222222" in page.detail.text() and page.allow.isEnabled()
+    page._participants([c, a, b])
+    assert page._selected() == ["b"] and page.table.currentRow() == 2
+    assert "222222" in page.detail.text() and page.allow.isEnabled()
+    # Without the chosen device, nothing is selected in its place.
+    page._participants([c, a])
+    assert not page._selected() and page.table.currentRow() == -1
+    assert not page.allow.isEnabled() and not page.revoke.isEnabled()
+    assert not page.table.selectedItems()
+
+
+def test_approve_box_names_the_device_and_its_code(managed, monkeypatch):
+    page, asked, approved = managed, [], []
+    page.controller.approve = lambda *args: approved.append(args)
+    page.controller.listed = [peer("<b>Laptop</b>", state="Pending", code="123456")]
+    page._update()
+
+    def question(owner, title, text, *_):
+        asked.append(text)
+        # The device joins again behind the box, with a new code.
+        page.controller.listed = [peer("<b>Laptop</b>", state="Pending", code="999999")]
+        page._update()
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    page._authorise(True)
+    wait_for(page.app, lambda: page.work is None)
+    assert "<b>Laptop</b>" in asked[0] and "192.0.2.30" in asked[0] and "123456" in asked[0]
+    # Qt only looks for formatting on the first line, which is ours.
+    assert "<" not in asked[0].splitlines()[0] and not QtGui.Qt.mightBeRichText(asked[0])
+    assert approved == [("<b>Laptop</b>", "123456")]
+
+
+@pytest.mark.parametrize("action", ["approve", "revoke", "recover", "close"])
+def test_silent_device_does_not_freeze_the_window(managed, monkeypatch, action):
+    page, answer = managed, threading.Event()
+
+    def silent(*_):
+        answer.wait(5)
+        raise ValueError("Laptop disconnected")
+
+    setattr(page.controller, action, silent)
+    page.controller.listed = [
+        peer("Laptop", state="Ready" if action == "recover" else "Pending", code="123456")
+    ]
+    page._update()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    start = time.monotonic()
+    {
+        "approve": lambda: page._authorise(True),
+        "revoke": lambda: page._authorise(False),
+        "recover": page._recover,
+        "close": page._listen,
+    }[action]()
+    assert time.monotonic() - start < 1 and page.work
+    buttons = (page.allow, page.revoke, page.recover, page.listen, page.start)
+    assert not any(b.isEnabled() for b in buttons)
+    answer.set()
+    wait_for(page.app, lambda: page.work is None)
+    assert page.owner.statusBar().currentMessage() == "Laptop disconnected"
+    assert page.listen.isEnabled() and bool(page.controller) is (action != "close")
+
+
+def test_join_page_says_when_the_controller_has_gone(managed):
+    page = managed
+    lost = threading.Event()
+    page.endpoint = SimpleNamespace(
+        status="Running", busy=True, code="123456", closed=lost, close=lambda: None
+    )
+    page._update()
+    assert page.identity.text().endswith("123456")
+    lost.set()
+    page._update()
+    assert "Controller lost. This test will finish and save here." in page.identity.text()
+    page.endpoint.status, page.endpoint.busy = "Completed", False
+    page._update()
+    assert page.identity.text() == "Completed   ·   No controller. Disconnect to join again."
+
+
+def test_used_invitation_is_cleared(managed):
+    page = managed
+    page.controller.invite = lambda: "pin.ticket"
+    page._invite()
+    assert page.invite.text() == "pin.ticket" and page.copy.isEnabled()
+    assert "s left" in page.countdown.text()
+    page.controller.unused = lambda text: text != "pin.ticket"
+    page._update()
+    assert not page.invite.text() and not page.copy.isEnabled()
+    assert "has been used" in page.countdown.text()
+    page.controller.unused = lambda _: True
+    page._invite()
+    assert "s left" in page.countdown.text()
+
+
+def test_controller_plan_leaves_out_what_it_never_sends(managed):
+    plan = Plan(host="192.0.2.10", rate=2, probe="192.0.2.99")
+    assert "Probe 192.0.2.99" in managed._describe(plan, True)
+    shown = managed._describe(plan, False)
+    assert "Probe" not in shown and "Bind" not in shown and "2 Mbps per client" in shown
+
+
+def test_client_page_waits_for_a_managed_test(managed, monkeypatch):
+    client = managed.owner.client
+    monkeypatch.setattr(managed.owner, "stock_engine", lambda: pytest.fail("Test started"))
+    managed.endpoint = SimpleNamespace(
+        status="Armed", busy=True, code="1", closed=threading.Event(), close=lambda: None
+    )
+    client.begin()
+    assert client.job is None and not client.testing
+    assert "managed test" in managed.owner.statusBar().currentMessage()
+
+
+def test_failed_join_shows_its_reason(managed, monkeypatch):
+    page, made = managed, []
+
+    class Refused:
+        status, code, busy = "Disconnected", "", False
+
+        def __init__(self, *args, **kw):
+            made.append(kw)
+            self.closed = threading.Event()
+
+        def connect(self, *_):
+            raise ConnectionError("No answer from 192.0.2.20 on port 5210.")
+
+        def close(self):
+            self.closed.set()
+
+    monkeypatch.setattr("flow.control.Endpoint", Refused)
+    monkeypatch.setattr(page.owner, "stock_engine", lambda: True)
+    page.owner.client.apply(Plan(host="192.0.2.10", rate=2))
+    page._connect()
+    wait_for(page.app, lambda: page.job is None)
+    message = page.owner.statusBar().currentMessage()
+    assert message == "No answer from 192.0.2.20 on port 5210." and page.endpoint is None
+    # The device refuses a group while this computer's own test runs.
+    page.owner.client.testing = True
+    assert made[0]["other_test"]()
 
 
 def test_update_notice_opens_settings_about(tmp_path, monkeypatch):

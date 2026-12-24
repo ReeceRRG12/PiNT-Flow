@@ -133,7 +133,7 @@ def test_desktop_controller_join_clients(tmp_path, monkeypatch):
         assert not host.listeners
         page.listen.click()
         until(host.closed.is_set)
-        assert page.controller is None
+        until(lambda: page.controller is None)
     for port in (first, first + 1, control_port):
         with socket.socket() as check:
             check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

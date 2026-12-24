@@ -28,8 +28,10 @@ class ControllerPage(QWidget):
     def __init__(self, window):
         super().__init__()
         self.owner = window
-        self.controller = self.endpoint = self.job = self.previous = None
+        self.controller = self.endpoint = self.job = self.work = self.previous = None
         self.keys = []
+        self.peers = []
+        self.used = False
         self.expiry = 0
         self.approved = ""
         layout = QVBoxLayout(self)
@@ -81,6 +83,7 @@ class ControllerPage(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.currentCellChanged.connect(lambda *_: self._details())
         self.table.setStyleSheet(
             "QTableWidget{min-height:118px;} QHeaderView::section{padding:3px;border-radius:0;}"
         )
@@ -156,32 +159,52 @@ class ControllerPage(QWidget):
             self.owner.notice(str(exc)[:320])
         self._update()
 
+    def _background(self, fn, then=lambda: None):
+        """A silent device can take several seconds to give up on, so never wait for one here."""
+
+        def done(error=""):
+            self.work.deleteLater()
+            self.work = None
+            then()
+            if error:
+                self.owner.notice(error[:320])
+            self._update()
+
+        self.work = Task(self).start(
+            lambda _: fn(), lambda _: done(), lambda error: done(error or "Unknown error.")
+        )
+        self._update()
+
     def _listen(self):
         if OFFLINE_NOTICE:
             self.owner.notice(OFFLINE_NOTICE)
             return
 
-        def toggle():
-            if self.controller:
-                self.controller.close()
-                self.controller = None
-                self.invite.clear()
-            else:
-                from .control import Controller
+        def closed():
+            self.controller = None
+            self.invite.clear()
 
-                self.controller = Controller(
-                    self.bind.text().strip(), self.port.value(), self.owner.store
-                )
-                self.port.setValue(self.controller.port)
-                self.previous = None
-                self.report.hide()
+        def create():
+            from .control import Controller
 
-        self._action(toggle)
+            self.controller = Controller(
+                self.bind.text().strip(), self.port.value(), self.owner.store
+            )
+            self.port.setValue(self.controller.port)
+            self.previous = None
+            self.used = False
+            self.report.hide()
+
+        if self.controller:
+            self._background(self.controller.close, closed)
+        else:
+            self._action(create)
 
     def _invite(self):
         def generate():
             self.invite.setText(self.controller.invite())
             self.expiry = monotonic() + 120
+            self.used = False
 
         self._action(generate)
 
@@ -202,29 +225,36 @@ class ControllerPage(QWidget):
                 raise ValueError("Could not save group report.")
 
     def _recover(self):
-        rid = self.keys[self.table.currentRow()]
-        self._action(lambda: self.controller.recover(rid))
+        i, c = self.table.currentRow(), self.controller
+        if i >= 0:
+            rid = self.keys[i]
+            self._background(lambda: c.recover(rid))
 
     def _authorise(self, approve):
         i = self.table.currentRow()
         if i < 0:
             return
-        rid = self.keys[i]
-        if approve:
-            if (
-                QMessageBox.question(
-                    self,
-                    "Approve device",
-                    "Have you verified the displayed code on this device?",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.No,
-                )
-                != QMessageBox.Yes
-            ):
-                return
-            self._action(lambda: self.controller.approve(rid))
-        else:
-            self._action(lambda: self.controller.revoke(rid))
+        c, rid, p = self.controller, self.keys[i], self.peers[i]
+        if not approve:
+            self._background(lambda: c.revoke(rid))
+            return
+        code = p.get("code") or ""
+        # The other device chose its name. Qt never reads a later line as formatting.
+        question = (
+            "Approve this device only if its screen shows the same code.\n\n"
+            f"{p.get('name')}   ·   {p.get('address')}\nApproval code   {code}"
+        )
+        if (
+            QMessageBox.question(
+                self,
+                "Approve device",
+                question,
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            == QMessageBox.Yes
+        ):
+            self._background(lambda: c.approve(rid, code))
 
     def _selected(self):
         return [
@@ -286,6 +316,7 @@ class ControllerPage(QWidget):
                 self.group.text(),
                 plan,
                 slots=self.slots.value(),
+                other_test=lambda: self.owner.client.testing,
             )
             args = (
                 self.address.text().strip(),
@@ -301,13 +332,13 @@ class ControllerPage(QWidget):
                 self.job = None
                 if error and self.endpoint is ep:
                     self._disconnect()
-                    self.owner.notice(
-                        "Connection failed. Check the controller address and request a fresh invitation."
-                    )
+                    self.owner.notice(error[:320])
                 self._update()
 
             self.job = Task(self).start(
-                lambda _: ep.connect(*args), lambda _: done(False), done
+                lambda _: ep.connect(*args),
+                lambda _: done(""),
+                lambda error: done(error or "Connection failed."),
             )
 
         self._action(connect)
@@ -319,8 +350,12 @@ class ControllerPage(QWidget):
         self._update()
 
     def _participants(self, peers):
+        self.peers = peers
         keys = [p["id"] for p in peers]
         if self.keys != keys:
+            # Approve and Revoke act on the selected row, so it must stay with the same device.
+            ticked, i = self._selected(), self.table.currentRow()
+            chosen = self.keys[i] if i >= 0 else keys[0] if not self.keys else None
             self.keys = keys
             self.table.clearContents()
             self.table.setRowCount(len(keys))
@@ -328,25 +363,26 @@ class ControllerPage(QWidget):
                 for j in range(5):
                     item = QTableWidgetItem()
                     if not j and p["role"] == "client":
-                        item.setCheckState(Qt.Unchecked)
+                        item.setCheckState(Qt.Checked if p["id"] in ticked else Qt.Unchecked)
                     self.table.setItem(i, j, item)
-            if keys:
-                self.table.selectRow(0)
+            self.table.setCurrentCell(keys.index(chosen) if chosen in keys else -1, 0)
         for i, p in enumerate(peers):
             for j, key in enumerate(("name", "role", "state", "label", "progress")):
                 self.table.item(i, j).setText(str(p.get(key) or "")[:80])
+        self._details()
+
+    def _details(self):
         i = self.table.currentRow()
-        self.allow.setEnabled(
-            i >= 0 and peers[i]["state"] == "Pending" and bool(peers[i].get("code"))
-        )
+        p = self.peers[i] if 0 <= i < len(self.peers) else None
+        idle = bool(p) and not self.work
+        self.allow.setEnabled(idle and p["state"] == "Pending" and bool(p.get("code")))
         self.recover.setEnabled(
-            i >= 0
-            and peers[i]["role"] == "client"
-            and (peers[i]["state"] == "Ready" or peers[i]["id"] in self.controller.unsaved)
+            idle
+            and p["role"] == "client"
+            and (p["state"] == "Ready" or p["id"] in self.controller.unsaved)
         )
-        self.revoke.setEnabled(i >= 0)
-        if i >= 0:
-            p = peers[i]
+        self.revoke.setEnabled(idle)
+        if p:
             self.detail.setText(
                 "   ·   ".join(
                     str(p.get(k) or "?")[:100]
@@ -362,9 +398,11 @@ class ControllerPage(QWidget):
         text = (
             f"Client settings   {p.protocol} {p.direction} to {p.host}   ·   Ports {p.port} to {p.port + max(count - 1, 0)}"
             f"   ·   {p.rate:g} Mbps per client per direction   ·   {p.streams} streams   ·   {p.duration} s plus {p.warmup} s warm-up"
-            f"   ·   Bind {p.bind or 'automatic'}   ·   Probe {p.probe or 'off'}"
         )
-        if not joining:
+        if joining:
+            # Each device keeps its own source and probe, so a controller never sends these.
+            text += f"   ·   Bind {p.bind or 'automatic'}   ·   Probe {p.probe or 'off'}"
+        else:
             total = count * p.load
             text += f"\nTick clients to include. {count} selected, {total:g} Mbps total."
             if not self.baseline.value() or total >= self.baseline.value():
@@ -388,20 +426,27 @@ class ControllerPage(QWidget):
         c = self.controller
         self.status.setText(str(c.status) if c else "No local session")
         self.listen.setText("Close session" if c else "Create session")
+        self.listen.setEnabled(not OFFLINE_NOTICE and not self.work)
         self.bind.setEnabled(not c)
         self.port.setEnabled(not c)
         self.create.setEnabled(bool(c))
         left = max(0, int(self.expiry - monotonic()))
         if not left:
             self.invite.clear()
+        elif c and self.invite.text() and not c.unused(self.invite.text()):
+            self.invite.clear()
+            self.used = True
         self.copy.setEnabled(bool(self.invite.text()))
         self.countdown.setText(
-            (f"Single use   ·   {left} s left. " if self.invite.text() else "")
-            + "Share privately and verify matching codes."
+            f"Single use   ·   {left} s left. Share privately and verify matching codes."
+            if self.invite.text()
+            else "That invitation has been used. Create another for the next device."
+            if self.used
+            else "Share privately and verify matching codes."
         )
         self._participants(c.peers() if c else [])
         eligible = not OFFLINE_NOTICE and not self.owner.client.is_native
-        self.start.setEnabled(bool(eligible and c and self._selected()))
+        self.start.setEnabled(bool(eligible and c and self._selected()) and not self.work)
         self.stop.setEnabled(bool(c))
         self.save_group.setVisible(bool(c and c.report))
         if c and c.report and self.previous != c.report:
@@ -437,11 +482,7 @@ class ControllerPage(QWidget):
             self.slots,
         ):
             w.setEnabled(not ep and not OFFLINE_NOTICE)
-        self.identity.setText(
-            f"{ep.status}   ·   Approval code   {ep.code or 'pending'}"
-            if ep
-            else "Disconnected"
-        )
+        self.identity.setText(self._link(ep) if ep else "Disconnected")
         self.plan_info.setText(
             self.approved
             if ep and joining
@@ -449,6 +490,17 @@ class ControllerPage(QWidget):
             if self.owner.client.is_native
             else self._describe(self.owner.client.plan(), joining)
         )
+
+    @staticmethod
+    def _link(ep):
+        if not ep.closed.is_set():
+            return f"{ep.status}   ·   Approval code   {ep.code or 'pending'}"
+        if ep.busy:
+            return (
+                f"{ep.status}   ·   Controller lost. This test will finish and save here. "
+                "Disconnect after that to join again."
+            )
+        return f"{ep.status}   ·   No controller. Disconnect to join again."
 
     def shutdown(self):
         self.timer.stop()

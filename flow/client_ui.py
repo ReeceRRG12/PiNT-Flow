@@ -120,6 +120,7 @@ class Client(QWidget):
         super().__init__()
         self.window = window
         self.job = self.check = self.scan = None
+        self.testing = False
         self.cancel = threading.Event()
         self.layout_box = layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -621,9 +622,21 @@ class Client(QWidget):
         self._prepare("Simulating", "Offline example at 1 Mbps for two seconds each way.")
         self.job = Task(self).start(lambda _: simulate(cancel=self.cancel), self.finish, failed)
 
+    def _managed(self):
+        """Two tests at once on one computer would each measure the other's traffic."""
+        endpoint = self.window.controller.endpoint
+        if endpoint and endpoint.busy:
+            self.window.notice(
+                "This computer is in a managed test. Wait for it to finish, or stop it in Controller."
+            )
+            return True
+        return False
+
     def begin(self):
         if OFFLINE_NOTICE:
             self.window.notice(OFFLINE_NOTICE)
+            return
+        if self._managed():
             return
         use_native = self.is_native
         engine = None if use_native else self.window.stock_engine()
@@ -656,6 +669,8 @@ class Client(QWidget):
                 != QMessageBox.Yes
             ):
                 return
+            if self._managed():
+                return
         self._prepare(
             "Preparing",
             "Waiting for engine results."
@@ -686,6 +701,7 @@ class Client(QWidget):
                 record["warnings"].append(f"Could not save locally. {exc}")
             return record
 
+        self.testing = True
         self.job = Task(self).start(
             measure,
             self.finish,
@@ -716,6 +732,7 @@ class Client(QWidget):
             self.result.setText(results_text({"summaries": [data]}))
 
     def unlock(self):
+        self.testing = False
         self.timer.stop()
         self.demo.setEnabled(True)
         self.demo.setVisible(self.is_native)
