@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".local" / "engine-cache"
 IPERF = "iperf-3.22.2"
 IPERF_SHA256 = "b9c1cc6c7e16152e0fff7921bd3a88d9d242c4670edf4df6ef815e89d9b260a4"
+# Qt's own libraries are built for this macOS or later. README.md gives the same version.
+MACOS = "14.4"
 CYGWIN = "cygwin-3.6.12-1"
 MIRROR = "https://mirrors.dotsrc.org/cygwin"
 CYGWIN_SHA512 = (
@@ -75,6 +77,13 @@ def windows_runtime(folder):
     return source
 
 
+def check_target(binary):
+    """Keep the macOS version that we document the same as the one a binary needs."""
+    shown = subprocess.check_output(["vtool", "-show-build", binary], text=True)
+    if f"minos {MACOS}\n" not in shown:
+        raise ValueError(f"Expected macOS {MACOS} as the minimum. {shown}")
+
+
 def build():
     source = archive(f"https://downloads.es.net/pub/iperf/{IPERF}.tar.gz", IPERF_SHA256)
     folder = ROOT / "build" / "engine"
@@ -99,6 +108,8 @@ def build():
                 f"make -C src -j2 {binary}",
             ],
             cwd=tmp,
+            # Without this, the compiler only targets the build machine's own macOS.
+            env=os.environ | {"MACOSX_DEPLOYMENT_TARGET": MACOS},
             check=True,
         )
         src = Path(tmp) / IPERF
@@ -107,6 +118,7 @@ def build():
     engine = folder / binary
     if not windows:
         subprocess.run(["lipo", engine, "-verify_arch", "arm64"], check=True)
+        check_target(engine)
         linked = subprocess.check_output(["otool", "-L", engine], text=True)
         for library in linked.splitlines()[1:]:
             if not library.strip().startswith(("/usr/lib/", "/System/Library/")):

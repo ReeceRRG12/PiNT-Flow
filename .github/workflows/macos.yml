@@ -66,3 +66,31 @@ jobs:
           path: dist/PiNT-Flow-*-macOS-arm64.dmg
           if-no-files-found: error
           retention-days: 3
+
+  older:
+    # The oldest Apple Silicon macOS that GitHub hosts. Flow supports 14.4 and later.
+    needs: macos
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist
+      - name: Start the same package and use its iPerf3 on an older Mac
+        run: |
+          sw_vers
+          python -m pip install .
+          mkdir mounted
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint mounted dist/*.dmg
+          ditto 'mounted/PiNT Flow.app' 'dist/PiNT Flow.app'
+          hdiutil detach mounted
+          python scripts/check_macos_startup.py
+          python scripts/check_bundled_engine.py 'dist/PiNT Flow.app/Contents/Frameworks/engine/iperf3'

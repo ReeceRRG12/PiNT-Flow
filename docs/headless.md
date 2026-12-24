@@ -91,4 +91,4 @@ Connect with a standard iPerf3 client or select **iPerf3** in the Flow desktop c
 
 For a [managed group](managed.md), choose iPerf3 in Client before opening Advanced or Controller. The wired host uses `join` with an explicit engine. Keep the controller port and test ports separate. Protect stock ports independently.
 
-The optional [systemd example](../packaging/flow.service) runs a persistent stock server on loopback. It requires the specified account, paths and iPerf3 installation. Review those settings and the listener exposure before using it. Installation of the wheel does not install or enable the service.
+The optional [systemd example](../packaging/flow.service) runs a persistent stock server on loopback. It requires the specified account, paths and iPerf3 installation. Review those settings and the listener exposure before using it. The service waits for the network at startup and tries again every five seconds after a failure, such as an address that is not assigned yet. Installation of the wheel does not install or enable the service.

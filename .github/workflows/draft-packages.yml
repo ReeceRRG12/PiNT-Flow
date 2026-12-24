@@ -123,7 +123,7 @@ jobs:
           python -m pip install '.[desktop,test,build]'
           if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
           $selection = @(
-            'tests/test_windows_package.py', 'tests/test_contract.py', 'tests/test_metrics.py',
+            'tests/test_windows_package.py', 'tests/test_packaging.py', 'tests/test_contract.py', 'tests/test_metrics.py',
             'tests/test_releases.py', 'tests/test_update_storage.py', 'tests/test_update_ui.py',
             'tests/test_ui.py', 'tests/test_engine.py', 'tests/test_native.py', 'tests/test_discovery.py',
             'tests/test_native_cli.py', 'tests/test_native_protocol.py', 'tests/test_native_io.py',

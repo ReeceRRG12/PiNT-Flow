@@ -3,8 +3,12 @@
 import os
 import platform
 import plistlib
+import shutil
+import ssl
 import subprocess
 import sys
+import sysconfig
+from importlib.metadata import version
 from pathlib import Path
 
 import build_iperf
@@ -43,6 +47,30 @@ def app_icon():
     return str(dest)
 
 
+def notices(folder):
+    """Gather the licence texts and exact versions of what goes into this package."""
+    shutil.rmtree(folder, ignore_errors=True)
+    shutil.copytree(ROOT / "licences", folder)
+    parts = "PySide6-Essentials shiboken6 cryptography cffi psutil zeroconf ifaddr".split()
+    lines = [
+        f"{NAME} {VERSION}",
+        f"Python {platform.python_version()}",
+        ssl.OPENSSL_VERSION,
+        build_iperf.IPERF.replace("iperf-", "iPerf3 "),
+    ]
+    if sys.platform == "darwin":
+        python = Path(sysconfig.get_path("stdlib"))
+        parts.append("pyobjc-core")
+    else:
+        python = Path(sys.base_prefix)
+        lines.append(build_iperf.CYGWIN.replace("cygwin-", "Cygwin "))
+        (folder / "PyObjC.txt").unlink()
+    shutil.copyfile(python / "LICENSE.txt", folder / "Python.txt")
+    lines += [f"{part} {version(part)}" for part in [*parts, "PyInstaller"]]
+    (folder / "VERSIONS.txt").write_text("\n".join(lines) + "\n")
+    return folder
+
+
 if __name__ == "__main__":
     if (sys.platform, platform.machine().lower()) not in {
         ("darwin", "arm64"),
@@ -62,6 +90,8 @@ if __name__ == "__main__":
         str(ROOT / "LICENSE") + ":.",
         "--add-data",
         str(ROOT / "THIRD_PARTY.md") + ":.",
+        "--add-data",
+        str(notices(ROOT / "build" / "licences")) + ":licences",
         "--onedir",
         "--name",
         NAME,
@@ -73,6 +103,8 @@ if __name__ == "__main__":
         "psutil",
         "--copy-metadata",
         "cryptography",
+        "--copy-metadata",
+        "cffi",
         # Compiled zeroconf modules import peers that static analysis can miss.
         "--collect-submodules",
         "zeroconf",
@@ -121,6 +153,9 @@ if __name__ == "__main__":
         plist = bundle / "Contents" / "Info.plist"
         info = plistlib.loads(plist.read_bytes())
         info["CFBundleShortVersionString"] = VERSION
+        qt = bundle / "Contents/Frameworks/PySide6/Qt/lib/QtCore.framework/Versions/A/QtCore"
+        build_iperf.check_target(qt)
+        info["LSMinimumSystemVersion"] = build_iperf.MACOS
         info["NSBonjourServices"] = [SERVICE_TYPE.removesuffix(".local.")]
         info["NSLocalNetworkUsageDescription"] = (
             "PiNT Flow connects to the test peer you select and advertises your server "

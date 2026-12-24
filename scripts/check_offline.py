@@ -25,6 +25,7 @@ SUITES = {
     "native_protocol": "*",
     "native_io": "*",
     "network": "reject_invalid_host validate_bind denied_wifi windows_wifi ambiguous_route route_changes_and_observed_endpoints unknown_speed_is_not_a_route_change adapter_types linux_labelled_address_belongs_to_its_adapter link_local_normalisation windows_link_local_owner_needs_the_right_adapter reported_link_local_address_takes_the_requested_scope reject_mapped_non_unicast",
+    "packaging": "*",
     "path_safety": "*",
     "releases": "*",
     "runner": "plan",

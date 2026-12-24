@@ -12,7 +12,7 @@ PiNT Flow measures how much data reaches a receiver between two computers. Choos
 | Desktop listener | One connection within 120 seconds | Timed for 300 seconds by default |
 | Engine | Built in | Included in desktop packages, separate on Linux |
 
-The desktop packages target Windows 10 x64 from version 1809, Windows 11 x64 and Apple Silicon macOS. The Linux package works without a display. Native tests require no iPerf3 installation, account, Beacon or PiNT Hardware.
+The desktop packages target Windows 10 x64 from version 1809, Windows 11 x64 and Apple Silicon Macs with macOS 14.4 or later. The Linux package works without a display. Native tests require no iPerf3 installation, account, Beacon or PiNT Hardware.
 
 Close any running copy before upgrading. Check the package against its release checksum. On Windows, run the x64 installer. On Apple Silicon, copy PiNT Flow from the disk image into Applications. On Linux, follow the installation guide in the headless archive.
 

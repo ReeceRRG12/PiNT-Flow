@@ -41,7 +41,8 @@ def test_validate_bind():
         with pytest.raises(ValueError):
             n.validate_bind(addr)
     for port in (0, 65536, True, 3.5):
-        with pytest.raises(ValueError):
+        # The offline hold raises ValueError as well, so check which one this is.
+        with pytest.raises(ValueError, match="Port must be"):
             n.inspect_path("localhost", port)
 
 

@@ -51,6 +51,11 @@ $engine = Join-Path $install '_internal\engine'
 foreach ($name in 'iperf3.exe','cygwin1.dll','IPERF3-LICENSE.txt','CYGWIN_LICENSE','COPYING','COPYING.LIB','COPYING.NEWLIB') {
     if (!(Test-Path -LiteralPath (Join-Path $engine $name) -PathType Leaf)) { throw "Missing $name" }
 }
+foreach ($name in 'GPL-3.0','LGPL-3.0','Python','VERSIONS') {
+    $text = Join-Path $install "_internal\licences\$name.txt"
+    if (!(Test-Path -LiteralPath $text) -or (Get-Item $text).Length -eq 0) { throw "Missing $name.txt" }
+}
+Get-Content (Join-Path $install '_internal\licences\VERSIONS.txt')
 if ((Get-FileHash (Join-Path $engine 'cygwin1.dll')).Hash -ne 'ed9d5379061e5de79c3375cc62246c2142ea1c97d94f4d16bfbea6fb1b7fc889') {
     throw 'Installed Cygwin DLL does not match the published runtime source'
 }

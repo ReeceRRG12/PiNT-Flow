@@ -4,11 +4,28 @@ PiNT Flow is provided under the repository [MIT licence](LICENSE). The original 
 
 The desktop update checks, verified download handling and tests adapt code from [PiNT Terminal](https://github.com/ReeceRRG12/PiNT-Terminal/tree/8ce2eb60d6d815c0ff7b2ec614a6ce37037e206d), copyright (c) 2026 ReeceRRG12, under the same MIT licence.
 
-The development build used Python 3.14.4 (PSF), psutil 7.2.2 (BSD-3-Clause), cryptography 50.0.2 (Apache-2.0 or BSD-3-Clause), cffi 2.1.1 (MIT-0), pycparser 3.12 (BSD-3-Clause), PyObjC core 13.1 (MIT), PySide6 Essentials and shiboken6 6.12.0 (LGPL-3.0-only or applicable GPL options), Qt runtime components and PyInstaller 6.22.3 (GPL with bootloader exception).
+## Desktop packages
+
+The Windows and Mac packages include the components below. Look in `_internal` on Windows or `Contents/Resources` inside the Mac app. The `licences` folder there holds the texts named in this table and `VERSIONS.txt`, which lists the exact versions in that package. Each other component has its licence in its own `.dist-info` folder.
+
+| Component | Licence | Text |
+| --- | --- | --- |
+| Python | PSF | `licences/Python.txt` |
+| Qt, PySide6 Essentials and shiboken6 | LGPL-3.0-only or applicable GPL options | `licences/LGPL-3.0.txt` and `licences/GPL-3.0.txt` |
+| PyObjC core, on macOS | MIT | `licences/PyObjC.txt` |
+| cryptography | Apache-2.0 or BSD-3-Clause | `.dist-info` |
+| OpenSSL | Apache-2.0 | `LICENSE.APACHE` in the cryptography folder |
+| cffi | MIT-0 | `.dist-info` |
+| psutil | BSD-3-Clause | `.dist-info` |
+| zeroconf | LGPL-2.1-or-later | `.dist-info` |
+| ifaddr | MIT | `.dist-info` |
+| PyInstaller bootloader | GPL with bootloader exception | The exception covers bundled apps |
+
+Qt and PySide6 are unmodified and stay in separate library files, so you can replace them with your own builds. On macOS, sign the app again afterwards. Their source is on the [Qt](https://download.qt.io/archive/qt/) and [Qt for Python](https://download.qt.io/official_releases/QtForPython/pyside6/) download pages. Qt lists [the other code it contains](https://doc.qt.io/qt-6/licenses-used-in-qt.html).
 
 ## Local network discovery
 
-PiNT Flow uses [python-zeroconf](https://github.com/python-zeroconf/python-zeroconf) (LGPL-2.1-or-later) and [ifaddr](https://github.com/pydron/ifaddr) (MIT) to advertise a running native server. The development environment uses zeroconf 0.154.1 and ifaddr 0.2.0. The desktop build copies their licences with each package’s `.dist-info` directory under `_internal` on Windows or `Contents/Resources` on macOS.
+PiNT Flow uses [python-zeroconf](https://github.com/python-zeroconf/python-zeroconf) (LGPL-2.1-or-later) and [ifaddr](https://github.com/pydron/ifaddr) (MIT) to advertise a running native server.
 
 ## Included desktop measurement engine
 

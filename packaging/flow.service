@@ -1,7 +1,9 @@
 # Optional example only. Choose an authorised local bind address before use.
 [Unit]
 Description=PiNT Flow standalone iPerf3 listener
-After=network.target
+# A LAN address may not be assigned until the network is online.
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
@@ -13,7 +15,10 @@ Environment=XDG_RUNTIME_DIR=/run/pint-perf
 ExecStart=/opt/pint-flow/.venv/bin/pint-flow-host --json server start --engine /usr/bin/iperf3 --bind 127.0.0.1 --port 5201 --mode persistent
 KillMode=mixed
 TimeoutStopSec=10
-Restart=no
+Restart=on-failure
+RestartSec=5
+# Wrong options need correcting, not another attempt.
+RestartPreventExitStatus=2
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

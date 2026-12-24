@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 app='PiNT Flow.app'
 version=$(plutil -extract CFBundleShortVersionString raw "dist/$app/Contents/Info.plist")
+minimum=$(plutil -extract LSMinimumSystemVersion raw "dist/$app/Contents/Info.plist")
 image="$PWD/dist/PiNT-Flow-$version-macOS-arm64.dmg"
 [ ! -e "$image" ] || { echo "Move the existing DMG before rebuilding." >&2; exit 1; }
 codesign --verify --deep --strict "dist/$app"
@@ -26,6 +27,7 @@ cp LICENSE THIRD_PARTY.md "$stage/"
 cat > "$stage/Read me.txt" <<EOF
 PiNT Flow $version | Apple Silicon
 
+Requires macOS $minimum or later.
 Drag PiNT Flow to Applications and eject the disk image.
 The app is ad hoc signed. It has no Developer ID signature
 or notarisation. Follow your organisation's policy if macOS blocks it.
@@ -54,6 +56,10 @@ cmp "dist/$app/Contents/MacOS/PiNT Flow" "$mount/$app/Contents/MacOS/PiNT Flow"
 engine="$mount/$app/Contents/Frameworks/engine/iperf3"
 test -x "$engine"
 test -s "$mount/$app/Contents/Resources/engine/IPERF3-LICENSE.txt"
+for name in GPL-3.0 LGPL-3.0 Python PyObjC VERSIONS; do
+    test -s "$mount/$app/Contents/Resources/licences/$name.txt"
+done
+cat "$mount/$app/Contents/Resources/licences/VERSIONS.txt"
 python scripts/check_bundled_engine.py "$engine"
 hdiutil detach "$mount"
 attached=false

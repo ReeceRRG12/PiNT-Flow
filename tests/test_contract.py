@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from flow import exchange
+from flow import exchange, pilot
 from flow.model import Plan, revision
 
 ROOT = Path(__file__).resolve().parents[1] / "docs" / "integration"
@@ -27,6 +27,35 @@ def test_schema_and_model_agree():
     # Resolve every reference locally. Imported evidence never chooses a schema URL.
     for key in re.findall(r'"\$ref": "([^"]+)"', json.dumps(SCHEMA)):
         assert key.startswith("#/$defs/") and key.removeprefix("#/$defs/") in SCHEMA["$defs"]
+
+
+def test_guide_names_what_an_importer_refuses():
+    guide = (ROOT / "results.md").read_text(encoding="utf-8")
+    refused = guide[
+        guide.index("Flow refuses a file if") : guide.index("Each item in `phases`")
+    ]
+    names = re.findall(r"`(\w+)`", refused)
+    assert "token_count" in names and len(names) == 11
+    for name in names:
+        for spelling in (name, name.upper()):
+            with pytest.raises(ValueError, match="field name"):
+                exchange._tree({spelling: 1})
+    # Every reserved word in the code is in the guide.
+    words = re.findall(r"[a-z_]+", exchange._SENSITIVE.pattern)
+    assert set(words) <= set(names)
+    phases = guide[guide.index("Each item in `phases`") : guide.index("Treat all text")]
+    listed = re.findall(r"`([\w-]+)`", phases[phases.index("these names") :])
+    assert sorted(listed) == sorted(exchange._PHASES)
+
+
+def test_documented_pilot_command_has_every_option(monkeypatch):
+    guide = (ROOT / "README.md").read_text(encoding="utf-8")
+    command = re.search(r"`python -m (flow\.pilot [^`]+)`", guide)[1]
+    monkeypatch.setattr("sys.argv", command.split())
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "Held by this test.")
+    # A missing option exits earlier with code 2.
+    with pytest.raises(ValueError, match="Held by this test"):
+        pilot.main()
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
