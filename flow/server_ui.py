@@ -1,5 +1,6 @@
 """Explicit one-session PiNT Flow or standard iPerf3 listeners."""
 
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address
 from threading import Event
@@ -338,6 +339,11 @@ class ServerPage(QWidget):
             if any("%" in a for a in targets)
             else ""
         )
+        if sys.platform == "win32":
+            extra += (
+                " On Windows, iPerf3 can only take one UDP stream at a time, "
+                "so test one direction at a time."
+            )
         self.firewall.setText(
             f"Allow TCP {port} for control and TCP tests. UDP tests also need UDP {port}.{extra}"
         )

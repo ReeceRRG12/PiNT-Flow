@@ -604,6 +604,23 @@ def test_invitation_in_notes_stops_before_the_test(tmp_path, monkeypatch):
         w.close()
 
 
+def test_server_page_gives_the_udp_limit_on_windows_only(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        wait_for(app, lambda: w.server.scan is None)
+        for system in ("win32", "darwin", "linux"):
+            monkeypatch.setattr(server_ui, "sys", SimpleNamespace(platform=system))
+            w.server._examples(["192.0.2.51"])
+            note = w.server.firewall.text()
+            assert "UDP tests also need UDP" in note
+            assert ("one UDP stream at a time" in note) == (system == "win32")
+    finally:
+        w.close()
+
+
 def test_history_shows_multi_gigabit_rates_in_full(tmp_path, monkeypatch):
     from pathlib import Path
     from uuid import uuid4

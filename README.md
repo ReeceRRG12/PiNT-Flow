@@ -56,6 +56,8 @@ Choose **Timed** on the server for both Quick Test directions. **One test** acce
 
 For a stock client on Windows, use **Automatic route**. On macOS and Linux, an explicit physical source requires an iPerf3 build with device binding support. Choose native mode on both ends if you need to select an adapter on Windows.
 
+An iPerf3 server on Windows can take only one UDP stream at a time. Use one parallel stream and test one direction at a time, or run the server on macOS or Linux. TCP tests are not affected.
+
 ## History and source builds
 
 Existing records stay in the local archive under `~/.network-measurements` or the directory selected by `FLOW_HOME`. Back up the archive before removing an installation. Choose the original engine in Client before reusing settings. Start a fresh server for each native test. Files cannot start a test.

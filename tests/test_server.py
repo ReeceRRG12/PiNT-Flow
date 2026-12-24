@@ -196,7 +196,9 @@ def test_busy_and_stop(real):
             try:
                 eventually(lambda: listener.status()["state"] == "Testing")
                 result = subprocess.run(cmd, check=False, timeout=5, capture_output=True)
-                assert b"busy" in result.stdout.lower() + result.stderr.lower()
+                said = result.stdout.lower() + result.stderr.lower()
+                # Windows can drop the server's reason when the server closes the connection.
+                assert b"busy" in said or (os.name == "nt" and b"reset by peer" in said), said
                 listener.stop()
                 client.wait(timeout=4)
             finally:

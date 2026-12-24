@@ -273,6 +273,43 @@ class Finished:
     wait = poll
 
 
+class Stuck(Finished):
+    """An iPerf3 that prints any output it is given, then never exits by itself."""
+
+    code = None
+
+    def start(self):
+        try:
+            return super().start()
+        except ValueError as exc:
+            self.error = str(exc)
+            return self
+
+    def poll(self):
+        return self.code
+
+    def stop(self):
+        self.code = 1
+
+    wait = poll
+
+
+class Clock:
+    """A clock and cancel signal in one. Time only passes while the runner waits."""
+
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def is_set(self):
+        return False
+
+    def wait(self, seconds):
+        self.now += seconds
+        return False
+
+
 def report(source=WIFI, destination=PEER):
     total = dict(start=0, end=10, seconds=10, bytes=125_000_000, bits_per_second=1e8)
     return {
@@ -360,6 +397,54 @@ def test_engine_without_live_output_still_has_a_load_phase(monkeypatch):
     record = runner.run(plan, older, Event())
     assert record["outcome"] == "invalid"
     assert {p["name"] for p in record["phases"]} == {"setup"}
+
+
+@pytest.mark.parametrize(
+    "changes,output,live,managed,ends,explained",
+    [
+        # A Windows server never answers the second UDP stream.
+        (dict(streams=2), None, True, False, 9, True),
+        (dict(direction="bidir"), None, True, False, 9, True),
+        # An older iPerf3 prints nothing until it ends, so only the deadline can show it.
+        (dict(streams=2), None, False, False, 39, True),
+        # iPerf3 gives up first when the connect timeout is long.
+        (
+            dict(streams=2, timeout=30),
+            "unable to read from stream socket",
+            True,
+            False,
+            0,
+            True,
+        ),
+        # The limit explains none of these.
+        (dict(streams=2), "unable to connect to server", True, False, 0, False),
+        (dict(streams=2), "start", True, False, 39, False),
+        (dict(streams=2), None, True, True, 39, False),
+        (dict(streams=2, protocol="TCP"), None, True, False, 39, False),
+        (dict(), None, True, False, 39, False),
+    ],
+)
+def test_udp_limit_is_explained_only_when_several_streams_never_start(
+    monkeypatch, changes, output, live, managed, ends, explained
+):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    clock = Clock()
+    monkeypatch.setattr(runner, "time", clock)
+    lines = [json.dumps({"event": "error", "data": output})] if output else []
+    if output == "start":
+        lines = [json.dumps({"event": "start", "data": report()["start"]})]
+    monkeypatch.setattr(runner, "Managed", lambda _, feed: Stuck(lines, feed))
+    flags = ENGINE.flags | {"-u", "-l", "-P", "--bidir", "-J"}
+    engine = Engine("fake", "fixture", flags if live else flags - {"--json-stream"})
+    plan = Plan(host=PEER, bind=WIFI, duration=30, **{"protocol": "UDP", **changes})
+    record = runner.run(plan, engine, clock, managed=managed)
+    leg = record["legs"][0]
+    assert record["outcome"] == "invalid"
+    assert leg["end"] - leg["start"] == pytest.approx(ends, abs=0.1)
+    advice = [w for w in record["warnings"] if "one UDP stream at a time" in w]
+    assert len(advice) == explained and all("UDP port 5201" in w for w in advice)
 
 
 def test_only_the_leg_without_a_result_loses_its_load_phase():

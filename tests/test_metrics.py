@@ -201,6 +201,8 @@ def test_live_stream(flags, expected, live_io):
         and not engine.supports("--bidir")
     ):
         pytest.skip("This engine lacks the requested flags")
+    if os.name == "nt" and {"-u", "--bidir"} <= set(flags):
+        pytest.skip("iPerf3 on Windows can only serve one UDP stream at a time")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]

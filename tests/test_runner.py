@@ -60,12 +60,30 @@ def test_traffic(live, direction, protocol, final):
     e, p = live
     if final:
         e = replace(e, flags=e.flags - {"--json-stream"})
-    r = run(replace(p, direction=direction, protocol=protocol, streams=2), e, threading.Event())
+    # iPerf3 on Windows can only serve one UDP stream at a time.
+    streams = 1 if protocol == "UDP" and os.name == "nt" else 2
+    p = replace(p, direction=direction, protocol=protocol, streams=streams)
+    r = run(p, e, threading.Event())
     print(direction, protocol, r["summaries"], r["warnings"])
     assert r["outcome"] == "completed", r["warnings"]
     assert len(r["summaries"]) == (2 if direction in ("sequential", "bidir") else 1)
     assert all(s["mbps"] > 0 for s in r["summaries"])
     assert r["intervals"] and r["raw"][0]["format"] == ("json" if final else "ndjson")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only iPerf3 on Windows has this limit")
+@pytest.mark.parametrize("changes", [dict(streams=2), dict(direction="bidir")])
+def test_windows_udp_limit_is_explained(live, changes):
+    e, p = live
+    p = replace(p, protocol="UDP", duration=10)
+    r = run(replace(p, **changes), e, threading.Event())
+    leg = r["legs"][0]
+    # It must not wait for the length of the test as well.
+    assert r["outcome"] == "invalid" and leg["end"] - leg["start"] < 12, r["warnings"]
+    assert any("one UDP stream at a time" in w for w in r["warnings"]), r["warnings"]
+    # The same server must then take the test that Flow suggests instead.
+    r = run(replace(p, duration=1, direction="sequential"), e, threading.Event())
+    assert r["outcome"] == "completed" and len(r["summaries"]) == 2, r["warnings"]
 
 
 def test_probed(live):

@@ -18,6 +18,12 @@ from .network import (
 from .process import Managed
 from .safety import require_live
 
+UDP_LIMIT = (
+    "An iPerf3 server on Windows can only take one UDP stream at a time. If this server runs "
+    "Windows, set Parallel streams to 1 and test one direction at a time, or use a server on "
+    "macOS or Linux. If it doesn't, check that it allows UDP port {}."
+)
+
 
 def arguments(plan, engine, destination, direction=None):
     from .network import validate_host
@@ -144,6 +150,12 @@ def run(
     managed=False,
 ):
     record = new_run(plan, engine)
+    # A managed group's wired host never runs Windows.
+    several_udp = (
+        not managed
+        and plan.protocol == "UDP"
+        and (plan.streams > 1 or plan.direction == "bidir")
+    )
     if endpoint_id:
         record["endpoint_id"] = endpoint_id
     anchor = datetime.fromisoformat(record["started"])
@@ -263,7 +275,8 @@ def run(
         proc = Managed(args, feed).start()
         next_device = entry["start"] + 0.5
         next_path = entry["start"] + 5
-        deadline = entry["start"] + plan.duration + plan.warmup + plan.timeout + 4
+        start_by = entry["start"] + plan.timeout + 4
+        deadline = start_by + plan.warmup + plan.duration
         try:
             if not stream:
                 # Nothing arrives until the end, so load can only be timed from launch.
@@ -280,6 +293,9 @@ def run(
                     phase("measured")
                 if now >= deadline:
                     raise TimeoutError("Engine exceeded its deadline")
+                if several_udp and stream and now >= start_by and "engine_start" not in entry:
+                    # It can no longer finish before its deadline.
+                    raise TimeoutError("The test did not start in time.")
                 if now >= next_device:
                     verify_device(path["source"], path["interface"])
                     next_device = now + 0.5
@@ -390,6 +406,14 @@ def run(
         record["outcome"] = "cancelled"
     except Exception as exc:
         record["warnings"].append(str(exc) or type(exc).__name__)
+        if (
+            several_udp
+            and record["legs"]
+            and "engine_start" not in record["legs"][-1]
+            # iPerf3 itself gives up on an unanswered stream after 30 seconds.
+            and (isinstance(exc, TimeoutError) or "read from stream socket" in str(exc))
+        ):
+            record["warnings"].append(UDP_LIMIT.format(plan.port))
         record["outcome"] = (
             "partial" if record["summaries"] or record["intervals"] else "invalid"
         )

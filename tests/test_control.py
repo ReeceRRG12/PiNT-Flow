@@ -119,6 +119,7 @@ def test_group_stop(engine):
             assert endpoint.result["outcome"] == "cancelled"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Headless CLI targets Linux")
 def test_cli_managed(engine, tmp_path):
     c = Controller(LOOP, 0, Store(tmp_path / "c"))
     instance = "flow-" + uuid4().hex[:12]
