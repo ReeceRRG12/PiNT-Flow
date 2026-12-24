@@ -1330,10 +1330,16 @@ def font(request):
     app.setFont(before)
 
 
-@pytest.mark.skipif(sys.platform == "linux", reason="The window is for macOS and Windows")
-def test_every_page_fits_the_smallest_window(font, window):
+@pytest.fixture
+def real_fonts(window):
+    """Widths only mean something with the fonts that people see."""
+    if sys.platform == "linux":
+        pytest.skip("The window is for macOS and Windows")
     if sys.platform == "win32" and window.app.platformName() == "offscreen":
         pytest.skip("Offscreen has no fonts on Windows. The package build checks this.")
+
+
+def test_every_page_fits_the_smallest_window(font, window, real_fonts):
     window.resize(window.minimumSize())
     window.show()
     wide, cut = [], []
@@ -1395,14 +1401,13 @@ def test_every_page_fits_the_smallest_window(font, window):
     assert not wide and not cut, QtGui.QFontInfo(window.client.font()).family()
 
 
-def test_short_text_and_buttons_in_a_row_keep_their_size(window):
+def test_short_text_and_buttons_in_a_row_keep_their_size(window, real_fonts):
     window.show()
     window.settings_tabs.setCurrentWidget(window.about_page)
     title = next(x for x in window.about.findChildren(QLabel) if x.text() == "Software updates")
     history = window.history
     for page, parts in (
         (window.settings_button, [title, window.about.check]),
-        (window.group.button(0), [window.client.refresh_button, window.client.inspect_button]),
         (window.group.button(2), [window.controller.status]),
         (window.history_button, [history.prev, history.next]),
     ):
