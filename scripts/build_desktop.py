@@ -12,6 +12,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 import build_iperf
+from cryptography.hazmat.backends.openssl.backend import backend as openssl
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -55,7 +56,8 @@ def notices(folder):
     lines = [
         f"{NAME} {VERSION}",
         f"Python {platform.python_version()}",
-        ssl.OPENSSL_VERSION,
+        f"{ssl.OPENSSL_VERSION} (in Python)",
+        f"{openssl.openssl_version_text()} (in cryptography)",
         build_iperf.IPERF.replace("iperf-", "iPerf3 "),
     ]
     if sys.platform == "darwin":

@@ -24,7 +24,7 @@ from .engine import command
 from .exchange import reject_invitations
 from .model import Plan
 from .network import inspect_path, interfaces, native_path
-from .profiles import DEFAULTS
+from .profiles import DEFAULTS, PROBED
 from .runner import arguments, run
 from .safety import OFFLINE_NOTICE
 from .widgets import Task, button, combo, field, label, panel, row, spin
@@ -234,6 +234,10 @@ class Client(QWidget):
             # In a small window with a wide font, these give way instead of making the page
             # scroll sideways.
             w.setMinimumWidth(120)
+        self.probe = self.controls["probe"][1]
+        self.probe_follows = False
+        self.probe.textEdited.connect(self._unlink_probe)
+        self.host.textChanged.connect(self._move_probe)
         self.controls["probe_port"][1].setSpecialValueText("ICMP")
         self.controls["rate"][1].setSpecialValueText("Saturate TCP")
         # A positive rate as low as 1 bit/s must never round down to uncapped TCP.
@@ -414,11 +418,30 @@ class Client(QWidget):
             lambda error: finish(None, error or "Unknown error."),
         )
 
+    def _unlink_probe(self, text):
+        self.probe_follows = bool(text) and text.strip() == self.host.text().strip()
+
+    def _move_probe(self, text):
+        """Keep a probe of the destination on the destination when it changes.
+
+        Otherwise a profile chosen first goes on measuring the address that was there before,
+        which is this computer to begin with.
+        """
+        if self.probe_follows:
+            self.probe.setText(text.strip())
+
     def _uses(self, name, plan):
-        """Whether a plan has this profile's settings. Addresses aren't part of a profile."""
-        profile = self.saved.get(name) or DEFAULTS.get(name)
+        """Whether a plan has this profile's settings.
+
+        Addresses aren't part of a profile, but whether it measures latency is.
+        """
+        saved = self.saved.get(name)
+        profile = saved or DEFAULTS.get(name)
+        probed = saved.probe if saved else name == PROBED
+        if not profile or (probed and not plan.probe):
+            return False
         addresses = {key: getattr(plan, key) for key in ("host", "port", "bind", "probe")}
-        return bool(profile) and replace(profile, **addresses) == plan
+        return replace(profile, **addresses) == plan
 
     def load(self, plan, name):
         """Use an earlier test's settings, without showing them as an unrelated profile."""
@@ -443,10 +466,12 @@ class Client(QWidget):
                 port=self.port.value(),
                 bind=self.bind.currentData() or "",
             )
-            if name == "Latency Under Load":
+            if name == PROBED:
                 p = replace(p, probe=p.host)
         self.apply(p)
-        if name in ("Latency Under Load", "Wi-Fi Contention", "WAN Performance"):
+        if name == PROBED and name not in self.saved:
+            self.probe_follows = True  # Even if there's no destination yet.
+        if name in (PROBED, "Wi-Fi Contention", "WAN Performance"):
             self.advance.setChecked(True)
         self.window.notice("Review destination and probe target before starting.")
 
@@ -468,6 +493,11 @@ class Client(QWidget):
             name = name.strip()
             if name in self.saved or name in DEFAULTS:
                 self.window.notice("Choose an unused name.")
+                return
+            if name.casefold() == "custom":
+                self.window.notice(
+                    "Choose another name. Flow saves tests with edited settings as Custom."
+                )
                 return
         try:
             p = self.plan()
@@ -550,6 +580,7 @@ class Client(QWidget):
                     w.setCurrentText(v)
                 elif k == "probe":
                     w.setText(v)
+                    self.probe_follows = bool(v) and v == plan.host
                 else:
                     w.setValue(v)
         if index < 0:

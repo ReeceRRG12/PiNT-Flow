@@ -29,8 +29,17 @@ def test_schema_and_model_agree():
         assert key.startswith("#/$defs/") and key.removeprefix("#/$defs/") in SCHEMA["$defs"]
 
 
-def test_guide_names_what_an_importer_refuses():
+def test_guide_names_what_an_importer_refuses(tmp_path):
     guide = (ROOT / "results.md").read_text(encoding="utf-8")
+    assert "Flow drops a `raw` field at the top level. Flow refuses" in guide
+    example = json.loads((ROOT / "examples/simulated-client-a.json").read_text())
+    file = tmp_path / "run.json"
+    file.write_text(json.dumps({**example, "raw": [{"token": "x"}]}))
+    assert not exchange.load(file)["raw"]
+    example["config"]["raw"] = []
+    file.write_text(json.dumps(example))
+    with pytest.raises(ValueError, match="field name"):
+        exchange.load(file)
     refused = guide[
         guide.index("Flow refuses a file if") : guide.index("Each item in `phases`")
     ]

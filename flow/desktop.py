@@ -359,14 +359,15 @@ class Window(QMainWindow):
             answer.extend((engine, error))
             waiting.quit()
 
-        before = self.statusBar().currentMessage()
-        self.notice("Checking iPerf3…")
+        before, checking = self.statusBar().currentMessage(), "Checking iPerf3…"
+        self.notice(checking)
         task = Task(self).start(
             lambda _: discover(path), finish, lambda error: finish(None, error or "No answer.")
         )
         waiting.exec(QEventLoop.ExcludeUserInputEvents)
         task.deleteLater()
-        self.notice(before)
+        if self.statusBar().currentMessage() == checking:
+            self.notice(before)
         engine, error = answer or (None, "The iPerf3 check was interrupted.")
         if error:
             raise ValueError(error)

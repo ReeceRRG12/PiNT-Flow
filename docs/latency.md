@@ -1,6 +1,6 @@
 # Latency under load
 
-Leave **Authorised probe target** blank for throughput alone. Enter a host you have permission to measure to enable the independent probe. Use the same endpoint and method throughout a comparison. A different target from the throughput listener may follow a different path.
+Leave **Authorised probe target** blank for throughput alone. The Latency Under Load profile fills in the destination, and keeps the two the same until you enter another target. Enter a host you have permission to measure to enable the independent probe. Use the same endpoint and method throughout a comparison. A different target from the throughput listener may follow a different path.
 
 - Select **ICMP** for one echo per second using the installed system ping. A filtered target can time out even while throughput works.
 - For **TCP connect**, select a separately approved, listening service on a different port. Every attempt establishes and immediately closes a connection without sending application data. The service may log connections. Never select an iPerf3 listener. Connection time includes local scheduling and TCP processing, so compare it only with other TCP connect observations.

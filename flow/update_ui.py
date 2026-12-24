@@ -174,11 +174,19 @@ class AboutPage(QFrame):
         self.client.cancel()
 
     def _busy(self, active):
+        before = QApplication.focusWidget()
+        buttons = (self.check, self.cancel, self.dismiss, self.download)
         self.check.setEnabled(not active and not safety.OFFLINE_NOTICE)
         self.cancel.setVisible(active)
         self.progress.setVisible(active and self.release is not None)
         self.dismiss.setVisible(not active and self.release is not None)
         self.download.setVisible(not active and self.release is not None)
+        if before in buttons and not before.hasFocus():
+            # Qt passes the focus on when a button goes, for example to the launch tick box.
+            # A second press of Space would change that.
+            self.status.setFocus()
+        elif not active and self.status.hasFocus():
+            self.check.setFocus()
 
     def _dismiss(self):
         self.available.emit("")

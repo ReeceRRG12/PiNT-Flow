@@ -12,7 +12,7 @@ from flow.model import Plan, new_run, utc
 from flow.profiles import DEFAULTS
 from flow.runner import run
 from flow.server import Server
-from flow.storage import Store, home
+from flow.storage import Store, home, local_time
 
 
 def record():
@@ -112,6 +112,19 @@ def test_search_looks_at_values_and_not_field_names(tmp_path):
         assert not found(query)
     # Settings are searchable by value.
     assert found("5201") == found("") == list(labels)
+
+
+def test_search_finds_the_time_that_history_shows(tmp_path):
+    store = Store(tmp_path)
+    for started in ("2026-07-01T23:30:00+00:00", "2026-07-02T11:59:00+00:00"):
+        store.save({**record(), "started": started})
+    late, early = store.list_runs()
+    shown = local_time(early)
+    assert shown[10] == " "  # Results have a T here, and their times are in UTC.
+    for query in (shown, shown[:16], shown[5:]):
+        assert store.list_runs(query) == [early]
+    # A time from a result file or an export still works.
+    assert store.list_runs("07-02t11") == [late]
 
 
 def test_home_folder(monkeypatch, tmp_path):

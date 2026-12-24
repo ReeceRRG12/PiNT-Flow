@@ -1,7 +1,6 @@
 """Local result inspection, comparison and export. Selecting a record never runs it."""
 
 import json
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
 from .chart import Timeline
 from .comparison import compare, summarise
 from .model import Plan
+from .storage import local_time
 from .widgets import Task, button, combo, label, panel, row
 
 _FORMATS = {
@@ -73,15 +73,6 @@ def _rate(stats):
     return f"{_mbps(stats['median'])}   ·   n={stats['count']}\n{_mbps(stats['low'])} to {_mbps(stats['high'])}"
 
 
-def _stamp(r):
-    """Local time. Results and exports keep UTC."""
-    started = str(r.get("started") or "Unknown time")
-    try:
-        return datetime.fromisoformat(started).astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    except (ValueError, OverflowError, OSError):
-        return started[:19].replace("T", " ")
-
-
 def _title(r):
     value = r.get("label") or r.get("profile")
     return value[:70] if isinstance(value, str) and value else "Unnamed"
@@ -93,7 +84,7 @@ def _state(r):
 
 def _details(r):
     lines = [
-        f"Run   {r['id']}    ·    {_stamp(r)}",
+        f"Run   {r['id']}    ·    {local_time(r)}",
         str(r.get("notes") or ""),
         *[str(w)[:400] for w in (r.get("warnings") or [])[:20]],
     ]
@@ -190,6 +181,7 @@ class History(QWidget):
         self.job = self.current = self.baseline = None
         self.wanted = self.opening = None
         self.pending = ""
+        self.waiting = []
         self.page = 0
         self.records = []
         self.playback = QTimer(self)
@@ -283,6 +275,10 @@ class History(QWidget):
         layout.addStretch()
 
     def _work(self, fn, done):
+        if self.job:
+            # A test that ends while a question is open reloads the list. The answer waits.
+            self.waiting.append((fn, done))
+            return
         # Qt moves the focus off a control that is turned off. The table stays on, so that
         # arrow keys keep working. The rest get the focus back.
         before = QApplication.focusWidget()
@@ -305,7 +301,9 @@ class History(QWidget):
                 self.owner.notice(result)
             else:
                 done(result)
-            if self.pending and not self.job:
+            if self.waiting and not self.job:
+                self._work(*self.waiting.pop(0))
+            elif self.pending and not self.job:
                 self._load(keep=self.pending == "keep")
             elif self.wanted != self.opening and not self.job:
                 self._select(self.table.currentRow())
@@ -373,7 +371,7 @@ class History(QWidget):
             [
                 (
                     _title(r),
-                    _stamp(r),
+                    local_time(r),
                     " · ".join(
                         str((r.get("config") or {}).get(k) or "?")
                         for k in ("protocol", "direction")
@@ -419,7 +417,7 @@ class History(QWidget):
         self.current, text, self.events = result
         r = self.current
         self.title.setText(_title(r))
-        self.subtitle.setText(_state(r) + "    ·    " + _stamp(r))
+        self.subtitle.setText(_state(r) + "    ·    " + local_time(r))
         self.details.setPlainText(text)
         self.summary.setText(
             "    ·    ".join(
@@ -491,7 +489,7 @@ class History(QWidget):
         if not r:
             return
         self.base_name.setText(
-            f"Baseline   {_title(r)}   ·   {_stamp(r)}"
+            f"Baseline   {_title(r)}   ·   {local_time(r)}"
             + ("   ·   SIMULATED" if r.get("source") == "simulated" else "")
         )
         same = r["id"] == self.current["id"]

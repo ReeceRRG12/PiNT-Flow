@@ -1,6 +1,6 @@
 # Profiles and evidence
 
-Select a profile on Client, open Advanced, adjust the destination and controls, then choose Duplicate to save a named variant or Save changes to update your local preset. Choose the same profile again to undo your edits. A test with edited settings is saved as Custom, because it no longer matches the profile. The exact settings have a deterministic revision ID. Start is always separate. Enter the same experiment code across repeats for a common experiment ID. Labels and notes are operator claims. For Latency Under Load, verify the separately displayed authorised target after changing the destination.
+Select a profile on Client, open Advanced, adjust the destination and controls, then choose Duplicate to save a named variant or Save changes to update your local preset. Choose the same profile again to undo your edits. A test with edited settings is saved as Custom, because it no longer matches the profile. The same applies if you clear the probe target of a profile that measures latency. The exact settings have a deterministic revision ID. Start is always separate. Enter the same experiment code across repeats for a common experiment ID. Labels and notes are operator claims. For Latency Under Load, verify the separately displayed authorised target after changing the destination.
 
 | Preset | Starting assumption |
 | --- | --- |

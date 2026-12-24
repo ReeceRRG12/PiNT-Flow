@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,8 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".local" / "engine-cache"
 IPERF = "iperf-3.22.2"
 IPERF_SHA256 = "b9c1cc6c7e16152e0fff7921bd3a88d9d242c4670edf4df6ef815e89d9b260a4"
-# Qt's own libraries are built for this macOS or later. README.md gives the same version.
-MACOS = "14.4"
+# PySide6's QtCore module needs C++ library names that Apple added in this version. The rest of Qt
+# would run on 14.4. README.md gives the same version.
+MACOS = "15.4"
 CYGWIN = "cygwin-3.6.12-1"
 MIRROR = "https://mirrors.dotsrc.org/cygwin"
 CYGWIN_SHA512 = (
@@ -78,10 +80,11 @@ def windows_runtime(folder):
 
 
 def check_target(binary):
-    """Keep the macOS version that we document the same as the one a binary needs."""
+    """Stop if a binary is marked for a newer macOS than the one we document."""
     shown = subprocess.check_output(["vtool", "-show-build", binary], text=True)
-    if f"minos {MACOS}\n" not in shown:
-        raise ValueError(f"Expected macOS {MACOS} as the minimum. {shown}")
+    found = [tuple(map(int, v.split("."))) for v in re.findall(r"minos ([\d.]+)", shown)]
+    if not found or max(found) > tuple(map(int, MACOS.split("."))):
+        raise ValueError(f"Expected macOS {MACOS} or earlier as the minimum. {shown}")
 
 
 def build():

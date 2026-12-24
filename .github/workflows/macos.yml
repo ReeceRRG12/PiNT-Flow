@@ -68,7 +68,7 @@ jobs:
           retention-days: 3
 
   older:
-    # The oldest Apple Silicon macOS that GitHub hosts. Flow supports 14.4 and later.
+    # The oldest Apple Silicon macOS that GitHub hosts. Flow supports 15.4 and later.
     needs: macos
     runs-on: macos-15
     timeout-minutes: 10

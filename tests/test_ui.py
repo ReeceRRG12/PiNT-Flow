@@ -1060,7 +1060,7 @@ def test_refused_start_does_not_keep_the_last_chart(window, monkeypatch):
     assert "trusted iPerf3" in c.detail.text() and not c.chart.intervals
 
 
-def test_live_result_keeps_both_directions(window):
+def test_running_result_keeps_both_directions(window):
     c = window.client
     c._prepare("Testing", "")
     for direction, rate in (("upload", 4), ("download", 5)):
@@ -1070,6 +1070,88 @@ def test_live_result_keeps_both_directions(window):
     c.event_data("summary", dict(direction="upload", role="receiver", mbps=6))
     assert c.result.text() == "Upload  6.00 Mbps"
     c.unlock()
+
+
+def test_latency_profile_probes_a_destination_typed_afterwards(window):
+    c, name = iperf3(window), "Latency Under Load"
+    c.profile.setCurrentText(name)
+    assert c.plan().probe == c.plan().host == "127.0.0.1"
+    c.host.selectAll()
+    QTest.keyClicks(c.host, "192.0.2.9")
+    assert c.plan().probe == c.plan().host == "192.0.2.9"
+    assert c._uses(name, c.plan())
+    # Another target stays where it is.
+    c.probe.selectAll()
+    QTest.keyClicks(c.probe, "192.0.2.10")
+    c.host.setText("192.0.2.11")
+    assert c.plan().probe == "192.0.2.10" and c._uses(name, c.plan())
+    # Without a target there is no latency to measure, so it is no longer this profile.
+    c.probe.selectAll()
+    QTest.keyClick(c.probe, Qt.Key_Delete)
+    c.host.setText("192.0.2.12")
+    assert not c.plan().probe and not c._uses(name, c.plan())
+    # Settings from an earlier test behave the same way.
+    c.load(replace(DEFAULTS[name], host="192.0.2.13", probe="192.0.2.13"), name)
+    assert c.profile.currentText() == name
+    c.host.setText("192.0.2.14")
+    assert c.plan().probe == "192.0.2.14"
+    # A saved profile measures latency only if it was saved with a target.
+    c.saved[name] = replace(DEFAULTS[name], probe="192.0.2.15")
+    assert not c._uses(name, replace(c.saved[name], probe=""))
+    c.saved[name] = DEFAULTS[name]
+    assert c._uses(name, DEFAULTS[name])
+
+
+def test_latency_profile_waits_for_a_destination(window):
+    c = iperf3(window)
+    c.host.clear()
+    c.profile.setCurrentText("Latency Under Load")
+    assert not c.plan().probe
+    QTest.keyClicks(c.host, "192.0.2.9")
+    assert c.plan().probe == "192.0.2.9"
+    c.profile.setCurrentText("Voice")
+    c.host.setText("192.0.2.10")
+    assert not c.plan().probe
+
+
+def test_profile_cannot_take_the_name_for_edited_tests(window, monkeypatch):
+    c, names = iperf3(window), [" custom ", "Custom copy"]
+    monkeypatch.setattr(client_ui.QInputDialog, "getText", lambda *a, **k: (names.pop(0), True))
+    c.save_profile(True)
+    assert not window.store.profiles()
+    assert "edited settings" in window.statusBar().currentMessage()
+    c.save_profile(True)
+    assert list(window.store.profiles()) == ["Custom copy"]
+
+
+def test_history_answer_waits_for_a_list_that_is_reloading(window, monkeypatch):
+    page, gate = window.history, threading.Event()
+    archive(window, "First", "Second", "Third")
+    window.history_button.click()
+    opened(window, "Third")
+    listed, ready = window.store.list_runs, threading.Event()
+
+    def slow(*args):
+        rows = listed(*args)
+        ready.set()
+        gate.wait(5)
+        return rows
+
+    monkeypatch.setattr(window.store, "list_runs", slow)
+
+    def question(*_):
+        page.catch_up()  # A test ended while this was open. Its list still has all three.
+        assert ready.wait(3)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    page._remove()
+    QTest.qWait(50)
+    gate.set()
+    opened(window, "Second")
+    assert [r["label"] for r in listed()] == ["Second", "First"]
+    assert page.table.rowCount() == 2 and not page.waiting
+    assert page.card.isEnabled() and page.import_button.isEnabled()
 
 
 def test_history_adds_a_test_that_ends_while_it_is_open(window):
@@ -1150,10 +1232,10 @@ def test_history_gives_the_focus_back(window, monkeypatch):
 
 def test_history_times_are_local():
     noon = datetime.fromisoformat("2026-07-01T12:00:00+05:00")
-    shown = history_ui._stamp({"started": noon.isoformat()})
+    shown = history_ui.local_time({"started": noon.isoformat()})
     assert shown == noon.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    assert history_ui._stamp({"started": "yesterday"}) == "yesterday"
-    assert history_ui._stamp({}) == "Unknown time"
+    assert history_ui.local_time({"started": "yesterday"}) == "yesterday"
+    assert history_ui.local_time({}) == "Unknown time"
 
 
 @pytest.mark.parametrize("light", [False, True])
@@ -1247,6 +1329,18 @@ def test_window_keeps_drawing_while_iperf3_is_checked(window, monkeypatch):
     assert len(seen) > 5 and set(seen) == {"Checking iPerf3…"}
     assert window.statusBar().currentMessage() == "Ready"
     assert window.engine_note.text() == "iPerf3 did not answer."
+
+
+def test_newer_notice_stays_after_the_iperf3_check(window, monkeypatch):
+    def slow(_):
+        time.sleep(0.2)
+        raise ValueError("iPerf3 did not answer.")
+
+    monkeypatch.setattr(desktop, "discover", slow)
+    window.notice("Ready")
+    QTimer.singleShot(50, lambda: window.notice("Result saved"))
+    assert window.stock_engine() is None
+    assert window.statusBar().currentMessage() == "Result saved"
 
 
 def test_managed_test_that_starts_during_the_iperf3_check_is_noticed(managed, monkeypatch):

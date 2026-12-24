@@ -5,6 +5,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,6 +30,15 @@ def _text(data):
             yield from _text(item)
     elif data is not None and not isinstance(data, bool):
         yield str(data).casefold()
+
+
+def local_time(record):
+    """When a test started, in this computer's time zone. Results and exports keep UTC."""
+    started = str(record.get("started") or "Unknown time")
+    try:
+        return datetime.fromisoformat(started).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return started[:19].replace("T", " ")
 
 
 class Store:
@@ -120,7 +130,11 @@ class Store:
             return [
                 i
                 for i in items
-                if (not query or any(query in text for text in _text(i)))
+                if (
+                    not query
+                    or query in local_time(i).casefold()
+                    or any(query in text for text in _text(i))
+                )
                 and (not outcome or i["outcome"] == outcome)
             ]
 

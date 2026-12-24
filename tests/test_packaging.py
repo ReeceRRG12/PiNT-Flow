@@ -50,6 +50,9 @@ def test_packages_carry_licences_and_real_versions(builder, monkeypatch, tmp_pat
     assert "PYTHON SOFTWARE FOUNDATION LICENSE" in files["Python.txt"]
     listed = files["VERSIONS.txt"]
     assert f"PiNT Flow {VERSION}\n" in listed and "\niPerf3 3." in listed
+    # Each of these has its own copy.
+    for owner in ("Python", "cryptography"):
+        assert re.search(rf"\nOpenSSL \d+\.\d+\.\d+.* \(in {owner}\)\n", listed)
     assert ("pyobjc-core" in listed) == mac and ("\nCygwin 3." in listed) != mac
     for part in ("PySide6-Essentials", "shiboken6", "cryptography", "PyInstaller"):
         assert f"\n{part} {builder.version(part)}\n" in listed
@@ -74,13 +77,14 @@ def test_mac_build_and_guide_agree_on_the_oldest_system(builder, monkeypatch):
     build = (ROOT / "scripts/build_desktop.py").read_text(encoding="utf-8")
     assert 'info["LSMinimumSystemVersion"] = build_iperf.MACOS' in build
     shown = "      cmd LC_BUILD_VERSION\n    minos {}\n      sdk 27.3\n"
-    for found in (mac.MACOS, "26.0"):
+    for found in ("14.4", mac.MACOS):
         monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: shown.format(found))
-        if found == mac.MACOS:
+        mac.check_target("iperf3")
+    # A Mac app holds both kinds of processor code in some files, each with its own minimum.
+    for found in (shown.format("26.0"), shown.format("14.4") + shown.format("26.0"), "none"):
+        monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: found)
+        with pytest.raises(ValueError, match="or earlier"):
             mac.check_target("iperf3")
-        else:
-            with pytest.raises(ValueError, match="minos 26.0"):
-                mac.check_target("iperf3")
 
 
 def test_windows_build_tools_come_from_a_version_that_stays_the_same():

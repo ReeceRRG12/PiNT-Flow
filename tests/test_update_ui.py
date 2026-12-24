@@ -14,6 +14,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, QSettings, Qt, QUrl, Signal
 from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QTabWidget, QWidget
 
 from flow import safety, update_storage, update_ui, updates
@@ -245,6 +246,33 @@ def test_double_click_on_check_does_not_cancel_it(ui):
     ui.app.processEvents()
     assert page.check.geometry() == before and page.check.isEnabled()
     assert not page.cancel.isVisible() and "cancelled" in page.status.text()
+
+
+def test_second_press_of_space_changes_nothing(ui):
+    page = ui.new()
+    page.show()
+    page.activateWindow()
+    ui.app.processEvents()
+    page.check.setFocus()
+
+    def press_twice():
+        for _ in range(2):
+            QTest.keyClick(ui.app.focusWidget(), Qt.Key_Space)
+        assert not page.automatic.isChecked()
+
+    press_twice()
+    assert len(ui.replies) == 1 and page.cancel.isVisible()
+    ui.replies[0].finish(METADATA.replace(b"v99.0", b"v0.1"))
+    assert page.check.hasFocus() and "up to date" in page.status.text()
+    page.check.click()
+    page.cancel.setFocus()
+    press_twice()
+    assert len(ui.replies) == 2 and "cancelled" in page.status.text()
+    page.check.click()
+    ui.replies[2].finish(METADATA)
+    page.dismiss.setFocus()
+    press_twice()
+    assert len(ui.replies) == 3 and page.release is None
 
 
 @pytest.mark.parametrize(
