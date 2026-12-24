@@ -133,6 +133,27 @@ def test_only_an_endless_line_is_refused():
     assert process.error == "Oversized engine event"
 
 
+def test_longest_accepted_test_is_captured_whole(monkeypatch):
+    longest = replace(
+        Plan(), direction="bidir", duration=600, interval=0.25, streams=16, rate=20
+    )
+    longest.validate()
+    # One connection in one interval, as an iPerf3 before 3.17 sets it out.
+    row = b"\t" * 5 + b'"snd_cwnd":\t1234567,\n'
+    row *= 13
+    rows = 2 * longest.streams * int(longest.duration / longest.interval)
+    # The client's own rows come first, then the server's on the last line.
+    output = io.BytesIO(row * rows + b"\n" + row.replace(b"\n", b" ") * rows)
+    size = len(output.getbuffer())
+    assert size > 40 << 20
+    child = SimpleNamespace(stdout=output, stderr=io.BytesIO(), wait=lambda _: 0)
+    monkeypatch.setattr("flow.process.require_live", lambda: None)
+    monkeypatch.setattr("flow.process.subprocess.Popen", lambda *a, **k: child)
+    process = Managed(["fixture"]).start()
+    process.wait()
+    assert not process.truncated and len(process._out) == size
+
+
 def test_process(live_io):
     lines = []
     p = Managed(

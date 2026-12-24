@@ -87,8 +87,16 @@ def _explain(exc, host, port):
             f"No answer from {place}. Check that the server is running, its address and "
             "port, and its firewall."
         )
-    elif exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
-        text = f"Cannot reach {host}. Check its address and the selected interface."
+    elif exc.errno in (
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.EHOSTDOWN,
+        errno.ENETDOWN,
+    ):
+        text = (
+            f"Cannot reach {host}. Check that it is switched on, its address and the "
+            "selected interface."
+        )
     elif mac_lan and isinstance(exc, PermissionError):
         text = f"macOS blocked the connection to {host}."
     else:

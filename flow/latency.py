@@ -106,16 +106,22 @@ def _icmp(args: list[str]) -> tuple[str, float | None]:
     except subprocess.TimeoutExpired:
         return "timeout", None
     text = reply.stdout.lower()
+    windows = sys.platform == "win32"
     # Windows translates the words around the time and the loss, but not the figures.
     value = re.search(r"([=<])\s*(\d+(?:[.,]\d+)?)\s*ms\b", text)
+    if windows and not value:
+        # Some languages translate "ms" as well, and it can arrive garbled. The byte count comes
+        # first, but a space follows it.
+        value = re.search(r"([=<])(\d+)(?=[^\s\d.,])", text)
     if reply.returncode == 0 and value:
         if value[1] == "<":
             return "below_resolution", None
         return "ok", float(value[2].replace(",", "."))
-    # Windows counts "Destination host unreachable" as a reply. It has no time, and the next
+    # Windows counts "Destination host unreachable" as a reply. It has no figures, and the next
     # attempt may still work, so it is one lost attempt like any other.
-    unreachable = sys.platform == "win32" and reply.returncode == 0
-    if unreachable or "timed out" in text or re.search(r"\b100(?:\.0+)?\s*%", text):
+    unreachable = windows and reply.returncode == 0 and not re.search(r"[=<]\d", text)
+    lost = re.search(r"\b100(?:\.0+)?\s*%|%\s*100\b", text)
+    if unreachable or lost or "timed out" in text:
         return "timeout", None
     raise OSError("System ping denied, unsupported or returned an unrecognised reply.")
 
@@ -250,7 +256,10 @@ class Probe:
                 "Sparse RTT samples. Treat tail percentiles cautiously below 100 replies per phase."
             )
         if samples and all(s["status"] == "timeout" for s in samples):
-            warnings.append("All latency probes timed out. The target may filter this method.")
+            warnings.append(
+                "No latency probe was answered. Check the target's address and route. "
+                "It may also filter this method."
+            )
         return {
             "samples": samples,
             "stats": stats,

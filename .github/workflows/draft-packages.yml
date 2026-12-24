@@ -97,7 +97,7 @@ jobs:
           check_side() {
             sudo ip netns exec "$1" sudo -u "$(id -un)" env \
               GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-              timeout 25 "$py" -I -B scripts/check_mdns_hosted.py "$1"
+              timeout 40 "$py" -I -B scripts/check_mdns_hosted.py "$1"
           }
           check_side advert &
           pid=$!
@@ -134,6 +134,10 @@ jobs:
           )
           python -m pytest -q @selection
           if ($LASTEXITCODE -ne 0) { throw 'Windows regression checks failed' }
+      - name: Check that every page fits with real Windows fonts
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m pytest -q -rs tests/test_ui.py -k every_page_fits
       - name: Verify a real stable update without launching the download
         env:
           GH_TOKEN: ${{ github.token }}

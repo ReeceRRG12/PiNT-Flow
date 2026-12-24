@@ -226,9 +226,11 @@ class Window(QMainWindow):
                 lines.append("")
             info.setPlainText("\n".join(lines))
 
-        layout.addLayout(
-            row(label(socket.gethostname(), "subtitle"), None, button("Refresh", refresh))
-        )
+        name = label(socket.gethostname(), "subtitle")
+        # A very long name is cut short here so that it can't widen the page. The status bar
+        # shows all of it.
+        name.setMinimumWidth(1)
+        layout.addLayout(row(name, None, button("Refresh", refresh)))
         layout.addWidget(
             label(
                 "Line and PHY rates are distinct from measured goodput. Wi-Fi details depend on permissions.",

@@ -202,6 +202,30 @@ def test_duplicate_keys_and_size(tmp_path):
         load(path)
 
 
+@pytest.mark.parametrize(
+    ("name", "opens"),
+    [
+        # iPerf3 before 3.14 writes these once per connection.
+        ("sock_bufsize", True),
+        ("sndbuf_actual", True),
+        ("rcvbuf_actual", True),
+        # Every version writes this twice in a server's report.
+        ("target_bitrate", True),
+        ("cookie", False),
+        ("test_start", False),
+    ],
+)
+def test_names_iperf3_repeats_itself(tmp_path, name, opens):
+    path = tmp_path / "report.json"
+    extra = f'"{name}": 1, "{name}": 2, '
+    path.write_text(FIX.read_text().replace('"version"', extra + '"version"', 1))
+    if opens:
+        assert load(path)["summaries"] == load(FIX)["summaries"]
+    else:
+        with pytest.raises(ValueError, match="duplicate"):
+            load(path)
+
+
 def test_interrupted_export(tmp_path, monkeypatch):
     dest = tmp_path / "old"
     dest.write_text("keep")

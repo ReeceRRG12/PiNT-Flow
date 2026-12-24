@@ -304,10 +304,15 @@ def validate(r: dict) -> None:
         _latency(r["latency"])
 
 
+# iPerf3 before 3.14 writes the first three once per connection. Every version writes the last
+# one twice in a server's own report. Flow doesn't use them.
+_REPEATED = {"sock_bufsize", "sndbuf_actual", "rcvbuf_actual", "target_bitrate"}
+
+
 def _unique(pairs):
     obj = {}
     for key, value in pairs:
-        _check(key not in obj, "duplicate JSON key")
+        _check(key not in obj or key in _REPEATED, "duplicate JSON key")
         obj[key] = value
     return obj
 

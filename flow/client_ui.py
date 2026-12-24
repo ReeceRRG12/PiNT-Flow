@@ -230,6 +230,10 @@ class Client(QWidget):
                 else w.valueChanged
             )
             signal.connect(self.preview)
+        for w in (self.native_direction, *(w for _, w in self.controls.values())):
+            # In a small window with a wide font, these give way instead of making the page
+            # scroll sideways.
+            w.setMinimumWidth(120)
         self.controls["probe_port"][1].setSpecialValueText("ICMP")
         self.controls["rate"][1].setSpecialValueText("Saturate TCP")
         # A positive rate as low as 1 bit/s must never round down to uncapped TCP.

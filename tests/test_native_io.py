@@ -432,7 +432,9 @@ def test_failed_connections_say_what_to_check(transport, monkeypatch, system):
 
     silent, unreachable = said(errno.ETIMEDOUT), said(errno.EHOSTUNREACH)
     assert f"No answer from {HOST} on port 5202. Check that the server is running" in silent
-    assert f"Cannot reach {HOST}." in unreachable
+    assert f"Cannot reach {HOST}. Check that it is switched on" in unreachable
+    # A Mac says this once it knows that nothing has the address.
+    assert said(errno.EHOSTDOWN) == unreachable
     assert (
         ("Local Network" in silent) == ("Local Network" in unreachable) == (system == "darwin")
     )

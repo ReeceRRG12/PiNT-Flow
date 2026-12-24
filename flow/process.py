@@ -22,7 +22,15 @@ def stop_signals() -> list[int]:
 
 
 class Managed:
-    def __init__(self, args: list[str], on_line: Callable[[str], None] | None = None):
+    def __init__(
+        self,
+        args: list[str],
+        on_line: Callable[[str], None] | None = None,
+        limit: int = 64 << 20,
+    ):
+        # The longest test Flow accepts runs both ways on 16 streams for 10 minutes. It writes
+        # about 32 MiB, or 45 MiB from an iPerf3 before 3.17.
+        self.limit = limit
         self.args = list(args)
         self.callback = on_line
         self.child = None
@@ -100,7 +108,7 @@ class Managed:
             )
             try:
                 for stream, buf, limit, cb in (
-                    (self.child.stdout, self._out, 16 << 20, self.callback),
+                    (self.child.stdout, self._out, self.limit, self.callback),
                     (self.child.stderr, self._err, 65536, None),
                 ):
                     t = threading.Thread(

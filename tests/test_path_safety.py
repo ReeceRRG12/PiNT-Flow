@@ -592,6 +592,8 @@ def test_stock_watch_start_failure_does_not_abandon_server(monkeypatch):
     monkeypatch.setattr(server.Thread, "start", Mock(side_effect=RuntimeError("no thread")))
     with pytest.raises(RuntimeError, match="no thread"):
         listener.start()
+    # A server can run for days, so it keeps less output than a test does.
+    assert server.Managed.call_args.kwargs["limit"] == 16 << 20
     assert listener.status()["state"] == "Failed"
     child.stop.assert_called_once()
     listener.stop()

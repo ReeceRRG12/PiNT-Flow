@@ -218,7 +218,8 @@ class Server:
                     else:
                         check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     check.bind(info[4])
-                self._process = Managed(self.args, on_line=self._observe)
+                # A server can run for days, and only its newest lines matter.
+                self._process = Managed(self.args, on_line=self._observe, limit=16 << 20)
                 self._process.start()
                 self._thread = Thread(target=self._watch, args=(self._process,), daemon=True)
                 self._thread.start()

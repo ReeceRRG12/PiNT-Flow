@@ -364,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
                     "flags": sorted(engine.flags),
                     "engine": engine.version,
                     "path": engine.path,
-                    "supports": [flag for flag in flags if engine.supports(flag)],
+                    "supports": [flag for flag in flags if not engine.refusal(flag)],
                 }
             )
         else:

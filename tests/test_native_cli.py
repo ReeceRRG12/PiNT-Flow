@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from flow import aggregate, cli, native, safety
+from flow.engine import Engine
 from flow.model import Plan
 
 CLIENT = ["client", "--host", "127.0.0.1", "--bind", "127.0.0.1"]
@@ -40,6 +41,17 @@ def test_native_doctor_never_probes_stock(capsys):
     assert data["max_clients"] == 1
     assert data["live"] is False
     assert data["notice"] == safety.OFFLINE_NOTICE
+
+
+@pytest.mark.parametrize(("version", "both_ways"), [("iperf 3.9", False), ("iperf 3.12", True)])
+def test_doctor_lists_only_what_flow_will_use(monkeypatch, capsys, version, both_ways):
+    engine = Engine("/trusted/iperf3", version, frozenset(["--one-off", "--bidir"]))
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(cli, "discover", lambda _: engine)
+    assert cli.main(["--json", "doctor", "--engine", engine.path]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["supports"] == ["--one-off", *(["--bidir"] if both_ways else [])]
+    assert "--bidir" in data["flags"]
 
 
 def test_simulate_stays_offline(monkeypatch, capsys):

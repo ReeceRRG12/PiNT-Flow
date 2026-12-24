@@ -57,6 +57,15 @@ jobs:
           else
             python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf; build_iperf.build()'
           fi
+      - name: Build the iPerf3 that Debian 12 ships
+        # Its reports are laid out differently, and Flow opens them too.
+        if: runner.os == 'Linux'
+        run: |
+          python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf as b; b.archive("https://downloads.es.net/pub/iperf/iperf-3.12.tar.gz", "72034ecfb6a7d6d67e384e19fb6efff3236ca4f7ed4c518d7db649c447e1ffd6")'
+          mkdir -p build/older
+          tar xzf .local/engine-cache/iperf-3.12.tar.gz -C build/older --strip-components=1
+          (cd build/older && ./configure --disable-shared --without-openssl > /dev/null && make -C src -j4 iperf3 > /dev/null)
+          echo "FLOW_TEST_OLDER_ENGINE=$PWD/build/older/src/iperf3" >> "$GITHUB_ENV"
       - name: Run every test
         run: |
           export FLOW_HOME="$RUNNER_TEMP/flow-home"

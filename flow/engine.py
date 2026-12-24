@@ -20,19 +20,23 @@ class Engine:
     def supports(self, flag: str) -> bool:
         return flag in self.flags
 
-    def require(self, *flags):
+    def refusal(self, *flags) -> str:
+        """Say why Flow won't use these options with this iPerf3, or return nothing."""
         missing = [f for f in flags if not self.supports(f)]
         if missing:
-            raise ValueError(
-                f"{self.version} does not advertise {', '.join(missing)}. Change settings or select a compatible iPerf3."
-            )
+            return f"{self.version} does not advertise {', '.join(missing)}. Change settings or select a compatible iPerf3."
         minor = re.search(r"\b3\.(\d+)", self.version)
         if "--bidir" in flags and minor and int(minor[1]) < 11:
             # These versions give both directions one name in their results, so one is lost.
-            raise ValueError(
+            return (
                 f"{self.version} can't report both directions at once. "
                 "Use iPerf3 3.11 or later, or test one direction at a time."
             )
+        return ""
+
+    def require(self, *flags):
+        if reason := self.refusal(*flags):
+            raise ValueError(reason)
 
 
 def command(args):

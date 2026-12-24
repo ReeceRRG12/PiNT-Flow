@@ -51,6 +51,7 @@ def test_ping_formats(monkeypatch, reply, status, rtt):
 
 
 LOST = "\n\nPing statistics for 192.0.2.9:\n    Packets: Sent = 1, Received = "
+RUSSIAN = "Ответ от 192.0.2.9: число байт=32 время=13мс TTL=64"
 
 
 @pytest.mark.parametrize(
@@ -76,6 +77,16 @@ LOST = "\n\nPing statistics for 192.0.2.9:\n    Packets: Sent = 1, Received = "
         ("Antwort von 192.0.2.9: Bytes=32 Zeit<1ms TTL=128", 0, "below_resolution"),
         ("Zeitüberschreitung der Anforderung. Verloren = 1\n    (100% Verlust),", 1, "timeout"),
         ("Délai d'attente de la demande dépassé. perdus = 1 (perte 100%),", 1, "timeout"),
+        ("İstek zaman aşımına uğradı. Kaybolan = 1 (%100 kayıp),", 1, "timeout"),
+        # Some languages translate the unit too.
+        (RUSSIAN, 0, 13),
+        # Python reads ping's output in another code page.
+        (RUSSIAN.encode("cp866").decode("cp1251"), 0, 13),
+        ("Відповідь від 192.0.2.9: байтів=32 час<1мс TTL=128", 0, "below_resolution"),
+        ("Respuesta desde 192.0.2.9: bytes=32 tiempo<1m TTL=128", 0, "below_resolution"),
+        (f"Ответ от 192.0.2.5: Заданный узел недоступен.{LOST}1, Lost = 0 (0%),", 0, "timeout"),
+        # A reply with a time Flow can't read isn't a lost one.
+        ("Reply from 192.0.2.9: bytes=32 time 13 TTL=64", 0, None),
         ("Ping request could not find host flow.test. Please check the name.", 1, None),
         ("", 1, None),
     ],
@@ -173,6 +184,19 @@ def test_phase_dispatch(monkeypatch):
     assert any("Sparse" in warning for warning in result["warnings"])
     with pytest.raises(RuntimeError):
         probe.start(time.monotonic(), lambda: "idle", lambda _: None)
+
+
+def test_unanswered_probe_suggests_the_address_and_route(monkeypatch):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
+    monkeypatch.setattr(
+        l, "inspect_path", lambda *_: {"source": "192.0.2.5", "destination": "192.0.2.9"}
+    )
+    monkeypatch.setattr(l, "_command", lambda *_: ["stub"])
+    monkeypatch.setattr(l, "_icmp", lambda _: ("timeout", None))
+    probe, observed = l.Probe("192.0.2.9"), threading.Event()
+    probe.start(time.monotonic(), lambda: "idle", lambda _: observed.set())
+    assert observed.wait(2)
+    assert "Check the target's address and route." in probe.stop()["warnings"][-1]
 
 
 def test_platform_arguments(monkeypatch):

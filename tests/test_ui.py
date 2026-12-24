@@ -1,4 +1,5 @@
 import os
+import sys
 import threading
 import time
 from dataclasses import asdict, replace
@@ -940,6 +941,11 @@ def window(tmp_path, monkeypatch):
     """Flow's window with live work allowed, so a test must stub whatever it starts."""
     offline_ui(monkeypatch, "")
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    # As long as a hosted Mac's name.
+    monkeypatch.setattr(
+        "socket.gethostname",
+        lambda: "sat12-bq147-5f0b1c2d-7a31-4b0e-9c55-0d1e2f3a4b5c-3C6D5C4B.local",
+    )
     app = QApplication.instance() or QApplication([])
     if app.style().name() != "fusion":
         app.setStyle("Fusion")
@@ -1178,25 +1184,41 @@ def test_drop_down_lists_show_whole_entries(window):
     assert shown == full.copy(0, 0, shown.width(), shown.height())
 
 
-def test_every_page_fits_the_smallest_window(window):
+@pytest.fixture(params=["", "Verdana"], ids=["own font", "wide font"])
+def font(request):
+    """Widgets keep the font they are built with, so ask for this before the window."""
+    app = QApplication.instance() or QApplication([])
+    before = app.font()
+    if request.param:
+        app.setFont(QtGui.QFont(request.param))
+    yield
+    app.setFont(before)
+
+
+@pytest.mark.skipif(sys.platform == "linux", reason="The window is for macOS and Windows")
+def test_every_page_fits_the_smallest_window(font, window):
+    if sys.platform == "win32" and window.app.platformName() == "offscreen":
+        pytest.skip("Offscreen has no fonts on Windows. The package build checks this.")
     window.resize(window.minimumSize())
     window.show()
+    wide = []
 
-    def fits():
+    def measure(page):
         window.app.processEvents()
         for area in window.findChildren(QScrollArea):
-            if area.isVisible():
-                assert not area.horizontalScrollBar().maximum(), window.title.text()
+            if area.isVisible() and (over := area.horizontalScrollBar().maximum()):
+                wide.append(f"{page} by {over} px")
 
     for index in range(window.pages.count()):
         window.group.button(index).click()
-        fits()
+        measure(window.title.text())
     window.group.button(0).click()
     for mode in range(3):
         window.client.transport.setCurrentIndex(mode)
-        fits()
+        measure(window.client.transport.currentText())
     window.client.advance.setChecked(True)
-    fits()
+    measure("Advanced")
+    assert not wide, QtGui.QFontInfo(window.client.font()).family()
 
 
 def test_lifetime_works_again_after_persistent(window):

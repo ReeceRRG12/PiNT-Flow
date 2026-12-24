@@ -13,6 +13,7 @@ import pytest
 
 from flow.cli import _path
 from flow.engine import Engine, discover
+from flow.exchange import load
 from flow.server import Server
 
 FLAGS = frozenset({"-s", "-B", "-p", "--version4", "--one-off"})
@@ -124,6 +125,42 @@ def test_stock_client(real):
     finally:
         listener.stop()
     assert not listener.status()["running"]
+
+
+@pytest.mark.parametrize("engine", ["FLOW_TEST_ENGINE", "FLOW_TEST_OLDER_ENGINE"])
+@pytest.mark.parametrize("options", ["-b 5M", "-P 3", "--bidir", "--bidir -P 2", "-u --bidir"])
+def test_reports_from_both_ends_open(live_io, tmp_path, engine, options):
+    """Open files as people save them. Debian 12 still ships iPerf3 3.12."""
+    path = os.environ.get(engine)
+    if not path:
+        pytest.skip(f"Set {engine} to a trusted absolute path")
+    if os.name == "nt" and "-u" in options:
+        pytest.skip("iPerf3 on Windows can only serve one UDP stream at a time")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        place = ["-p", str(sock.getsockname()[1]), "-J"]
+    files = {role: tmp_path / f"{role}.json" for role in ("client", "server")}
+    with files["server"].open("wb") as sink:
+        server = subprocess.Popen([path, "-s", "-1", "-B", "127.0.0.1", *place], stdout=sink)
+        try:
+            for _ in range(40):
+                command = [path, "-c", "127.0.0.1", "-t", "1", *place, *options.split()]
+                client = subprocess.run(command, capture_output=True, timeout=10)
+                if client.returncode == 0:
+                    break
+                time.sleep(0.1)
+            assert client.returncode == 0, client.stdout[-400:]
+            server.wait(5)
+        finally:
+            server.kill()
+            server.wait()
+    files["client"].write_bytes(client.stdout)
+    for role, file in files.items():
+        record = load(file)
+        assert record["role"] == role
+        directions = ["upload", "download"] if "--bidir" in options else ["upload"]
+        assert [s["direction"] for s in record["summaries"]] == directions
+        assert all(s["mbps"] > 0 for s in record["summaries"])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Headless CLI targets Linux")

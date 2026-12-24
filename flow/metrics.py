@@ -276,7 +276,11 @@ def parse(data: dict, direction: str = "") -> dict:
     if data.get("error"):
         raise ValueError(str(data["error"])[:500])
     end = data.get("end")
-    if not direction and isinstance(end, dict) and "sum_received_bidir_reverse" in end:
+    if (
+        not direction
+        and isinstance(end, dict)
+        and any(name.endswith("_bidir_reverse") for name in end)
+    ):
         # iPerf3 3.11 and 3.12 name the second direction but don't set the flag.
         direction = "bidir"
     stream = Stream(direction)

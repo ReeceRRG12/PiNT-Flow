@@ -42,9 +42,12 @@ def check_namespace(side):
 
 
 def advertise():
-    from flow.native import NativeServer
+    from flow.native import MIN_SPEED_LIFETIME, NativeServer
 
-    server = NativeServer(ADDRESSES["advert"], PORT, seconds=30, speed_test=True)
+    # The shortest lifetime a speed test server accepts, and still within the TTL.
+    server = NativeServer(
+        ADDRESSES["advert"], PORT, seconds=MIN_SPEED_LIFETIME, speed_test=True
+    )
     server.start()
     try:
         advertised = False
@@ -93,7 +96,7 @@ def browse():
                 "wire": "2",
             }
             print("Resolved", info.name, info.server, info.parsed_addresses(), info.port)
-            assert removed.wait(14), "No withdrawal before the 30-second TTL"
+            assert removed.wait(24), "No withdrawal before the 30-second TTL"
             print("Received the withdrawal without a TCP probe.")
         finally:
             browser.cancel()

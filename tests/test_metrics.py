@@ -131,6 +131,17 @@ def test_two_way_file_without_iperf3s_flag():
     ]
 
 
+def test_two_way_udp_file_with_combined_totals_keeps_both_directions():
+    data = fixture("udp")
+    total = data["end"]["sum"]
+    for part in (*data["intervals"], data["end"]):
+        part["sum_bidir_reverse"] = {**part["sum"], "sender": False}
+    data["end"] = {"sum": total, "sum_bidir_reverse": data["end"]["sum_bidir_reverse"]}
+    result = parse(data)
+    assert [s["direction"] for s in result["summaries"]] == ["upload", "download"]
+    assert "Download has sender data only" in " ".join(result["warnings"])
+
+
 def test_mixed_boundary_stays_a_gap():
     data = fixture("tcp-forward")
     data["start"]["test_start"]["omit"] = 1
