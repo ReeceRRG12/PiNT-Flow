@@ -1,18 +1,21 @@
 """Offline command routing, privacy and guard checks. No live sockets or processes."""
 
+import io
 import json
 import signal
 from contextlib import nullcontext
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from flow import cli, native, safety
+from flow import aggregate, cli, native, safety
 from flow.model import Plan
 
 CLIENT = ["client", "--host", "127.0.0.1", "--bind", "127.0.0.1"]
 cancellation = cli._cancellation
+request = cli._request
 
 
 def forbidden(*args, **kwargs):
@@ -79,6 +82,30 @@ def test_existing_local_control_available_offline(action, monkeypatch, capsys):
     assert cli.main(["--json", "server", action]) == 3
     request.assert_called_once_with("default", action)
     assert json.loads(capsys.readouterr().out)["state"] == "Inactive"
+
+
+def test_server_that_closes_without_answering(monkeypatch, capsys):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.makefile.return_value = io.BytesIO(b"")
+    sockets = SimpleNamespace(AF_UNIX=1, socket=lambda _: client)
+    monkeypatch.setattr(cli, "_path", lambda instance: instance)
+    monkeypatch.setattr(cli, "_request", request)
+    monkeypatch.setattr(cli, "socket", sockets)
+    assert cli.main(["--json", "server", "status"]) == 1
+    assert "without answering" in json.loads(capsys.readouterr().out)["error"]
+    client.makefile.return_value = io.BytesIO(b'{"state": "Ready"}\n')
+    assert cli.main(["--json", "server", "status"]) == 0
+
+
+def test_group_files_are_read_as_utf8(monkeypatch, tmp_path, capsys):
+    # Windows would read "Á" in its own code page and fail. Some editors add the mark.
+    files = [tmp_path / name for name in ("shared", "separate")]
+    for file in files:
+        file.write_text('{"name": "Á"}', encoding="utf-8-sig")
+    monkeypatch.setattr(aggregate, "compare_groups", lambda a, b: {"names": [a, b]})
+    assert cli.main(["--json", "penalty", *map(str, files)]) == 0
+    assert json.loads(capsys.readouterr().out)["names"] == [{"name": "Á"}] * 2
 
 
 def test_managed_join_requires_stock_and_legacy_arguments_are_rejected(capsys):

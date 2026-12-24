@@ -135,7 +135,8 @@ class UpdateClient(QObject):
         if status in (403, 429):
             self._fail("GitHub denied or limited the request. Try again later.")
             return
-        if reply.error() != QNetworkReply.NetworkError.NoError:
+        # Qt also reports an error for every HTTP status from 400. GitHub did answer then.
+        if reply.error() != QNetworkReply.NetworkError.NoError and (status or 0) < 400:
             self._fail("Could not reach GitHub securely. Check your connection and try again.")
             return
         if status in (301, 302, 303, 307, 308):

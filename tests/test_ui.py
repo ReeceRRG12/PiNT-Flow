@@ -785,6 +785,66 @@ def test_invitation_in_notes_stops_before_the_test(tmp_path, monkeypatch):
         w.close()
 
 
+def test_history_that_will_not_open_is_explained(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(desktop, "QApplication", lambda _: app)
+    monkeypatch.setattr(desktop.sys, "argv", ["flow"])
+    shown = []
+    monkeypatch.setattr(desktop.QMessageBox, "critical", lambda *args: shown.append(args[2]))
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    archive = tmp_path / "measurements.sqlite3"
+    archive.write_bytes(b"damaged " * 200)
+    assert desktop.main() == 1
+    assert "not a database" in shown[0] and f"Folder: {tmp_path}" in shown[0]
+    assert archive.read_bytes() == b"damaged " * 200
+    monkeypatch.setenv("FLOW_HOME", str(archive))
+    assert desktop.main() == 1 and str(archive) in shown[1]
+
+
+def test_capture_limit_that_was_not_saved_is_reported(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        wait_for(app, lambda: w.server.scan is None)
+        monkeypatch.setattr(desktop.QMessageBox, "question", lambda *_: desktop.QMessageBox.Yes)
+        save = w.store.retention
+
+        def busy(count=None):
+            if count is not None:
+                raise ValueError("Local archive error. database is locked")
+            return save()
+
+        apply = next(b for b in w.findChildren(QPushButton) if b.text() == "Apply")
+        monkeypatch.setattr(w.store, "retention", busy)
+        apply.click()
+        assert w.statusBar().currentMessage().startswith("Raw capture limit not changed.")
+        assert "database is locked" in w.statusBar().currentMessage()
+        monkeypatch.setattr(w.store, "retention", save)
+        apply.click()
+        assert w.statusBar().currentMessage() == "Raw capture limit saved."
+    finally:
+        w.close()
+
+
+def test_closing_finishes_even_if_a_server_is_slow_to_stop(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    wait_for(app, lambda: w.server.scan is None)
+    closed = []
+
+    def slow():
+        raise RuntimeError("Native server shutdown has not been confirmed.")
+
+    w.server.server = SimpleNamespace(stop=slow)
+    monkeypatch.setattr(w.controller, "shutdown", lambda: closed.append(True))
+    assert w.close() and closed == [True]
+
+
 def test_server_page_gives_the_udp_limit_on_windows_only(tmp_path, monkeypatch):
     offline_ui(monkeypatch)
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))

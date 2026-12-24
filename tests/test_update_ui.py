@@ -210,9 +210,60 @@ def test_malformed_preference_never_opts_in(ui):
 
 def test_preference_write_failure(ui, monkeypatch):
     page = ui.new()
-    monkeypatch.setattr(page.settings, "status", lambda: QSettings.AccessError)
+    path = page.settings.fileName()
+    failing = [True]
+
+    class Settings(QSettings):
+        def status(self):
+            return QSettings.AccessError if failing else super().status()
+
+    monkeypatch.setattr(update_ui, "QSettings", Settings)
     page.automatic.click()
     assert not page.automatic.isChecked() and "Could not save" in page.status.text()
+    # Qt keeps an object's first error. Later saves must not fail because of it.
+    failing.clear()
+    monkeypatch.setattr(page.settings, "status", lambda: QSettings.AccessError)
+    for wanted in (True, False):
+        page.automatic.click()
+        assert page.automatic.isChecked() == wanted
+        saved = QSettings(path, QSettings.IniFormat).value(LAUNCH_KEY, type=str)
+        assert saved == str(wanted).lower() == page.settings.value(LAUNCH_KEY, type=str)
+
+
+def test_double_click_on_check_does_not_cancel_it(ui):
+    page = ui.new()
+    page.resize(700, 500)
+    page.show()
+    ui.app.processEvents()
+    before = page.check.geometry()
+    page.check.click()
+    ui.app.processEvents()
+    # The second click of a double click lands in the same place.
+    assert page.check.geometry() == before and not page.check.isEnabled()
+    assert page.cancel.isVisible() and not page.cancel.geometry().intersects(before)
+    page.cancel.click()
+    ui.app.processEvents()
+    assert page.check.geometry() == before and page.check.isEnabled()
+    assert not page.cancel.isVisible() and "cancelled" in page.status.text()
+
+
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (404, "did not return"),
+        (500, "did not return"),
+        (503, "did not return"),
+        (403, "denied or limited"),
+        (None, "Check your connection"),
+        (200, "Check your connection"),
+    ],
+)
+def test_server_errors_are_not_blamed_on_the_connection(ui, status, text):
+    page = ui.new()
+    page.check.click()
+    ui.replies[0].status = status
+    ui.replies[0].finish(offline=True)  # Qt sets an error for every status from 400.
+    assert text in page.status.text() and page.check.isEnabled()
 
 
 def test_offline_supersedes_preference_and_blocks_client(ui, monkeypatch):

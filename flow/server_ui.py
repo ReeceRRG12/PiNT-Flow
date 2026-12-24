@@ -464,6 +464,12 @@ class ServerPage(QWidget):
     def shutdown(self):
         self.timer.stop()
         self.cancel.set()
+        stopped = True
         if self.server:
-            self.server.stop()
-        self.pool.shutdown(wait=True, cancel_futures=True)
+            try:
+                self.server.stop()
+            except RuntimeError as exc:
+                # Closing must still end a group session and wait for a running test.
+                stopped = False
+                self.owner.notice(str(exc))
+        self.pool.shutdown(wait=stopped, cancel_futures=True)

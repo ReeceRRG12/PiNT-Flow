@@ -12,7 +12,7 @@ from flow.model import Plan, new_run, utc
 from flow.profiles import DEFAULTS
 from flow.runner import run
 from flow.server import Server
-from flow.storage import Store
+from flow.storage import Store, home
 
 
 def record():
@@ -90,6 +90,41 @@ def test_migration(tmp_path):
         db.execute("PRAGMA user_version=100")
     with pytest.raises(ValueError, match="newer"):
         Store(tmp_path)
+
+
+def test_search_looks_at_values_and_not_field_names(tmp_path):
+    store = Store(tmp_path)
+    labels = ("Port 12", 'Say "hi" to it', r"C:\Users\Lab", "Straße")
+    for label in labels:
+        store.save({**record(), "label": label})
+
+    def found(query):
+        return [r["label"] for r in reversed(store.list_runs(query))]
+
+    for query in ("port", "PORT 12", "t 1"):
+        assert found(query) == ["Port 12"]
+    for query in ('say "HI" to', 'y "h', '"'):
+        assert found(query) == [labels[1]]
+    for query in (r"c:\users\lab", "\\", r"\Lab"):
+        assert found(query) == [labels[2]]
+    assert found("strasse") == ["Straße"]
+    for query in ("payload", "null", "false", '","', "{"):
+        assert not found(query)
+    # Settings are searchable by value.
+    assert found("5201") == found("") == list(labels)
+
+
+def test_home_folder(monkeypatch, tmp_path):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    usual = tmp_path / ".network-measurements"
+    monkeypatch.delenv("FLOW_HOME", raising=False)
+    assert home() == usual
+    # Empty means unset, not the folder that Flow happened to start in.
+    monkeypatch.setenv("FLOW_HOME", "")
+    assert home() == usual
+    monkeypatch.setenv("FLOW_HOME", "~/lab results")
+    assert home() == tmp_path / "lab results"
 
 
 def test_profiles(tmp_path):

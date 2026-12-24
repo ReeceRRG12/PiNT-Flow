@@ -64,6 +64,18 @@ def test_streamed_update_becomes_available_only_after_verification(tmp_path, mon
     assert os.path.samestat(observed[0], target.stat())
 
 
+def test_leftover_temporary_folder_does_not_fail_a_saved_update(tmp_path, monkeypatch):
+    monkeypatch.setattr(update_storage, "_mark_download", lambda path: None)
+    download = stage(tmp_path)
+    download.write(PAYLOAD)
+    with monkeypatch.context() as denied:
+        # Such as a Downloads folder that allows adding files but not deleting them.
+        for name in ("rmdir", "unlink"):
+            denied.setattr(os, name, Mock(side_effect=PermissionError("Not allowed")))
+        target = download.finish()
+    assert target == tmp_path / FILENAME and target.read_bytes() == PAYLOAD
+
+
 def test_atomic_publication_preserves_files_arriving_during_transfer(tmp_path, monkeypatch):
     monkeypatch.setattr(update_storage, "_mark_download", lambda path: None)
     first, second = stage(tmp_path), stage(tmp_path)

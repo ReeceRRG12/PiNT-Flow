@@ -12,11 +12,23 @@ from .model import Plan, revision
 
 
 def home():
-    return Path(os.environ.get("FLOW_HOME", Path.home() / ".network-measurements"))
+    folder = os.environ.get("FLOW_HOME") or "~/.network-measurements"
+    return Path(folder).expanduser()
 
 
 def encode(data):
     return json.dumps(data, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+
+
+def _text(data):
+    """Every value in a record that someone could search for, without its field names."""
+    if isinstance(data, dict):
+        data = list(data.values())
+    if isinstance(data, list):
+        for item in data:
+            yield from _text(item)
+    elif data is not None and not isinstance(data, bool):
+        yield str(data).casefold()
 
 
 class Store:
@@ -99,6 +111,7 @@ class Store:
         )
 
     def list_runs(self, query="", outcome=""):
+        query = query.casefold()
         with self.db() as db:
             items = (
                 json.loads(s)
@@ -107,7 +120,7 @@ class Store:
             return [
                 i
                 for i in items
-                if (not query or query.casefold() in encode(i).casefold())
+                if (not query or any(query in text for text in _text(i)))
                 and (not outcome or i["outcome"] == outcome)
             ]
 

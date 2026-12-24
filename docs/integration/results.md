@@ -21,7 +21,7 @@ Use [network.run/1](run-v1.schema.json) to transfer one endpoint’s evidence as
 | `source`, `role`, `engine` | Evidence origin, recording endpoint role and engine version where known. Each metric carries its own sender or receiver role. |
 | `path`, `observed`, `legs` | Predicted route, observed socket addresses and per-leg evidence when available. Missing Wi-Fi fields mean unknown. |
 | `config` | Snapshot of requested settings. Duration, warm-up, idle, recovery, cooldown, interval and timeout are seconds. Rate is decimal Mbps per client per direction. Payload is bytes. DSCP −1 means unset. Imported or redacted data may omit fields. |
-| `redacted` | When true, identifiers are regenerated and fields including host details, free text and raw logs are excluded. Do not use these IDs to correlate separate exports. |
+| `redacted` | When true, identifiers are regenerated and fields including host details, free text and raw logs are excluded. `engine` reads `redacted` unless the test used Flow's own engine. Do not use these IDs to correlate separate exports. |
 
 All identifiers are lowercase, hyphenated UUID strings. The schema excludes raw engine captures. Stock iPerf3 JSON, line-delimited streams, CSV and printable HTML are separate export formats. A stock import can provide only a subset of the fields. The importer creates deterministic IDs from its canonicalised report. The portable envelope carries neither credentials nor pairing material. Keep secrets out of operator notes.
 

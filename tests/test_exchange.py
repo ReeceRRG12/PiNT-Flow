@@ -132,6 +132,33 @@ def test_no_redaction_leaks(tmp_path):
     assert load(tmp_path / "json")["redacted"] is True
 
 
+def test_redacted_native_result_cannot_be_compared_with_iperf3(tmp_path):
+    from flow.comparison import compare
+    from flow.simulation import simulate
+
+    native = simulate()
+    iperf3 = {**native, "engine": "iperf 3.22.2"}
+    shared = redacted(native)
+    assert shared["engine"] == native["engine"] == "PiNT Flow TCP/1"
+    file = tmp_path / "native.json"
+    export(native, file, "json", redact=True)
+    assert load(file)["engine"] == "PiNT Flow TCP/1"
+
+    def refused(a, b):
+        return any("engines" in reason for reason in compare(a, b)["reasons"])
+
+    assert refused(shared, redacted(iperf3)) and refused(shared, iperf3)
+    assert not refused(shared, native) and not refused(redacted(iperf3), iperf3)
+    # Any other text might say something about the computer it came from.
+    for name in (
+        "iperf 3.22.2",
+        "PiNT Flow TCP/1 on Lab-PC",
+        "PiNT Flow TCP/",
+        "x\nPiNT Flow TCP/1",
+    ):
+        assert redacted({**native, "engine": name})["engine"] == "redacted"
+
+
 @pytest.mark.parametrize(
     "change",
     [

@@ -405,6 +405,10 @@ def _select(obj, keys):
     return {key: obj[key] for key in keys if key in obj}
 
 
+def _own_engine(name):
+    return isinstance(name, str) and re.fullmatch(r"PiNT Flow TCP/[0-9]{1,3}", name)
+
+
 def redacted(r: dict) -> dict:
     """A positive list only. No inherited text fields, host IDs, route details or raw logs."""
     validate(r)
@@ -412,7 +416,8 @@ def redacted(r: dict) -> dict:
     result.update({key: str(uuid4()) for key in _IDS})
     result.update(
         redacted=True,
-        engine="redacted",
+        # Flow's own engine identifies nobody, and it can't be compared with iPerf3.
+        engine=r["engine"] if _own_engine(r.get("engine")) else "redacted",
         units=_UNITS.copy(),
         config={k: v for k, v in r["config"].items() if k not in ("host", "bind", "probe")},
         clock={

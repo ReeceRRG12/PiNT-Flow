@@ -96,9 +96,10 @@ class AboutPage(QFrame):
         self.cancel = button("Cancel", self.stop)
         self.cancel.hide()
         # Allow the heading to wrap before the check button pushes off the page
-        # with wider system fonts in the minimum-width Windows layout.
+        # with wider system fonts in the minimum-width Windows layout. Cancel goes on the
+        # left so the second half of a double click on Check can't reach it.
         layout.addLayout(
-            row(label("Software updates", "subtitle", True), None, self.check, self.cancel)
+            row(label("Software updates", "subtitle", True), None, self.cancel, self.check)
         )
         self.automatic = QCheckBox("Check for updates on launch")
         self.automatic.setChecked(settings.value(LAUNCH_KEY, "false", type=str) == "true")
@@ -151,10 +152,12 @@ class AboutPage(QFrame):
     def _save_preference(self, enabled):
         if not enabled:
             self.launch.stop()
-        self.settings.setValue(LAUNCH_KEY, enabled)
-        self.settings.sync()
-        if self.settings.status() != QSettings.NoError:
-            self.settings.setValue(LAUNCH_KEY, not enabled)
+        # Qt keeps an object's first error for good, so an old one would undo every later save.
+        settings = QSettings(self.settings.fileName(), self.settings.format())
+        settings.setValue(LAUNCH_KEY, enabled)
+        settings.sync()
+        if settings.status() != QSettings.NoError:
+            settings.setValue(LAUNCH_KEY, not enabled)
             self.automatic.blockSignals(True)
             self.automatic.setChecked(not enabled)
             self.automatic.blockSignals(False)
@@ -171,7 +174,7 @@ class AboutPage(QFrame):
         self.client.cancel()
 
     def _busy(self, active):
-        self.check.setVisible(not active)
+        self.check.setEnabled(not active and not safety.OFFLINE_NOTICE)
         self.cancel.setVisible(active)
         self.progress.setVisible(active and self.release is not None)
         self.dismiss.setVisible(not active and self.release is not None)

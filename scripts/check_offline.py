@@ -11,25 +11,25 @@ ROOT = Path(__file__).resolve().parents[1]
 # Only reviewed pure tests belong here. Never pass a free-form test selector to this tool.
 SUITES = {
     "aggregate": "*",
-    "comparison": "spread_and_deltas missing_zero_and_unmatched_roles incompatible real_windows_and_provenance native_window_includes_draining_the_link roam_is_a_changed_condition "
+    "comparison": "spread_and_deltas missing_zero_and_unmatched_roles incompatible real_windows_and_provenance native_window_includes_draining_the_link roam_is_a_changed_condition an_unknown_adapter_type_is_not_a_change "
     "redacted_copy_still_shows_a_roam",
     "contract": "*",
     "discovery": "*",
-    "engine": "bundled_location bundled_discovery",
+    "engine": "bundled_location bundled_discovery only_an_endless_line_is_refused",
     "exchange": "*",
     "groups": "*",
     "latency": "distribution_and_loss invalid_port platform_arguments ping_formats unavailable_vs_timeout refuses_iperf_alias phase_dispatch",
-    "metrics": "sum_only_once server_evidence_overrides_sender_intervals final_only_reverse mixed_boundary_stays_a_gap udp_loss_receiver_only late_packet_leaves_loss_unavailable partial_and_error invalid_metric",
+    "metrics": "sum_only_once server_evidence_overrides_sender_intervals final_only_reverse repeated_last_interval_keeps_iperf3s_own_reason two_way_file_without_iperf3s_flag mixed_boundary_stays_a_gap udp_loss_receiver_only late_packet_leaves_loss_unavailable partial_and_error invalid_metric",
     "native": "*",
     "native_cli": "*",
     "native_protocol": "*",
     "native_io": "*",
-    "network": "reject_invalid_host validate_bind denied_wifi windows_wifi ambiguous_route route_changes_and_observed_endpoints link_local_normalisation windows_link_local_owner_needs_the_right_adapter reported_link_local_address_takes_the_requested_scope reject_mapped_non_unicast",
+    "network": "reject_invalid_host validate_bind denied_wifi windows_wifi ambiguous_route route_changes_and_observed_endpoints unknown_speed_is_not_a_route_change adapter_types linux_labelled_address_belongs_to_its_adapter link_local_normalisation windows_link_local_owner_needs_the_right_adapter reported_link_local_address_takes_the_requested_scope reject_mapped_non_unicast",
     "path_safety": "*",
     "releases": "*",
     "runner": "plan",
     "server": "bad_settings safe_preview",
-    "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration profiles",
+    "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names home_folder profiles",
     "update_storage": "*",
     "windows_package": "*",
 }

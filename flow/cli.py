@@ -160,7 +160,10 @@ def _request(path: Path, action: str) -> dict:
             return {"running": False, "state": "Inactive"}
         client.sendall(b"X" if action == "stop" else b"?")
         with client.makefile("rb") as response:
-            return json.loads(response.readline(65536))
+            answer = response.readline(65536)
+    if not answer:
+        raise RuntimeError("The server closed without answering. Check its status again.")
+    return json.loads(answer)
 
 
 @contextmanager
@@ -294,11 +297,12 @@ def main(argv: list[str] | None = None) -> int:
 
             if any(path.stat().st_size > 2**20 for path in (args.shared, args.separate)):
                 raise ValueError("Group evidence too large")
-            emit(
-                compare_groups(
-                    json.loads(args.shared.read_text()), json.loads(args.separate.read_text())
-                )
+            # Windows would otherwise read these in its own code page.
+            groups = (
+                json.loads(path.read_text(encoding="utf-8-sig"))
+                for path in (args.shared, args.separate)
             )
+            emit(compare_groups(*groups))
             return 0
         if args.command == "matrix":
             from .aggregate import matrix

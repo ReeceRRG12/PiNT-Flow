@@ -64,13 +64,13 @@ def scroll_page(widget):
 
 
 class Window(QMainWindow):
-    def __init__(self, engine_path=""):
+    def __init__(self, engine_path="", store=None):
         super().__init__()
         self.setWindowTitle(NAME)
         self.setWindowIcon(QIcon(mark(256)))
         self.resize(1140, 810)
         self.setMinimumSize(800, 540)
-        self.store = Store()
+        self.store = store or Store()
         self.config = QSettings(str(home() / "preferences.ini"), QSettings.IniFormat)
         self.engine = None
         self.pages = QStackedWidget()
@@ -303,19 +303,23 @@ class Window(QMainWindow):
 
         def prune():
             count = retain.value()
-            if (
-                count < self.store.retention()
-                and QMessageBox.question(
-                    self,
-                    "Reduce raw retention",
-                    "Permanently discard older raw captures? Summaries will remain.",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.No,
-                )
-                != QMessageBox.Yes
-            ):
+            try:
+                if (
+                    count < self.store.retention()
+                    and QMessageBox.question(
+                        self,
+                        "Reduce raw retention",
+                        "Permanently discard older raw captures? Summaries will remain.",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    != QMessageBox.Yes
+                ):
+                    return
+                self.store.retention(count)
+            except ValueError as exc:
+                self.notice(f"Raw capture limit not changed. {exc}")
                 return
-            self.store.retention(count)
             self.notice("Raw capture limit saved.")
 
         layout.addLayout(
@@ -387,6 +391,20 @@ def main():
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
-    window = Window(args.engine)
+    folder = ""
+    try:
+        folder = home()
+        store = Store(folder)
+    except (OSError, RuntimeError, ValueError) as exc:
+        QMessageBox.critical(
+            None,
+            NAME,
+            f"PiNT Flow couldn't open your test history.\n\n{exc}\n\nFolder: {folder}\n\n"
+            "Nothing was deleted. Check that you can write to the folder and that no other "
+            "program is using it. If the history file is damaged, move it somewhere else and "
+            "open Flow again to start a new one.",
+        )
+        return 1
+    window = Window(args.engine, store)
     window.show()
     return app.exec()

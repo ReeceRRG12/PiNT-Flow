@@ -115,7 +115,10 @@ class StagedDownload:
         self._size = size
         self._sha256 = sha256.lower()
         self.received = 0
-        self._staging = tempfile.TemporaryDirectory(prefix=".pint-flow-", dir=directory)
+        # A leftover temporary folder must not turn a saved, checked update into a failure.
+        self._staging = tempfile.TemporaryDirectory(
+            prefix=".pint-flow-", dir=directory, ignore_cleanup_errors=True
+        )
         try:
             self._file = tempfile.NamedTemporaryFile(
                 dir=self._staging.name, suffix=".part", delete=False
