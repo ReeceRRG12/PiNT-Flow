@@ -9,7 +9,7 @@ from ipaddress import ip_address
 from uuid import UUID
 
 from .brand import VERSION
-from .network import inspect_path, interfaces
+from .network import inspect_path, interfaces, validate_host
 from .runner import arguments, run
 from .server import Server
 from .transport import join
@@ -40,8 +40,10 @@ def uid(x):
     return x
 
 
-def limits(p, slots):
-    p.validate()
+def limits(p, slots, *, ceiling=False):
+    """Return the settings with their address in its standard form, or refuse them."""
+    p.validate(ceiling=ceiling)
+    p = replace(p, host=validate_host(p.host))
     ip = ip_address(p.host)
     if (
         ip.is_unspecified
@@ -54,11 +56,35 @@ def limits(p, slots):
         raise ValueError(
             "Managed sessions need a finite rate, one repetition and upload, download or simultaneous mode."
         )
+    if p.probe and validate_host(p.probe) == p.host and p.port <= p.probe_port < p.port + slots:
+        raise ValueError("The latency probe's port belongs to this group. Choose another port.")
+    return p
+
+
+def stopped(listener):
+    try:
+        listener.stop()
+    except RuntimeError:
+        return False
+    return True
 
 
 class Endpoint:
-    def __init__(self, engine, store, name, label, plan, slots=4, *, server=False, ttl=3600):
-        limits(plan, slots)
+    def __init__(
+        self,
+        engine,
+        store,
+        name,
+        label,
+        plan,
+        slots=4,
+        *,
+        server=False,
+        ttl=3600,
+        other_test=lambda: False,
+    ):
+        # This is the most a controller may ask for. Each request is checked in full.
+        plan = limits(plan, slots, ceiling=True)
         if not engine or not name.strip() or not 1 <= ttl <= 86400:
             raise ValueError("Check engine, endpoint name and expiry.")
         self.engine, self.store, self.name, self.label = engine, store, name[:64], label[:64]
@@ -77,6 +103,15 @@ class Endpoint:
         self.spent = set()
         self.lock = threading.RLock()
         self.approved = False
+        self.other_test = other_test
+
+    @property
+    def busy(self):
+        return self.status in ("Prepared", "Armed", "Running", "Stopping")
+
+    def _alone(self):
+        if self.other_test():
+            raise ValueError("This computer is running its own test. Let it finish or stop it.")
 
     def _info(self):
         p = self.allowed
@@ -195,9 +230,11 @@ class Endpoint:
         if action == "go" and self.status == "Armed" and not self.server:
             if self.start_at - time.monotonic() <= self.plan.idle:
                 raise ValueError("Barrier deadline missed")
-            self.status = "Running"
-            self.thread = threading.Thread(target=self._measure, daemon=True)
-            self.thread.start()
+            self._alone()
+            with self.lock:
+                self.thread = threading.Thread(target=self._measure, daemon=True)
+                self.status = "Running"
+                self.thread.start()
             return {"ok": True}
         raise ValueError("Unknown or out-of-order test action")
 
@@ -206,8 +243,10 @@ class Endpoint:
             self.closed.is_set()
             or self.status not in ("Ready", "Completed", "Stopped", "Failed")
             or (self.thread and self.thread.is_alive())
+            or self.listeners
         ):
             raise ValueError("Endpoint busy")
+        self._alone()
         if uid(m["group"]) in self.spent:
             raise ValueError("Group already requested")
         cfg = m["plan"]
@@ -224,7 +263,7 @@ class Endpoint:
             or p.rate <= 0
             or p.dscp != a.dscp
             or p.interval < a.interval
-            or p.payload != a.payload
+            or (p.protocol == "UDP" and p.payload != a.payload)
             or any(
                 getattr(p, k) > getattr(a, k)
                 for k in ("rate", "streams", "duration", "warmup", "idle", "recovery")
@@ -323,21 +362,28 @@ class Endpoint:
                 self.store.save(r)
             except (ValueError, OSError) as exc:
                 self.result["warnings"].append(f"Local archive unavailable. {exc}")
-            self.status = {"completed": "Completed", "cancelled": "Stopped"}.get(
-                r["outcome"], "Failed"
+            self._finish(
+                {"completed": "Completed", "cancelled": "Stopped"}.get(r["outcome"], "Failed")
             )
         except Exception as exc:
             self.progress = str(exc)[:200]
-            self.status = "Failed"
+            self._finish("Failed")
+
+    def _finish(self, status):
+        with self.lock:
+            if self.status in ("Running", "Stopping"):
+                self.status = status
 
     def cancel(self):
         self.cancelled.set()
         with self.lock:
-            for listener in self.listeners:
-                listener.stop()
-            self.listeners.clear()
-            if self.status in ("Armed", "Prepared", "Running"):
+            # One listener that won't stop must not leave the others open. The next call retries it.
+            self.listeners = [s for s in self.listeners if not stopped(s)]
+            if self.status in ("Armed", "Prepared"):
                 self.status = "Stopped"
+            elif self.status == "Running":
+                # The controller keeps asking until the run has handed over its partial result.
+                self.status = "Stopping"
 
     def close(self):
         self.closed.set()

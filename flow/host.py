@@ -115,4 +115,4 @@ def serve(a, control, emit):
     finally:
         ep.close()
     emit(status())
-    return 0
+    return 1 if ep.listeners else 0

@@ -1,15 +1,20 @@
 """Managed group rules with inert devices. No sockets, engine or real transfer."""
 
+import errno
 import json
+import queue
+import threading
 import time
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
 
-from flow import control
+from flow import control, transport
+from flow import endpoint as device_module
 from flow.endpoint import Endpoint
 from flow.model import Plan, new_run
 from flow.network import ROAMED
@@ -25,6 +30,7 @@ def controller(tmp_path, monkeypatch):
     monkeypatch.setattr(control, "Gate", lambda *_: gate)
     # The monitor only contacts devices. These have no connection to lose.
     monkeypatch.setattr(control.Controller, "_monitor", lambda self: None)
+    monkeypatch.setattr(control, "LEAD", 0.3)
     session = control.Controller("192.0.2.20", 5210, Store(tmp_path))
     yield session
     session.close()
@@ -210,3 +216,376 @@ def test_device_outlasts_a_controller_waiting_for_silent_ones(tmp_path):
     endpoint._listen()
     assert len(replies) == 1 and "wall" in replies[0]
     assert endpoint.closed.is_set() and endpoint.status == "Disconnected"
+
+
+class Link:
+    """One end of a control channel that never leaves this process."""
+
+    address = "192.0.2.30"
+
+    def __init__(self, inbox, outbox):
+        self.inbox, self.outbox = inbox, outbox
+
+    def send(self, message):
+        self.outbox.put(json.dumps(message))
+
+    def receive(self, timeout=15, *, limit=0):
+        try:
+            message = self.inbox.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError from None
+        if message is None:
+            self.inbox.put(None)
+            raise ConnectionError("Control channel closed")
+        return json.loads(message)
+
+    def close(self):
+        self.inbox.put(None)
+        self.outbox.put(None)
+
+
+class Listener:
+    def __init__(self, engine, host, port, *args, **kw):
+        self.port, self.stops, self.stuck = port, 0, False
+
+    def start(self):
+        pass
+
+    def stop(self):
+        self.stops += 1
+        if self.stuck:
+            raise RuntimeError("Could not confirm iPerf3 shutdown.")
+
+
+ENGINE = SimpleNamespace(
+    path="/fixture/iperf3",
+    version="iperf 3.22.2",
+    flags=frozenset(),
+    require=lambda *_: None,
+    supports=lambda *_: False,
+)
+
+
+def measured(plan, *_, endpoint_id, outcome="completed", **kw):
+    """Stand in for one finished iPerf3 run with the approved settings."""
+    example = Path(__file__).parents[1] / "docs/integration/examples/simulated-client-a.json"
+    fresh = new_run(plan, ENGINE)
+    record = json.loads(example.read_text())
+    record.update(id=fresh["id"], source="live", endpoint_id=endpoint_id, config=asdict(plan))
+    return {**record, "outcome": outcome}
+
+
+@pytest.fixture
+def joined(controller, tmp_path, monkeypatch):
+    """Join real devices to a real controller. Only the network and iPerf3 are stand-ins."""
+    monkeypatch.setattr(
+        device_module,
+        "inspect_path",
+        lambda host, *_: dict(interface="en0", kind="Wi-Fi", destination=host),
+    )
+    monkeypatch.setattr(device_module, "Server", Listener)
+    monkeypatch.setattr(device_module, "run", measured)
+    devices = []
+
+    def join(name, plan=PLAN, **kw):
+        host = {"name": "eth0", "kind": "Ethernet", "addresses": ["192.0.2.10", "2001:db8::10"]}
+        monkeypatch.setattr(device_module, "interfaces", lambda: [host])
+
+        def dial(*_):
+            here, there = queue.Queue(), queue.Queue()
+            threading.Thread(
+                target=controller._register, args=(Link(there, here),), daemon=True
+            ).start()
+            return Link(here, there)
+
+        monkeypatch.setattr(device_module, "join", dial)
+        found = Endpoint(ENGINE, Store(tmp_path / name), name, "", plan, **kw)
+        devices.append(found)
+        found.connect("192.0.2.20", 5210, "invitation")
+        deadline = time.monotonic() + 5
+        while found.store.endpoint not in controller.members and time.monotonic() < deadline:
+            time.sleep(0.005)
+        controller.approve(found.store.endpoint, found.code)
+        return found
+
+    yield join
+    for found in devices:
+        found.close()
+
+
+def run_group(controller, devices, plan=PLAN, **kw):
+    controller.start(plan, [d.store.endpoint for d in devices], 100, **kw)
+    controller.job.join(8)
+    assert not controller.job.is_alive()
+
+
+def test_stopping_a_group_keeps_what_each_client_measured(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    started, finishing = threading.Event(), threading.Event()
+
+    def interrupted(plan, engine, cancel, *_, **kw):
+        started.set()
+        cancel.wait(5)
+        # iPerf3 has to exit and the record has to be put together.
+        finishing.set()
+        time.sleep(0.6)
+        return measured(plan, outcome="cancelled", **kw)
+
+    monkeypatch.setattr(device_module, "run", interrupted)
+    controller.start(PLAN, [client.store.endpoint], 100)
+    assert started.wait(5)
+    controller.cancel()
+    assert finishing.wait(5) and client.status == "Stopping" and client.busy
+    controller.job.join(8)
+    held = controller.records[client.store.endpoint]
+    assert (
+        controller.status == "Stopped" and held["summaries"] and held["outcome"] == "cancelled"
+    )
+    assert controller.report["clients"][client.store.endpoint]["state"] == "Stopped"
+    assert client.status == "Stopped" and not client.busy
+
+
+def test_client_pressing_stop_still_hands_over_its_result(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    started = threading.Event()
+
+    def interrupted(plan, engine, cancel, *_, **kw):
+        started.set()
+        cancel.wait(5)
+        time.sleep(0.6)
+        return measured(plan, outcome="cancelled", **kw)
+
+    monkeypatch.setattr(device_module, "run", interrupted)
+    controller.start(PLAN, [client.store.endpoint], 100)
+    assert started.wait(5)
+    client.cancel()
+    controller.job.join(8)
+    assert controller.status == "Partial" and len(controller.records) == 1
+
+
+def test_stop_before_the_test_begins_ends_at_once(controller, joined):
+    client = joined("Laptop")
+    client.status = "Armed"
+    client.cancel()
+    assert client.status == "Stopped"
+
+
+@pytest.mark.parametrize(
+    "typed, listed",
+    [("2001:DB8::10", "2001:db8::10"), ("2001:db8:0:0:0:0:0:10", "2001:DB8:0::10")],
+)
+def test_group_accepts_any_way_of_writing_one_address(controller, joined, typed, listed):
+    joined("Wired host", replace(PLAN, host=typed), server=True)
+    client = joined("Laptop", replace(PLAN, host=listed))
+    run_group(controller, [client], replace(PLAN, host="2001:db8::0010"))
+    assert controller.status == "Completed", controller.warnings
+
+
+def test_payload_size_only_matters_for_udp(controller, joined):
+    joined("Wired host", replace(PLAN, payload=256), server=True)
+    client = joined("Laptop", replace(PLAN, payload=200))
+    run_group(controller, [client])
+    assert controller.status == "Completed", controller.warnings
+    udp = replace(PLAN, protocol="UDP", payload=256)
+    other = Endpoint(ENGINE, controller.store, "Tablet", "", udp)
+    other.status = "Ready"
+    request = {k: getattr(replace(udp, payload=1200), k) for k in device_module.FIELDS}
+    with pytest.raises(ValueError, match="exceeds local approval"):
+        other._prepare({"group": str(uuid4()), "plan": request})
+
+
+def test_group_results_keep_the_experiment_code(controller, joined):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    run_group(controller, [client], experiment=" LAB-1 ", notes="Bench")
+    (row,) = controller.store.list_runs()
+    saved = controller.store.read(row["id"])
+    assert saved["beacon_code"] == "LAB-1" and saved["notes"] == "Bench"
+    # The Client page builds the same identifier from the same code.
+    assert saved["experiment_id"] == str(uuid5(NAMESPACE_URL, "network.experiment/1/LAB-1"))
+    run_group(controller, [client], experiment="   ")
+    assert controller.experiment == controller.group and not controller.code
+
+
+def test_recovered_group_is_complete_after_a_finished_client_leaves(controller):
+    clients = join_group(controller)
+    answer = clients[1].call
+
+    def lost(action, **kw):
+        if action == "poll":
+            raise ConnectionError("Laptop B disconnected")
+        return answer(action, **kw)
+
+    clients[1].call = lost
+    controller.start(PLAN, [c.id for c in clients], 100)
+    controller.job.join(5)
+    assert controller.status == "Partial" and len(controller.records) == 1
+    clients[0].info["state"] = "Missing"
+    clients[1].info["state"] = "Ready"
+    controller.recover(clients[1].id)
+    assert controller.status == "Completed" and not controller.report["missing"]
+    assert {c["state"] for c in controller.report["clients"].values()} == {"Completed"}
+
+
+def test_one_stuck_listener_does_not_leave_the_others_open(tmp_path):
+    endpoint = Endpoint(ENGINE, Store(tmp_path), "Wired host", "", PLAN, server=True)
+    first, second = endpoint.listeners = [Listener(ENGINE, "", p) for p in (5201, 5202)]
+    first.stuck = True
+    endpoint.status = "Prepared"
+    endpoint.close()
+    assert endpoint.closed.is_set() and endpoint.status == "Stopped"
+    assert second.stops == 1 and endpoint.listeners == [first]
+    first.stuck = False
+    endpoint.cancel()
+    assert first.stops == 2 and not endpoint.listeners
+
+
+def test_managed_test_waits_for_this_computers_own_test(controller, joined):
+    running = [True]
+    joined("Wired host", server=True)
+    client = joined("Laptop", other_test=lambda: running[0])
+    run_group(controller, [client])
+    assert controller.status == "Failed"
+    assert "Laptop declined. This computer is running its own test" in controller.warnings[-1]
+    assert not client.group  # Refused before anything was set up for it.
+    # A test started between the two checks is still caught before any load.
+    client.status, client.group, client.start_at = "Armed", "g", time.monotonic() + 9
+    client.plan = PLAN
+    with pytest.raises(ValueError, match="its own test"):
+        client._dispatch({"action": "go", "group": "g"})
+    running[0] = False
+    client.status = "Ready"
+    run_group(controller, [client])
+    assert controller.status == "Completed", controller.warnings
+
+
+def test_long_approval_is_allowed_but_each_test_is_still_bounded(tmp_path):
+    most = replace(
+        PLAN, duration=600, warmup=10, idle=120, recovery=120, interval=0.25, streams=16
+    )
+    endpoint = Endpoint(ENGINE, Store(tmp_path), "Wired host", "", most, server=True)
+    assert endpoint.allowed == most
+    with pytest.raises(ValueError, match="Reduce duration, streams"):
+        most.validate()
+    with pytest.raises(ValueError, match="Reduce duration, streams"):
+        device_module.limits(most, 1)
+
+
+def test_latency_probe_cannot_use_up_another_clients_port():
+    probe = replace(PLAN, probe=PLAN.host, probe_port=5203)
+    with pytest.raises(ValueError, match="belongs to this group"):
+        device_module.limits(probe, 3)
+    assert device_module.limits(probe, 2) == probe
+    assert device_module.limits(replace(probe, probe="192.0.2.99"), 3)
+
+
+def test_approval_needs_the_code_that_was_checked(controller):
+    peer = device("client", "Laptop")
+    peer.info.update(state="Pending", code="222222")
+    peer.expires, peer.approved = time.monotonic() + 60, False
+    peer.call = Mock()
+    controller.members[peer.id] = peer
+    with pytest.raises(ValueError, match="joined again"):
+        controller.approve(peer.id, "111111")
+    assert not peer.approved and not peer.call.called
+    controller.approve(peer.id, "222222")
+    assert peer.approved
+
+
+def test_expired_session_keeps_saying_so(controller):
+    clients = join_group(controller)
+    controller.start(PLAN, [c.id for c in clients], 100)
+    controller.closed.set()
+    controller.status = "Expired"
+    controller.stop.set()
+    controller.job.join(5)
+    assert controller.status == "Expired" and controller.report
+
+
+def test_controller_load_is_measured_now(controller, monkeypatch):
+    # Without an interval, psutil gives the average since it was last asked.
+    monkeypatch.setattr(
+        control.psutil, "cpu_percent", lambda interval=None: 99 if interval else 3
+    )
+    clients = join_group(controller)
+    controller.start(PLAN, [c.id for c in clients], 100)
+    controller.job.join(5)
+    assert "Controller resources under pressure." in controller.report["warnings"]
+
+
+def test_clock_a_day_out_is_explained(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    now = time.time
+    monkeypatch.setattr(
+        device_module,
+        "time",
+        SimpleNamespace(time=lambda: now() - 90000, monotonic=time.monotonic),
+    )
+    run_group(controller, [client])
+    assert controller.status == "Failed"
+    assert "is more than a day out. Set its date and time." in controller.warnings[-1]
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """Pairing with a stand-in for its socket."""
+    waits = queue.Queue()
+
+    def accept():
+        time.sleep(0.01)
+        raise waits.get_nowait() if waits.qsize() else TimeoutError
+
+    listener = SimpleNamespace(
+        accept=accept,
+        close=lambda: None,
+        settimeout=lambda _: None,
+        getsockname=lambda: ("192.0.2.20", 5210),
+    )
+    monkeypatch.setattr(transport, "require_live", lambda: None)
+    monkeypatch.setattr(transport.socket, "create_server", lambda *_, **kw: listener)
+    found = transport.Gate("192.0.2.20", 5210, lambda _: None)
+    found.fail = waits.put
+    yield found
+    found.close()
+
+
+def test_one_failed_connection_does_not_end_pairing(gate):
+    for code in (errno.ECONNABORTED, errno.EMFILE):
+        gate.fail(OSError(code, "fixture"))
+    time.sleep(0.7)
+    assert gate._thread.is_alive()
+    gate._closed = True
+    gate.fail(OSError(errno.EBADF, "closed"))
+    gate._thread.join(1)
+    assert not gate._thread.is_alive()
+
+
+def test_used_invitation_is_recognised(gate):
+    invitation = gate.invite()
+    assert gate.unused(invitation) and not gate.unused("") and not gate.unused("x.y")
+    # Pairing takes the ticket out, whichever device presents it.
+    gate._tickets.pop(invitation.partition(".")[2])
+    assert not gate.unused(invitation)
+    assert not gate.unused(gate.invite(1e-9))
+
+
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (TimeoutError("timed out"), "No answer from 192.0.2.20 on port 5210."),
+        (ConnectionRefusedError(errno.ECONNREFUSED, "refused"), "Nothing is listening at"),
+        (OSError(errno.EHOSTUNREACH, "No route to host"), "Cannot reach .* No route to host"),
+    ],
+)
+def test_failed_join_says_what_to_check(monkeypatch, error, reason):
+    monkeypatch.setattr(transport, "require_live", lambda: None)
+    monkeypatch.setattr(transport.socket, "create_connection", Mock(side_effect=error))
+    invitation = "a" * 64 + "." + "b" * 43
+    with pytest.raises(ConnectionError, match=reason) as shown:
+        transport.join("192.0.2.20", 5210, invitation)
+    assert "b" * 43 not in str(shown.value)
+    with pytest.raises(ValueError, match="Copy the whole line"):
+        transport.join("192.0.2.20", 5210, invitation[:-1])

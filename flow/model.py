@@ -55,7 +55,8 @@ class Plan:
             self.idle + self.recovery + (self.warmup + self.duration) * len(self.legs)
         ) * self.repetitions + self.cooldown * (self.repetitions - 1)
 
-    def validate(self):
+    def validate(self, *, ceiling=False):
+        """Check one test, or the most that a managed device will accept."""
         from .network import validate_bind, validate_host
 
         validate_host(self.host)
@@ -106,7 +107,9 @@ class Plan:
             raise ValueError(
                 "Use a separate authorised TCP service on a different port for latency."
             )
-        if self.estimate > 3600 or self.estimate * self.streams / self.interval > 40000:
+        if self.estimate > 3600 or (
+            not ceiling and self.estimate * self.streams / self.interval > 40000
+        ):
             raise ValueError(
                 "Reduce duration, streams or repetitions, or increase the reporting interval to bound data collection."
             )

@@ -76,7 +76,7 @@ Closing the terminal or losing an SSH session also stops a server or `join`, alo
 
 Use the original instance name and runtime directory. The standard instance name is `default`. Control uses a private Unix socket under `XDG_RUNTIME_DIR` or a per-user directory in `/tmp`. An inactive result means the local endpoint did not answer. Check process ownership before acting on a remaining helper after abnormal exit.
 
-Exit codes are 0 for success, 1 for an operational error, 2 for syntax errors and 3 for an inactive instance. Inspect the final server event and client outcome separately. A listener can expire without a client measurement.
+Exit codes are 0 for success, 1 for an operational error, 2 for syntax errors and 3 for an inactive instance. Inspect the final server event and client outcome separately. A listener can expire without a client measurement. `join` also returns 0 when its controller closes the session or stops answering, so check that the final `state` is what you expect: `Disconnected`, `Expired` or `Stopped`. It returns 1 if it can't confirm that every listener stopped.
 
 ## Optional stock iPerf3
 

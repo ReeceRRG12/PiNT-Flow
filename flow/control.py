@@ -13,6 +13,10 @@ from .exchange import reject_invitations, validate
 from .network import ROAMED
 from .transport import Gate
 
+# Seconds between arming the clients and their shared start.
+LEAD = 2
+STATES = {"completed": "Completed", "cancelled": "Stopped"}
+
 
 class Peer:
     def __init__(self, ch):
@@ -75,6 +79,10 @@ class Peer:
         )
         if uncertainty > 500:
             raise ValueError("Excess clock uncertainty")
+        if abs(offset) >= 86_400_000:
+            raise ValueError(
+                f"The clock on {self.info['name']} is more than a day out. Set its date and time."
+            )
 
 
 class Controller:
@@ -110,8 +118,13 @@ class Controller:
         with self.lock:
             return [dict(p.info) for p in self.members.values()]
 
-    def approve(self, id):
+    def unused(self, invitation):
+        return self.gate.unused(invitation)
+
+    def approve(self, id, code=""):
         p = self.members[id]
+        if code and p.info["code"] != code:
+            raise ValueError("This device has joined again. Check its new approval code.")
         if p.info["state"] != "Pending" or time.monotonic() > p.expires:
             raise ValueError("Approval expired")
         p.call("approve")
@@ -154,9 +167,10 @@ class Controller:
             raise ValueError("Session closed or busy")
         if len(client_ids) != len(set(client_ids)):
             raise ValueError("Duplicate participant")
-        limits(plan, len(client_ids))
-        # Every client record carries these notes and would be refused after the test.
-        reject_invitations(notes)
+        plan = limits(plan, len(client_ids))
+        experiment = experiment.strip()
+        # Every client record carries these and would be refused after the test.
+        reject_invitations(notes, experiment)
         left, needed = self.expires - time.monotonic(), plan.estimate + 25
         if left < needed:
             raise ValueError(
@@ -190,6 +204,7 @@ class Controller:
             else self.group
         )
         self.notes = notes[:256]
+        self.code = experiment[:256]
         self.records = {}
         self.unsaved = {}
         self.report = {}
@@ -212,8 +227,6 @@ class Controller:
             )
         if self.server.info["kind"] != "Ethernet":
             self.warnings.append("Wired server connection unconfirmed.")
-        if psutil.virtual_memory().percent > 90 or psutil.cpu_percent() > 90:
-            self.warnings.append("Controller resources under pressure.")
         for p in clients:
             if p.info["kind"] != "Wi-Fi":
                 self.warnings.append(
@@ -226,8 +239,21 @@ class Controller:
         if self.stop.is_set():
             raise InterruptedError("Group stopped")
 
+    def _settle(self, status):
+        # A session that has already ended keeps saying so.
+        if not self.closed.is_set():
+            self.status = status
+
+    def _outcome(self):
+        """Judge the group by the results it holds. A finished client may have left since."""
+        held = [self.records.get(p.id, {}).get("outcome") for p in self.clients]
+        return "Completed" if all(x == "completed" for x in held) else "Partial"
+
     def _coordinate(self, plan):
         try:
+            # Without an interval this gives the average since the last group, not the load now.
+            if psutil.virtual_memory().percent > 90 or psutil.cpu_percent(0.2) > 90:
+                self.warnings.append("Controller resources under pressure.")
             settings = {k: getattr(plan, k) for k in FIELDS}
             for index, p in enumerate(self.active):
                 self._check()
@@ -250,7 +276,7 @@ class Controller:
                 ):
                     raise ValueError("Listener reservation mismatch")
                 p.info.update(state="Ready", progress="Prepared")
-            at = time.time() + 2 + plan.idle
+            at = time.time() + LEAD + plan.idle
             self.planned = at
             for p in self.clients:
                 self._check()
@@ -289,15 +315,9 @@ class Controller:
                 time.sleep(0.15)
             for p in pending:
                 p.info["state"] = "Missing"
-            self.status = (
-                "Stopped"
-                if self.stop.is_set()
-                else "Completed"
-                if all(p.info["state"] == "Completed" for p in self.clients)
-                else "Partial"
-            )
+            self._settle("Stopped" if self.stop.is_set() else self._outcome())
         except Exception as exc:
-            self.status = "Stopped" if self.stop.is_set() else "Failed"
+            self._settle("Stopped" if self.stop.is_set() else "Failed")
             self.warnings.append(str(exc))
         finally:
             for p in self.active:
@@ -339,15 +359,13 @@ class Controller:
         else:
             if any(other["id"] == r["id"] for other in self.records.values()):
                 raise ValueError("Conflicting run")
-            r["notes"] = self.notes
+            r.update(notes=self.notes, beacon_code=self.code)
             self._save(p, r)
             if ROAMED in r.get("warnings", []):
                 # Its access point label no longer covers the whole test.
                 self.warnings.append(f"{p.info['name']}: {ROAMED}")
             self.records[p.id] = r
-        p.info["state"] = {"completed": "Completed", "cancelled": "Stopped"}.get(
-            r["outcome"], "Failed"
-        )
+        p.info["state"] = STATES.get(r["outcome"], "Failed")
 
     def _save(self, p, r):
         """Store a sound result. A failure keeps it in the group, and Recover tries again."""
@@ -385,7 +403,7 @@ class Controller:
             clients[p.id] = dict(
                 name=p.info["name"],
                 run_id=r.get("id"),
-                state=p.info["state"],
+                state=STATES.get(r["outcome"], "Failed") if r else p.info["state"],
                 summaries=r.get("summaries", []),
                 actual=[leg.get("engine_utc", leg.get("utc")) for leg in r.get("legs", [])],
                 clock=r.get("clock"),
@@ -417,7 +435,7 @@ class Controller:
         r = p.call("recover", group=self.group)["record"]
         self._accept(p, r)
         self.clients = [p if old.id == id else old for old in self.clients]
-        if all(item.info["state"] == "Completed" for item in self.clients):
+        if self._outcome() == "Completed":
             self.status = "Completed"
         self._report()
 

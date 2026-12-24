@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -199,6 +199,10 @@ class Gate:
             self._tickets[token] = now + ttl
             return f"{self._pin}.{token}"
 
+    def unused(self, invitation: str) -> bool:
+        with self._lock:
+            return self._tickets.get(invitation.partition(".")[2], 0) > monotonic()
+
     def _accept(self):
         while not self._closed:
             try:
@@ -206,7 +210,11 @@ class Gate:
             except TimeoutError:
                 continue
             except OSError:
-                break
+                if self._closed:
+                    break
+                # One failed connection or a short lack of resources must not end pairing.
+                sleep(0.25)
+                continue
             with self._lock:
                 self._active = {s for s in self._active if s.fileno() >= 0}
                 if self._closed or len(self._active) >= 16:
@@ -264,19 +272,44 @@ def join(host: str, port: int, invite: str) -> Channel:
     if not isinstance(invite, str) or not re.fullmatch(
         r"[a-f0-9]{64}\.[A-Za-z0-9_-]{43}", invite
     ):
-        raise ValueError("Invalid invitation")
+        raise ValueError(
+            "This isn't a complete invitation. Copy the whole line from Controller."
+        )
     pin, token = invite.split(".")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     # Offline endpoint identity comes exclusively from the trusted invitation.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    sock = socket.create_connection((target, port), timeout=5)
+    place = f"{target} on port {port}"
+    try:
+        sock = socket.create_connection((target, port), timeout=5)
+    except TimeoutError:
+        raise ConnectionError(
+            f"No answer from {place}. Check the controller's address and firewall."
+        ) from None
+    except ConnectionRefusedError:
+        raise ConnectionError(
+            f"Nothing is listening at {place}. Check that the session is open in Controller."
+        ) from None
+    except OSError as exc:
+        raise ConnectionError(f"Cannot reach {place}. {exc.strerror or exc}") from None
+    reason = (
+        "The secure connection failed. Check that both computers run the same version of Flow."
+    )
     try:
         sock = context.wrap_socket(sock)
         digest = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
         if not secrets.compare_digest(pin, digest):
+            reason = (
+                f"This invitation isn't from the session at {place}. "
+                "Check the address, or ask for a new invitation."
+            )
             raise ValueError
+        reason = (
+            "The controller refused this invitation. Each one works once, for two minutes. "
+            "Ask for a new one."
+        )
         sock.setblocking(False)
         channel = Channel(sock)
         channel.send({"ticket": token})
@@ -285,4 +318,4 @@ def join(host: str, port: int, invite: str) -> Channel:
         return channel
     except (OSError, ValueError):
         sock.close()
-        raise ValueError("Identity verification or invitation failed") from None
+        raise ValueError(reason) from None
