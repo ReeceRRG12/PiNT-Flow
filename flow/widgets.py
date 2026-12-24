@@ -19,6 +19,10 @@ def label(text="", kind="", wrap=False):
     w.setTextFormat(Qt.PlainText)
     w.setObjectName(kind)
     w.setWordWrap(wrap)
+    if wrap:
+        # One long word, such as a Windows path or a device's name, is cut short here so that it
+        # can't widen the page.
+        w.setMinimumWidth(1)
     w.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return w
 
@@ -48,6 +52,11 @@ def row(*items):
             layout.addStretch()
         elif isinstance(w, QHBoxLayout | QVBoxLayout):
             layout.addLayout(w)
+        elif isinstance(w, QLabel) and w.wordWrap():
+            # It fills the room that the buttons leave. Beside a space, it keeps its usual width.
+            spaced = None in items
+            w.setMinimumWidth(0 if spaced else 1)
+            layout.addWidget(w, 0 if spaced else 1)
         else:
             layout.addWidget(w)
     return layout

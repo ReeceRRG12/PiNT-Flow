@@ -1336,24 +1336,82 @@ def test_every_page_fits_the_smallest_window(font, window):
         pytest.skip("Offscreen has no fonts on Windows. The package build checks this.")
     window.resize(window.minimumSize())
     window.show()
-    wide = []
+    wide, cut = [], []
+    # Windows paths have almost nowhere to wrap, and neither do some names.
+    folder = r"C:\Users\someone" + r"\AppData" * 12
 
-    def measure(page):
-        window.app.processEvents()
+    def show(page):
+        for _ in range(5):
+            window.app.processEvents()
         for area in window.findChildren(QScrollArea):
             if area.isVisible() and (over := area.horizontalScrollBar().maximum()):
                 wide.append(f"{page} by {over} px")
 
+    def measure(page):
+        wait_for(window.app, lambda: not window.history.job)
+        texts = [x for x in window.findChildren(QLabel) if x.isVisible() and x.wordWrap()]
+        show(page)
+        for text in texts:
+            words = [] if "Local archive" in text.text() else text.text().split()
+            longest = max(map(text.fontMetrics().horizontalAdvance, words), default=0)
+            if longest > text.width() or text.heightForWidth(text.width()) > text.height():
+                cut.append(f"{page}: {text.text()}")
+        usual = {text: text.text() for text in texts}
+        for text in texts:
+            # These two share a row with a space and only ever hold a few short words.
+            if text is not window.controller.status and text.text() != "Software updates":
+                text.setText(folder)
+        show(f"{page} with long text")
+        for text, words in usual.items():
+            text.setText(words)
+
+    window.history_button.click()
+    measure("Empty history")
+    archive(window, "Run")
     for index in range(window.pages.count()):
         window.group.button(index).click()
         measure(window.title.text())
+    window.settings_tabs.setCurrentWidget(window.about_page)
+    measure("About")
+    window.controller.mode.setCurrentIndex(1)
+    window.group.button(2).click()
+    measure("Join")
+    window.history_button.click()
+    opened(window, "Run")
+    window.history._pin(window.history.current)
+    measure("Comparison")
     window.group.button(0).click()
     for mode in range(3):
         window.client.transport.setCurrentIndex(mode)
         measure(window.client.transport.currentText())
     window.client.advance.setChecked(True)
     measure("Advanced")
-    assert not wide, QtGui.QFontInfo(window.client.font()).family()
+    window.group.button(1).click()
+    window.server.transport.setCurrentText("iPerf3")
+    window.server.advanced.setChecked(True)
+    for mode in range(window.server.mode.count()):
+        window.server.mode.setCurrentIndex(mode)
+        measure(f"iPerf3 server, {window.server.mode.currentText()}")
+    assert not wide and not cut, QtGui.QFontInfo(window.client.font()).family()
+
+
+def test_short_text_and_buttons_in_a_row_keep_their_size(window):
+    window.show()
+    window.settings_tabs.setCurrentWidget(window.about_page)
+    title = next(x for x in window.about.findChildren(QLabel) if x.text() == "Software updates")
+    history = window.history
+    for page, parts in (
+        (window.settings_button, [title, window.about.check]),
+        (window.group.button(0), [window.client.refresh_button, window.client.inspect_button]),
+        (window.group.button(2), [window.controller.status]),
+        (window.history_button, [history.prev, history.next]),
+    ):
+        page.click()
+        wait_for(window.app, lambda: not history.job)
+        window.app.processEvents()
+        for part in parts:
+            text = part.fontMetrics().horizontalAdvance(part.text())
+            assert text <= part.width() == part.sizeHint().width()
 
 
 def test_lifetime_works_again_after_persistent(window):

@@ -137,7 +137,7 @@ jobs:
       - name: Check that every page fits with real Windows fonts
         env:
           QT_QPA_PLATFORM: windows
-        run: python -m pytest -q -rs tests/test_ui.py -k every_page_fits
+        run: python -m pytest -q -rs tests/test_ui.py -k "every_page_fits or keep_their_size"
       - name: Verify a real stable update without launching the download
         env:
           GH_TOKEN: ${{ github.token }}

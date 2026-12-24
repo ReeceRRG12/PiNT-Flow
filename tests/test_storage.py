@@ -192,7 +192,14 @@ def test_real_pair(tmp_path, live_io):
     a, b = [Store(tmp_path).read(uid) for uid in ids]
     assert a["intervals"][0]["start_utc"]
     assert a["profile_revision"] == b["profile_revision"]
-    assert compare(a, b)["rows"][0]["delta"] is not None
+    result = compare(a, b)
+    assert result["reasons"] == []
+    row = result["rows"][0]
+    # A busy computer can stretch iPerf3's window. Flow then says so and compares nothing.
+    seconds = row["baseline"]["seconds"] + row["selected"]["seconds"]
+    on_time = all(abs(s - 2) <= 0.05 for s in seconds)
+    assert (row["delta"] is not None) == on_time, row
+    assert on_time or row["reason"] == "Incompatible measured windows", row
     f = tmp_path / "test.json"
     export(a, f, "json")
     assert load(f)["summaries"] == a["summaries"]
