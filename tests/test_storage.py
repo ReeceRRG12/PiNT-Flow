@@ -127,6 +127,23 @@ def test_search_finds_the_time_that_history_shows(tmp_path):
     assert store.list_runs("07-02t11") == [late]
 
 
+def test_details_can_be_added_to_a_saved_run(tmp_path):
+    store = Store(tmp_path)
+    r = record()
+    assert r["raw"]
+    store.save(r)
+    store.annotate(r["id"], beacon_code="LAB-1", notes="Bench")
+    assert store.read(r["id"]) == {**r, "beacon_code": "LAB-1", "notes": "Bench"}
+    assert [x["id"] for x in store.list_runs("lab-1")] == [r["id"]]
+    with pytest.raises(ValueError):
+        store.annotate(r["id"], notes=5)
+    assert store.read(r["id"])["notes"] == "Bench"
+    # The run may have been removed in the meantime.
+    store.delete(r["id"])
+    store.annotate(r["id"], notes="Late")
+    assert not store.list_runs()
+
+
 def test_home_folder(monkeypatch, tmp_path):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path))

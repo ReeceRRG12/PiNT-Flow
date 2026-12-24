@@ -162,6 +162,20 @@ class Store:
             self._prune(db)
         return r["id"]
 
+    def annotate(self, id, **details):
+        """Add details to a run that is already here. Its raw output stays with it."""
+        from .exchange import validate
+
+        with self.db(write=True) as db:
+            row = db.execute("SELECT body FROM runs WHERE id=?", (id,)).fetchone()
+            if row:
+                r = {**json.loads(row[0]), **details}
+                validate(r)
+                db.execute(
+                    "UPDATE runs SET body=?,summary=? WHERE id=?",
+                    (encode(r), self.summary(r), id),
+                )
+
     def delete(self, id):
         with self.db(write=True) as db:
             db.execute("DELETE FROM runs WHERE id=?", (id,))

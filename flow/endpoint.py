@@ -110,7 +110,10 @@ class Endpoint:
 
     @property
     def busy(self):
-        return self.status in ("Prepared", "Armed", "Running", "Stopping")
+        # A run can go on for a few seconds after the status says that the controller has gone.
+        return self.status in ("Prepared", "Armed", "Running", "Stopping") or bool(
+            self.thread and self.thread.is_alive()
+        )
 
     def _alone(self):
         if self.other_test():
@@ -273,6 +276,9 @@ class Endpoint:
             )
         ):
             raise ValueError("Requested test exceeds local approval")
+        if not self.server:
+            # The group can use more ports than this client was set up for.
+            limits(a, m["count"], ceiling=True)
         if self.expires - time.monotonic() < p.estimate + 25:
             raise ValueError("Session expires too soon")
         self.clock = m["clock"]
@@ -360,11 +366,13 @@ class Endpoint:
                 label=self.label,
                 planned_controller_utc_s=self.planned,
             )
-            self.result = self._public(r)
+            result = self._public(r)
             try:
                 self.store.save(r)
             except (ValueError, OSError) as exc:
-                self.result["warnings"].append(f"Local archive unavailable. {exc}")
+                result["warnings"].append(f"Local archive unavailable. {exc}")
+            # The controller can take this at any moment, so it has to be complete.
+            self.result = result
             self._finish(
                 {"completed": "Completed", "cancelled": "Stopped"}.get(r["outcome"], "Failed")
             )

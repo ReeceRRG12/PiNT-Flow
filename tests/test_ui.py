@@ -273,6 +273,7 @@ def managed(tmp_path, monkeypatch):
         report={},
         unsaved={},
         listed=[],
+        closed=threading.Event(),
         unused=lambda _: True,
         cancel=lambda: None,
         close=lambda: None,
@@ -368,7 +369,12 @@ def test_join_page_says_when_the_controller_has_gone(managed):
     assert page.identity.text().endswith("123456")
     lost.set()
     page._update()
-    assert "Controller lost. This test will finish and save here." in page.identity.text()
+    # The wired host closes its ports when the controller has no client left to wait for.
+    assert "The wired host may end this test early. What it measures" in page.identity.text()
+    # After Revoke or Close session, a run needs a moment to stop.
+    page.endpoint.status = "Disconnected"
+    page._update()
+    assert "This test is stopping." in page.identity.text()
     page.endpoint.status, page.endpoint.busy = "Completed", False
     page._update()
     assert page.identity.text() == "Completed   ·   No controller. Disconnect to join again."
@@ -387,6 +393,53 @@ def test_used_invitation_is_cleared(managed):
     page.controller.unused = lambda _: True
     page._invite()
     assert "s left" in page.countdown.text()
+
+
+def test_closed_session_asks_for_no_more_invitations(managed):
+    page, ended = managed, managed.controller.closed
+    page.controller.invite = lambda: "pin.ticket"
+    page._invite()
+    # A session that ends takes its invitations with it, so this one was never used.
+    ended.set()
+    page.controller.unused = lambda _: False
+    page._update()
+    assert not page.invite.text() and not page.create.isEnabled()
+    assert page.countdown.text() == "Share privately and verify matching codes."
+    ended.clear()
+    page._invite()
+    page._update()
+    assert "has been used" in page.countdown.text()
+    page._listen()
+    wait_for(page.app, lambda: page.controller is None and page.work is None)
+    assert page.countdown.text() == "Share privately and verify matching codes."
+
+
+def test_group_report_can_be_saved_while_the_session_closes(managed, monkeypatch, tmp_path):
+    page, target = managed, tmp_path / "group.json"
+    page.controller.report = {"directions": {}, "group_id": "kept"}
+
+    def choose(*_):
+        page.controller = None  # Close session finishes behind the dialog.
+        return str(target), ""
+
+    monkeypatch.setattr(controller_ui.QFileDialog, "getSaveFileName", choose)
+    page._save()
+    assert '"group_id": "kept"' in target.read_text(encoding="utf-8")
+
+
+def test_wired_host_that_returns_as_a_client_can_be_ticked(managed):
+    page = managed
+    page._participants([peer("a"), peer("b", role="server")])
+    page.table.item(0, 0).setCheckState(Qt.Checked)
+    page.table.setCurrentCell(1, 0)
+    assert page.table.item(1, 0).data(Qt.CheckStateRole) is None
+    page._participants([peer("a"), peer("b")])
+    assert page._selected() == ["a"] and page.table.currentRow() == 1
+    page.table.item(1, 0).setCheckState(Qt.Checked)
+    assert page._selected() == ["a", "b"]
+    # And the other way round, a server never keeps a tick.
+    page._participants([peer("a"), peer("b", role="server")])
+    assert page._selected() == ["a"]
 
 
 def test_controller_plan_leaves_out_what_it_never_sends(managed):

@@ -209,14 +209,13 @@ class ControllerPage(QWidget):
         self._action(generate)
 
     def _save(self):
+        report = self.controller.report  # The session can close while the dialog is open.
         path, _ = QFileDialog.getSaveFileName(
             self, "Save unredacted group evidence", "group.json", "JSON (*.json)"
         )
         if path:
             target = QSaveFile(path)
-            data = json.dumps(
-                self.controller.report, ensure_ascii=False, allow_nan=False, indent=2
-            ).encode()
+            data = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2).encode()
             if (
                 not target.open(QIODevice.WriteOnly)
                 or target.write(data) != len(data)
@@ -350,9 +349,13 @@ class ControllerPage(QWidget):
         self._update()
 
     def _participants(self, peers):
+        # A device can come back with another role, and only clients have a tick box.
+        same = [(p["id"], p["role"]) for p in peers] == [
+            (p["id"], p["role"]) for p in self.peers
+        ]
         self.peers = peers
         keys = [p["id"] for p in peers]
-        if self.keys != keys:
+        if not same:
             # Approve and Revoke act on the selected row, so it must stay with the same device.
             ticked, i = self._selected(), self.table.currentRow()
             chosen = self.keys[i] if i >= 0 else keys[0] if not self.keys else None
@@ -429,7 +432,8 @@ class ControllerPage(QWidget):
         self.listen.setEnabled(not OFFLINE_NOTICE and not self.work)
         self.bind.setEnabled(not c)
         self.port.setEnabled(not c)
-        self.create.setEnabled(bool(c))
+        inviting = bool(c) and not c.closed.is_set()
+        self.create.setEnabled(inviting)
         left = max(0, int(self.expiry - monotonic()))
         if not left:
             self.invite.clear()
@@ -441,7 +445,7 @@ class ControllerPage(QWidget):
             f"Single use   ·   {left} s left. Share privately and verify matching codes."
             if self.invite.text()
             else "That invitation has been used. Create another for the next device."
-            if self.used
+            if self.used and inviting
             else "Share privately and verify matching codes."
         )
         self._participants(c.peers() if c else [])
@@ -500,12 +504,18 @@ class ControllerPage(QWidget):
     def _link(ep):
         if not ep.closed.is_set():
             return f"{ep.status}   ·   Approval code   {ep.code or 'pending'}"
-        if ep.busy:
-            return (
-                f"{ep.status}   ·   Controller lost. This test will finish and save here. "
-                "Disconnect after that to join again."
-            )
-        return f"{ep.status}   ·   No controller. Disconnect to join again."
+        if not ep.busy:
+            return f"{ep.status}   ·   No controller. Disconnect to join again."
+        # The controller closes the wired host's ports once it has no client left to wait for.
+        end = (
+            "The wired host may end this test early."
+            if ep.status == "Running"
+            else "This test is stopping."
+        )
+        return (
+            f"{ep.status}   ·   Controller lost. {end} What it measures is saved here. "
+            "Disconnect after that to join again."
+        )
 
     def shutdown(self):
         self.timer.stop()

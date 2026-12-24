@@ -2,6 +2,7 @@
 
 import threading
 import time
+from dataclasses import replace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import psutil
@@ -15,6 +16,9 @@ from .transport import Gate
 
 # Seconds between arming the clients and their shared start.
 LEAD = 2
+# Seconds that a stopped client gets to hand over its result. It may have to wait for a route
+# command, iPerf3, a latency probe and a busy archive, one after another.
+STOPPING = 8
 STATES = {"completed": "Completed", "cancelled": "Stopped"}
 
 
@@ -81,7 +85,8 @@ class Peer:
             raise ValueError("Excess clock uncertainty")
         if abs(offset) >= 86_400_000:
             raise ValueError(
-                f"The clock on {self.info['name']} is more than a day out. Set its date and time."
+                f"The clocks on {self.info['name']} and this computer are more than a day apart. "
+                "Check the date and time on both."
             )
 
 
@@ -167,7 +172,8 @@ class Controller:
             raise ValueError("Session closed or busy")
         if len(client_ids) != len(set(client_ids)):
             raise ValueError("Duplicate participant")
-        plan = limits(plan, len(client_ids))
+        # Each device keeps its own probe and is never sent this one, so it can't be in the way.
+        plan = limits(replace(plan, probe="", probe_port=0), len(client_ids))
         experiment = experiment.strip()
         # Every client record carries these and would be refused after the test.
         reject_invitations(notes, experiment)
@@ -297,7 +303,7 @@ class Controller:
                             p.call("cancel")
                         except (OSError, ValueError):
                             pass
-                    end = min(end, time.monotonic() + 3)
+                    end = min(end, time.monotonic() + STOPPING)
                 for p in pending[:]:
                     try:
                         reply = p.call("poll", group=self.group)
@@ -314,7 +320,15 @@ class Controller:
                     pending.remove(p)
                 time.sleep(0.15)
             for p in pending:
-                p.info["state"] = "Missing"
+                if self.stop.is_set():
+                    # It still answers, so it hasn't gone. Its test is taking longer to end.
+                    self._note(
+                        p,
+                        f"{p.info['name']} was still stopping, so its result is not included. "
+                        "Select it and use Recover last group.",
+                    )
+                else:
+                    p.info["state"] = "Missing"
             self._settle("Stopped" if self.stop.is_set() else self._outcome())
         except Exception as exc:
             self._settle("Stopped" if self.stop.is_set() else "Failed")
@@ -367,23 +381,33 @@ class Controller:
             self.records[p.id] = r
         p.info["state"] = STATES.get(r["outcome"], "Failed")
 
+    def _note(self, p, text):
+        """Warn that Recover is needed for a client. The next save takes the warning away."""
+        self.unsaved[p.id] = text
+        self.warnings.append(text)
+
     def _save(self, p, r):
         """Store a sound result. A failure keeps it in the group, and Recover tries again."""
         lost = any(w.startswith("Local archive unavailable") for w in r.get("warnings", []))
-        if p.id == self.store.endpoint and not lost:
-            return  # This computer is also the client, so its result is already here.
         note = self.unsaved.pop(p.id, None)
         if note in self.warnings:
             self.warnings.remove(note)
+        # This computer can also be a client. Its result is then here already, without the code
+        # and notes, because the controller never sends those.
+        own = p.id == self.store.endpoint and not lost
         try:
-            self.store.save(r)
+            if not own:
+                self.store.save(r)
+            elif self.code or self.notes:
+                self.store.annotate(r["id"], beacon_code=self.code, notes=self.notes)
         except (ValueError, OSError) as exc:
-            self.unsaved[p.id] = (
-                f"The result from {p.info['name']} was not saved in this History"
-                f"{' or on that client' if lost else ''}. "
-                f"Select it and use Recover last group to try again. {exc}"
+            problem = (
+                f"The experiment code and notes were not added to the result from {p.info['name']}."
+                if own
+                else f"The result from {p.info['name']} was not saved in this History"
+                f"{' or on that client' if lost else ''}."
             )
-            self.warnings.append(self.unsaved[p.id])
+            self._note(p, f"{problem} Select it and use Recover last group to try again. {exc}")
 
     def _report(self):
         ids = [p.id for p in self.clients]

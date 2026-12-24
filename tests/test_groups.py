@@ -298,7 +298,7 @@ def joined(controller, tmp_path, monkeypatch):
     monkeypatch.setattr(device_module, "run", measured)
     devices = []
 
-    def join(name, plan=PLAN, **kw):
+    def join(name, plan=PLAN, store=None, **kw):
         host = {"name": "eth0", "kind": "Ethernet", "addresses": ["192.0.2.10", "2001:db8::10"]}
         monkeypatch.setattr(device_module, "interfaces", lambda: [host])
 
@@ -310,7 +310,7 @@ def joined(controller, tmp_path, monkeypatch):
             return Link(here, there)
 
         monkeypatch.setattr(device_module, "join", dial)
-        found = Endpoint(ENGINE, Store(tmp_path / name), name, "", plan, **kw)
+        found = Endpoint(ENGINE, store or Store(tmp_path / name), name, "", plan, **kw)
         devices.append(found)
         found.connect("192.0.2.20", 5210, "invitation")
         deadline = time.monotonic() + 5
@@ -322,6 +322,27 @@ def joined(controller, tmp_path, monkeypatch):
     yield join
     for found in devices:
         found.close()
+
+
+def settled(condition, seconds=5):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert condition()
+
+
+def slow_to_stop(monkeypatch, seconds):
+    """Every run now waits for a stop and then takes this long to end. Returns its start."""
+    started = threading.Event()
+
+    def interrupted(plan, engine, cancel, *_, **kw):
+        started.set()
+        cancel.wait(5)
+        time.sleep(seconds)
+        return measured(plan, outcome="cancelled", **kw)
+
+    monkeypatch.setattr(device_module, "run", interrupted)
+    return started
 
 
 def run_group(controller, devices, plan=PLAN, **kw):
@@ -376,6 +397,78 @@ def test_client_pressing_stop_still_hands_over_its_result(controller, joined, mo
     assert controller.status == "Partial" and len(controller.records) == 1
 
 
+def test_stop_waits_as_long_as_a_client_can_need(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    # A route command, iPerf3 and a latency probe can take over 3 s to end between them.
+    started = slow_to_stop(monkeypatch, 3.4)
+    controller.start(PLAN, [client.store.endpoint], 100)
+    assert started.wait(5)
+    controller.cancel()
+    controller.job.join(8)
+    assert controller.status == "Stopped" and controller.records[client.store.endpoint]
+    assert not controller.report["missing"] and not controller.unsaved
+
+
+def test_client_that_is_slow_to_stop_stays_in_the_session(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    rid = client.store.endpoint
+    monkeypatch.setattr(control, "STOPPING", 0.2)
+    started = slow_to_stop(monkeypatch, 1)
+    controller.start(PLAN, [rid], 100)
+    assert started.wait(5)
+    controller.cancel()
+    controller.job.join(8)
+    assert controller.status == "Stopped" and controller.report["missing"] == [rid]
+    # It still answers, so it isn't Missing, and the page offers Recover for it.
+    assert controller.members[rid].info["state"] == "Stopped" and rid in controller.unsaved
+    assert "Laptop was still stopping" in controller.report["warnings"][-1]
+    settled(lambda: not client.busy)
+    controller.recover(rid)
+    assert controller.records[rid]["summaries"] and not controller.report["missing"]
+    assert not [w for w in controller.report["warnings"] if "still stopping" in w]
+    assert len(controller.store.list_runs()) == 1 and not controller.unsaved
+    monkeypatch.setattr(device_module, "run", measured)
+    run_group(controller, [client])
+    assert controller.status == "Completed", controller.warnings
+
+
+def test_silent_client_is_still_missing_after_a_stop(controller):
+    clients = join_group(controller)
+    started, answer = threading.Event(), clients[1].call
+
+    def silent(action, **kw):
+        if action == "poll":
+            started.set()
+            assert controller.stop.wait(5)
+            clients[1].info["state"] = "Missing"
+            raise ConnectionError("Laptop B disconnected")
+        return answer(action, **kw)
+
+    clients[1].call = silent
+    controller.start(PLAN, [c.id for c in clients], 100)
+    assert started.wait(5)
+    controller.cancel()
+    controller.job.join(5)
+    assert controller.report["missing"] == [clients[1].id] and not controller.unsaved
+    assert clients[1].info["state"] == "Missing"
+
+
+def test_managed_run_counts_as_busy_until_it_has_ended(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    started = slow_to_stop(monkeypatch, 0.6)
+    controller.start(PLAN, [client.store.endpoint], 100)
+    assert started.wait(5)
+    controller.revoke(client.store.endpoint)
+    settled(lambda: client.status == "Disconnected")
+    # Client checks this before it starts a test of its own.
+    assert client.busy
+    settled(lambda: not client.busy)
+    assert len(client.store.list_runs()) == 1
+
+
 def test_stop_before_the_test_begins_ends_at_once(controller, joined):
     client = joined("Laptop")
     client.status = "Armed"
@@ -418,6 +511,46 @@ def test_group_results_keep_the_experiment_code(controller, joined):
     assert saved["experiment_id"] == str(uuid5(NAMESPACE_URL, "network.experiment/1/LAB-1"))
     run_group(controller, [client], experiment="   ")
     assert controller.experiment == controller.group and not controller.code
+
+
+def test_code_and_notes_reach_the_controllers_own_result(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("This computer", store=controller.store)
+    run_group(controller, [client], experiment="LAB-1", notes="Bench")
+    (row,) = controller.store.list_runs("lab-1")
+    assert row["endpoint_id"] == controller.store.endpoint and row["notes"] == "Bench"
+    # A busy archive is reported, and Recover adds them later.
+    annotate = controller.store.annotate
+    busy = Mock(side_effect=ValueError("Local archive error. database is locked"))
+    monkeypatch.setattr(controller.store, "annotate", busy)
+    run_group(controller, [client], experiment="LAB-2")
+    assert controller.status == "Completed" and not controller.store.list_runs("lab-2")
+    (note,) = controller.unsaved.values()
+    assert "code and notes were not added" in note and note in controller.report["warnings"]
+    monkeypatch.setattr(controller.store, "annotate", annotate)
+    controller.recover(client.store.endpoint)
+    assert len(controller.store.list_runs("lab-2")) == 1 and not controller.unsaved
+    assert note not in controller.report["warnings"]
+
+
+def test_result_is_handed_over_after_the_attempt_to_save_it(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("This computer", store=controller.store)
+    save, saving = controller.store.save, []
+
+    def locked(record):
+        if not saving:
+            saving.append(client.result)
+            time.sleep(0.5)  # The controller asks about seven times a second.
+            raise ValueError("Local archive error. database is locked")
+        return save(record)
+
+    monkeypatch.setattr(controller.store, "save", locked)
+    run_group(controller, [client])
+    # The controller then knows that this result isn't in History yet, and saves it.
+    assert saving == [None] and len(controller.store.list_runs()) == 1
+    held = controller.records[client.store.endpoint]
+    assert "Local archive unavailable" in held["warnings"][-1]
 
 
 def test_recovered_group_is_complete_after_a_finished_client_leaves(controller):
@@ -492,6 +625,27 @@ def test_latency_probe_cannot_use_up_another_clients_port():
     assert device_module.limits(replace(probe, probe="192.0.2.99"), 3)
 
 
+def test_client_probe_is_checked_against_the_whole_group(controller, joined):
+    joined("Wired host", server=True)
+    # This one was set up for a single port, so its own settings look fine.
+    probe = replace(PLAN, probe=PLAN.host, probe_port=5202)
+    first = joined("Laptop A", probe, slots=1)
+    second = joined("Laptop B")
+    run_group(controller, [first, second])
+    assert controller.status == "Failed"
+    assert "Laptop A declined. The latency probe's port" in controller.warnings[-1]
+    run_group(controller, [first])
+    assert controller.status == "Completed", controller.warnings
+
+
+def test_controllers_own_probe_never_stops_a_group(controller, joined):
+    joined("Wired host", server=True)
+    clients = [joined("Laptop A"), joined("Laptop B")]
+    # Its Client page may probe the server, but no device is ever sent that.
+    run_group(controller, clients, replace(PLAN, probe=PLAN.host, probe_port=5202))
+    assert controller.status == "Completed", controller.warnings
+
+
 def test_approval_needs_the_code_that_was_checked(controller):
     peer = device("client", "Laptop")
     peer.info.update(state="Pending", code="222222")
@@ -537,7 +691,10 @@ def test_clock_a_day_out_is_explained(controller, joined, monkeypatch):
     )
     run_group(controller, [client])
     assert controller.status == "Failed"
-    assert "is more than a day out. Set its date and time." in controller.warnings[-1]
+    # Either clock can be the wrong one, so this doesn't pick one.
+    assert (
+        "clocks on Wired host and this computer are more than a day" in controller.warnings[-1]
+    )
 
 
 @pytest.fixture
