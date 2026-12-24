@@ -4,7 +4,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use a disposable GitHub runner for 
 $setup = Join-Path $env:RUNNER_TEMP 'setup-x86_64.exe'
 $root = Join-Path $env:RUNNER_TEMP 'cygwin64'
 $cache = Join-Path $env:RUNNER_TEMP 'cygwin-cache'
-curl.exe --fail --location --proto '=https' --retry 3 --max-time 90 --output $setup https://cygwin.com/setup-x86_64.exe
+curl.exe --fail --location --proto '=https' --retry 3 --max-time 90 --output $setup https://cygwin.com/setup/setup-2.941.x86_64.exe
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash $setup).Hash -ne '9d31ffc08b14eaaf5ddf15799a934f6bc1be3d87ed986736cb1980c508ed9502') {
     throw 'Unexpected Cygwin setup download'
 }

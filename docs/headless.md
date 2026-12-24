@@ -80,7 +80,7 @@ Exit codes are 0 for success, 1 for an operational error, 2 for syntax errors an
 
 ## Optional stock iPerf3
 
-Use a trusted, separately installed iPerf3 executable. Supply its absolute path explicitly. The following commands check it and open a local timed stock listener.
+Use a trusted, separately installed iPerf3 executable. Supply its absolute path explicitly. Testing both directions at once needs iPerf3 3.11 or later. The following commands check it and open a local timed stock listener.
 
 ```sh
 pint-flow-host --json doctor --engine /usr/bin/iperf3

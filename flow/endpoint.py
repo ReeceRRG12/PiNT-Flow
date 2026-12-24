@@ -87,6 +87,9 @@ class Endpoint:
         plan = limits(plan, slots, ceiling=True)
         if not engine or not name.strip() or not 1 <= ttl <= 86400:
             raise ValueError("Check engine, endpoint name and expiry.")
+        if plan.direction == "bidir":
+            # The host's own results are needed too, so its version matters as much.
+            engine.require("--bidir")
         self.engine, self.store, self.name, self.label = engine, store, name[:64], label[:64]
         self.allowed, self.slots, self.server = plan, slots, server
         self.expires = time.monotonic() + ttl

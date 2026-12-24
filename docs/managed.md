@@ -1,6 +1,6 @@
 # One wired Linux host and two clients
 
-Use a trusted lab. The example assumes an authorised dedicated server at 192.0.2.10 and a controller at 192.0.2.20. Substitute assigned addresses. Keep control TCP 5210 separate from iPerf3 TCP 5201–5202 and, for UDP workloads, UDP on those same test ports. Each additionally selected client needs another port. Pairing protects control only. Review access before enabling a listener.
+Use a trusted lab. The example assumes an authorised dedicated server at 192.0.2.10 and a controller at 192.0.2.20. Substitute assigned addresses. Keep control TCP 5210 separate from iPerf3 TCP 5201–5202 and, for UDP workloads, UDP on those same test ports. Each additionally selected client needs another port. A two-way group needs iPerf3 3.11 or later on the server and every client. Pairing protects control only. Review access before enabling a listener.
 
 1. In Controller's Client page choose Advanced, TCP, upload, 20 Mbps, 1 stream, 10 s, no warm-up or probes, 1 repetition, server IP and port 5201. Use a common experiment code and record the scenario in notes. Check that a known wired baseline and host resources support 40 Mbps plus overhead.
 2. Open Controller. Set the local control IP and port 5210. Create session. Create one invitation for the wired host and transfer it privately. Each expires after two minutes and works once.

@@ -26,6 +26,13 @@ class Engine:
             raise ValueError(
                 f"{self.version} does not advertise {', '.join(missing)}. Change settings or select a compatible iPerf3."
             )
+        minor = re.search(r"\b3\.(\d+)", self.version)
+        if "--bidir" in flags and minor and int(minor[1]) < 11:
+            # These versions give both directions one name in their results, so one is lost.
+            raise ValueError(
+                f"{self.version} can't report both directions at once. "
+                "Use iPerf3 3.11 or later, or test one direction at a time."
+            )
 
 
 def command(args):

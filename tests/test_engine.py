@@ -4,6 +4,7 @@ import socket
 import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,7 @@ from flow import engine as engines
 from flow.engine import discover
 from flow.model import Plan
 from flow.process import Managed
-from flow.runner import run
+from flow.runner import arguments, run
 from flow.server import Server
 
 
@@ -90,6 +91,28 @@ def test_missing_wrong(tmp_path, monkeypatch, live_io):
         file.chmod(0o700)
         with pytest.raises(ValueError, match="iPerf2"):
             discover(str(file))
+
+
+@pytest.mark.parametrize(
+    ("version", "works"),
+    [
+        ("iperf 3.9 (cJSON 1.7.13)", False),
+        ("iperf 3.10.1 (cJSON 1.7.13)", False),
+        ("iperf 3.11 (cJSON 1.7.13)", True),
+        ("iperf 3.22.2 (cJSON 1.7.19)", True),
+    ],
+)
+def test_two_way_tests_need_named_directions(version, works):
+    flags = "-c -s -J -p -t -i -b -R --bidir".split()
+    engine = engines.Engine("/usr/bin/iperf3", version, frozenset(flags))
+    one_way = replace(Plan(), direction="download", rate=5, bind="", dscp=-1)
+    assert "-R" in arguments(one_way, engine, "192.0.2.10")
+    if works:
+        both = arguments(replace(one_way, direction="bidir"), engine, "192.0.2.10")
+        assert "--bidir" in both
+    else:
+        with pytest.raises(ValueError, match="Use iPerf3 3.11 or later"):
+            arguments(replace(one_way, direction="bidir"), engine, "192.0.2.10")
 
 
 def test_only_an_endless_line_is_refused():

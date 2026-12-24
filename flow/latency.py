@@ -106,12 +106,16 @@ def _icmp(args: list[str]) -> tuple[str, float | None]:
     except subprocess.TimeoutExpired:
         return "timeout", None
     text = reply.stdout.lower()
-    value = re.search(r"\btime\s*([=<])\s*(\d+(?:[.,]\d+)?)\s*ms\b", text)
+    # Windows translates the words around the time and the loss, but not the figures.
+    value = re.search(r"([=<])\s*(\d+(?:[.,]\d+)?)\s*ms\b", text)
     if reply.returncode == 0 and value:
         if value[1] == "<":
             return "below_resolution", None
         return "ok", float(value[2].replace(",", "."))
-    if "timed out" in text or re.search(r"\b100(?:\.0+)?% packet loss", text):
+    # Windows counts "Destination host unreachable" as a reply. It has no time, and the next
+    # attempt may still work, so it is one lost attempt like any other.
+    unreachable = sys.platform == "win32" and reply.returncode == 0
+    if unreachable or "timed out" in text or re.search(r"\b100(?:\.0+)?\s*%", text):
         return "timeout", None
     raise OSError("System ping denied, unsupported or returned an unrecognised reply.")
 

@@ -1,5 +1,6 @@
 import socket
 import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -47,6 +48,68 @@ def test_ping_formats(monkeypatch, reply, status, rtt):
         l.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=reply, returncode=0)
     )
     assert l._icmp(["stub"]) == (status, rtt)
+
+
+LOST = "\n\nPing statistics for 192.0.2.9:\n    Packets: Sent = 1, Received = "
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "expected"),
+    [
+        (
+            f"Reply from 192.0.2.5: Destination host unreachable.{LOST}1, Lost = 0 (0% loss),",
+            0,
+            "timeout",
+        ),
+        (
+            f"Reply from 192.0.2.1: TTL expired in transit.{LOST}1, Lost = 0 (0% loss),",
+            0,
+            "timeout",
+        ),
+        (
+            f"PING: transmit failed. General failure.{LOST}0, Lost = 1 (100% loss),",
+            1,
+            "timeout",
+        ),
+        (f"Request timed out.{LOST}0, Lost = 1 (100% loss),", 1, "timeout"),
+        ("Antwort von 192.0.2.9: Bytes=32 Zeit=14ms TTL=64", 0, 14),
+        ("Antwort von 192.0.2.9: Bytes=32 Zeit<1ms TTL=128", 0, "below_resolution"),
+        ("Zeitüberschreitung der Anforderung. Verloren = 1\n    (100% Verlust),", 1, "timeout"),
+        ("Délai d'attente de la demande dépassé. perdus = 1 (perte 100%),", 1, "timeout"),
+        ("Ping request could not find host flow.test. Please check the name.", 1, None),
+        ("", 1, None),
+    ],
+)
+def test_one_failed_windows_ping_is_one_lost_attempt(monkeypatch, reply, code, expected):
+    monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
+    monkeypatch.setattr(l.sys, "platform", "win32")
+    monkeypatch.setattr(
+        l.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=reply, returncode=code)
+    )
+    if expected is None:
+        # Trying again would not help. The probe stops and says why.
+        with pytest.raises(OSError):
+            l._icmp(["stub"])
+    elif type(expected) is int:
+        assert l._icmp(["stub"]) == ("ok", expected)
+    else:
+        assert l._icmp(["stub"]) == (expected, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Uses the real Windows ping")
+def test_real_windows_ping_that_cannot_send(live_io, monkeypatch):
+    said, ping = [], subprocess.run
+
+    def listen(*args, **kw):
+        reply = ping(*args, **kw)
+        said.append(reply.stdout)
+        return reply
+
+    monkeypatch.setattr(l.subprocess, "run", listen)
+    assert l._icmp(l._command("127.0.0.1", ""))[0] in ("ok", "below_resolution"), said
+    # Windows won't send to this reserved address, and doesn't call that a time-out.
+    assert l._icmp(l._command("240.0.0.1", "")) == ("timeout", None), said
+    assert "timed out" not in said[-1].lower() and "100%" in said[-1], said
 
 
 def test_unavailable_vs_timeout(monkeypatch):

@@ -299,7 +299,10 @@ class Timeline(QWidget):
             tx = min(x, self.width() - p.fontMetrics().horizontalAdvance(text) / 2) - 40
             p.drawText(QRectF(tx, bottom + 4, 80, 20), Qt.AlignCenter, text)
 
-        mbps = _ceiling(v["mbps"] for v in samples)
+        # iPerf3 can end on a sliver of an interval. Its rate means little, so leave it out of
+        # the scale.
+        longest = max((v["end"] - v["start"] for v in samples), default=0)
+        mbps = _ceiling(v["mbps"] for v in samples if v["end"] - v["start"] >= longest / 10)
         rtt = _ceiling(v["rtt_ms"] for v in probes if v["rtt_ms"] is not None)
         self._axis(p, colors, rate, "Mbps", mbps, "" if samples else "No throughput intervals")
         self._axis(
@@ -320,7 +323,7 @@ class Timeline(QWidget):
         for item in samples:
             start = self._x(max(self._first, item["start"]))
             end = self._x(item["end"])
-            y = rate.bottom() - rate.height() * item["mbps"] / mbps
+            y = rate.bottom() - rate.height() * min(1, item["mbps"] / mbps)
             groups[item["direction"], item["role"], item.get("omitted", False)].append(
                 QLineF(start, y, end, y)
             )

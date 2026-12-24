@@ -66,6 +66,24 @@ def test_sender_line_stays_dashed_on_a_long_run(plot):
     assert images[0] != images[1]
 
 
+def test_sliver_of_an_interval_does_not_set_the_scale(plot, monkeypatch):
+    scales = []
+    draw = plot._axis
+    monkeypatch.setattr(plot, "_axis", lambda *a: (scales.append(a[3:5]), draw(*a)))
+    for second in range(10):
+        plot.point(segment(start=second, end=second + 1, mbps=50))
+    # 128 KB that arrives in a fifth of a millisecond.
+    plot.point(segment(start=10, end=10.0002, mbps=5243))
+    plot.grab()
+    assert ("Mbps", 50) in scales
+    assert "5,243 Mbps" in plot._readout(10.0001) or "5243 Mbps" in plot._readout(10.0001)
+    # A short last interval still counts if it is a fair sample.
+    scales.clear()
+    plot.point(segment(start=10.0002, end=10.2, mbps=90))
+    plot.grab()
+    assert ("Mbps", 90) in scales
+
+
 def test_bounded_feed_and_invalid_samples(plot):
     plot.point(segment(mbps=float("nan")))
     plot.point(segment(start=1))

@@ -15,6 +15,7 @@ import pytest
 
 from flow import control, transport
 from flow import endpoint as device_module
+from flow import engine as engine_module
 from flow.endpoint import Endpoint
 from flow.model import Plan, new_run
 from flow.network import ROAMED
@@ -193,6 +194,16 @@ def test_group_needs_enough_of_the_session_left(controller):
     controller.start(PLAN, ids, 100)
     controller.job.join(5)
     assert controller.status == "Completed", controller.warnings
+
+
+@pytest.mark.parametrize("server", [False, True])
+def test_old_iperf3_cannot_join_a_two_way_group(tmp_path, server):
+    old = engine_module.Engine("/usr/bin/iperf3", "iperf 3.9", frozenset(["--bidir"]))
+    Endpoint(old, Store(tmp_path), "Wired host", "", PLAN, server=server)
+    # Otherwise the whole group runs and every result is refused at the end.
+    with pytest.raises(ValueError, match="iPerf3 3.11 or later"):
+        plan = replace(PLAN, direction="bidir")
+        Endpoint(old, Store(tmp_path), "Wired host", "", plan, server=server)
 
 
 def test_device_outlasts_a_controller_waiting_for_silent_ones(tmp_path):

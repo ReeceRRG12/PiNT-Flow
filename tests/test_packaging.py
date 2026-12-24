@@ -83,6 +83,13 @@ def test_mac_build_and_guide_agree_on_the_oldest_system(builder, monkeypatch):
                 mac.check_target("iperf3")
 
 
+def test_windows_build_tools_come_from_a_version_that_stays_the_same():
+    script = (ROOT / "scripts/setup_cygwin.ps1").read_text(encoding="utf-8")
+    # Cygwin replaces setup-x86_64.exe with each release, and the checksum then fails.
+    assert re.search(r" https://cygwin\.com/setup/setup-\d+\.\d+\.x86_64\.exe\n", script)
+    assert re.search(r"Hash -ne '[0-9a-f]{64}'", script)
+
+
 def test_sample_service_waits_for_its_address_and_tries_again():
     unit = (ROOT / "packaging/flow.service").read_text().split("[")
     settings = {part.split("]")[0]: part.splitlines() for part in unit}
