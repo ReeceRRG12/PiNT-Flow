@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import select
 import ssl
 import struct
@@ -92,6 +93,7 @@ class Guard:
         self.wall_start = self.wall()
         self.expires = self.start + lifetime
         self.next_check = self.start
+        self.limit = math.inf  # Deadline of the read or write in progress.
 
     def check(self, deadline, *, force=False):
         if self.cancel.is_set():
@@ -108,6 +110,9 @@ class Guard:
                 raise Cancelled
             if self.now() >= min(deadline, self.expires):
                 raise TimeoutError("Session deadline reached.")
+
+    def overdue(self):
+        return self.cancel.is_set() or self.now() >= min(self.limit, self.expires)
 
     def pause_until(self, target, deadline, sleep):
         while True:
@@ -158,12 +163,21 @@ class Wire:
     def perform(self, operation, deadline):
         while True:
             self.guard.check(deadline)
+            self.guard.limit = deadline
             try:
                 result = operation()
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError) as exc:
+                writing = isinstance(exc, ssl.SSLWantWriteError)
+            except OSError:
+                # A session that ran out of time says so, not that its socket closed.
+                self.guard.check(deadline)
+                raise
+            else:
                 self.guard.check(deadline)
                 return result
-            except (ssl.SSLWantReadError, ssl.SSLWantWriteError) as exc:
-                self.wait_io(isinstance(exc, ssl.SSLWantWriteError), deadline)
+            finally:
+                self.guard.limit = math.inf
+            self.wait_io(writing, deadline)
 
     def send(self, data, deadline, *, start_before=None):
         """Return False only if the frame missed its first write opportunity."""

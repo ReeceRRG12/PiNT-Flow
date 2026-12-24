@@ -47,15 +47,21 @@ class Managed:
         return self.child.pid if self.child else 0
 
     def _read(self, stream, buf, limit, callback):
-        pending = b""
+        pending = bytearray()
         with stream:
             while data := stream.read1(65536):
                 if len(buf) + len(data) > limit:
                     self.truncated = True
                 buf.extend(data[: limit - len(buf)])
                 if callback:
-                    *lines, pending = (pending + data).split(b"\n")
-                    if len(pending) > 1048576:
+                    pending += data
+                    lines = ()
+                    if b"\n" in data:
+                        *lines, rest = bytes(pending).split(b"\n")
+                        pending = bytearray(rest)
+                    # A managed run ends with the server's whole report on one line. That passes
+                    # 1 MiB in a long test, so only the capture limit applies.
+                    if len(pending) > limit:
                         self.error = "Oversized engine event"
                         callback = None
                         continue

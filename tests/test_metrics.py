@@ -90,6 +90,47 @@ sys.stdout.buffer.write(data[45:])"""
     assert [p["role"] for p in updates[2:]] == ["sender", "receiver"]
 
 
+def test_repeated_last_interval_keeps_iperf3s_own_reason():
+    stream = Stream("upload")
+    data = fixture("tcp-forward")
+
+    def feed(event, value):
+        return stream.feed(json.dumps({"event": event, "data": value}))
+
+    feed("start", data["start"])
+    last = {"sum": {"start": 0, "end": 1, "seconds": 1, "bytes": 1_000_000, "sender": True}}
+    assert len(feed("interval", last)) == 1
+    # iPerf3 prints it again when the server stops, just before it says why.
+    assert feed("interval", last) == []
+    with pytest.raises(ValueError, match="server has terminated"):
+        feed("error", "the server has terminated")
+    assert len(stream.intervals) == 1
+    for start, end in ((0, 2), (0.5, 1), (0.5, 1.5)):
+        stream = Stream("upload")
+        feed("start", data["start"])
+        feed("interval", last)
+        changed = {"sum": {**last["sum"], "start": start, "end": end, "seconds": end - start}}
+        with pytest.raises(ValueError, match="Overlapping"):
+            feed("interval", changed)
+
+
+def test_two_way_file_without_iperf3s_flag():
+    """iPerf3 3.11 and 3.12 name the second direction but don't say the test was two-way."""
+    events = [json.loads(s) for s in (FIXTURES / "bidir.ndjson").read_text().splitlines()]
+    data = {
+        "start": events[0]["data"],
+        "intervals": [e["data"] for e in events[1:-1]],
+        "end": events[-1]["data"],
+    }
+    del data["start"]["test_start"]["bidir"]
+    result = parse(data)
+    assert result["direction"] == "bidir"
+    assert [(s["direction"], s["mbps"]) for s in result["summaries"]] == [
+        ("upload", 80),
+        ("download", 90),
+    ]
+
+
 def test_mixed_boundary_stays_a_gap():
     data = fixture("tcp-forward")
     data["start"]["test_start"]["omit"] = 1

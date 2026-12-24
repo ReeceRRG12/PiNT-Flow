@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from flow import latency, network, runner, safety
+from flow import exchange, latency, network, runner, safety
 from flow.engine import Engine
 from flow.model import Plan
 
@@ -355,6 +355,33 @@ def test_finished_result_survives_a_failed_closing_check(monkeypatch, live_engin
     assert checks.call_count == 3 and record["outcome"] == "partial"
     assert record["summaries"][0]["mbps"] == 100 and len(record["intervals"]) == 1
     assert any("unavailable" in w or "Path changed" in w for w in record["warnings"])
+
+
+@pytest.mark.parametrize(
+    ("failures", "outcome", "looks"),
+    [((), "completed", 3), ((2,), "completed", 4), ((3,), "completed", 4)]
+    + [((2, 3), "invalid", 3), ((3, 4), "partial", 4), ((1,), "invalid", 1)],
+)
+def test_one_slow_look_at_the_route_does_not_end_a_test(
+    monkeypatch, live_engine, failures, outcome, looks
+):
+    path = network.native_path(PEER, 5201, WIFI)
+    lost = ValueError("Cannot verify the route through the selected interface.")
+    checks = Mock(side_effect=[lost if i in failures else path for i in range(1, 6)])
+    monkeypatch.setattr(runner, "inspect_path", checks)
+    record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event())
+    assert (record["outcome"], checks.call_count) == (outcome, looks), record["warnings"]
+
+
+def test_clock_set_back_during_a_test_keeps_the_result(monkeypatch, live_engine):
+    path = network.native_path(PEER, 5201, WIFI)
+    monkeypatch.setattr(runner, "inspect_path", lambda *_: path)
+    monkeypatch.setattr(runner, "utc", lambda: "2000-01-01T00:00:00+00:00")
+    record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event())
+    assert record["outcome"] == "completed" and record["summaries"]
+    assert record["ended"] is None and record["started"] > "2026"
+    record.pop("raw", None)
+    exchange.validate(record)
 
 
 def test_roam_only_warns_and_the_name_is_looked_up_once(monkeypatch, live_engine):

@@ -156,9 +156,17 @@ def _kind(name: str, wifi: dict, ports: dict) -> str:
         or "vpn" in lower
     ):
         return "VPN / tunnel"
-    if re.match(r"eth|ethernet|en[poxs]", lower) or "ethernet" in ports.get(name, "").lower():
+    port = ports.get(name, "").lower()
+    if re.match(r"eth|ethernet|en[dpoxs]", lower) or "ethernet" in port:
         return "Ethernet"
-    if re.match(r"bridge|docker|veth|vmenet|vethernet|br-", lower):
+    # A Mac names a USB adapter after its chip or maker, such as AX88179B.
+    if (
+        port
+        and lower.startswith("en")
+        and not re.search("thunderbolt|iphone|ipad|bluetooth", port)
+    ):
+        return "Ethernet"
+    if re.match(r"bridge|docker|veth|vmenet|vethernet|br-|br\d", lower):
         return "Virtual / bridge"
     return "Unknown"
 
@@ -183,9 +191,19 @@ def _index(name: str) -> int | None:
     return None
 
 
+def _addresses() -> dict[str, list]:
+    """Addresses by adapter. Linux lists one added as eth0:1 under that label, not eth0."""
+    found: dict[str, list] = {}
+    for name, rows in psutil.net_if_addrs().items():
+        if sys.platform.startswith("linux"):
+            name = name.partition(":")[0]
+        found.setdefault(name, []).extend(rows)
+    return found
+
+
 def interfaces() -> list[dict]:
     stats = psutil.net_if_stats()
-    addresses = psutil.net_if_addrs()
+    addresses = _addresses()
     ports, wifi = {}, {}
     if sys.platform == "darwin":
         listing = _output("/usr/sbin/networksetup", "-listallhardwareports")
@@ -257,7 +275,7 @@ def assigned_device(bind: str) -> str:
     stats = psutil.net_if_stats()
     owners = [
         name
-        for name, rows in psutil.net_if_addrs().items()
+        for name, rows in _addresses().items()
         if name in stats
         and stats[name].isup
         and any(
@@ -358,7 +376,7 @@ def _check_endpoints(source: str, destination: str) -> None:
     if peer.is_loopback:
         return
     family = socket.AF_INET if peer.version == 4 else socket.AF_INET6
-    for name, rows in psutil.net_if_addrs().items():
+    for name, rows in _addresses().items():
         for row in rows:
             if row.family != family:
                 continue
@@ -639,6 +657,8 @@ def path_warnings(
             warnings.append(f"Socket {field} differs from the predicted route.")
     if current:
         for key in ("interface", "source", "destination", "mtu", "speed_mbps"):
+            if key == "speed_mbps" and None in (current.get(key), expected.get(key)):
+                continue  # The system didn't say in time, which isn't a change.
             if current.get(key) != expected.get(key):
                 warnings.append(f"Route changed during test ({key}).")
         before, after = (p.get("wifi", {}).get("bssid") for p in (expected, current))

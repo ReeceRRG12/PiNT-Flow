@@ -99,7 +99,7 @@ class Stream:
         self.end: dict | None = None
         self._server = False
         self._omit = 0
-        self._last: dict[tuple[str, bool], float] = {}
+        self._last: dict[tuple[str, bool], tuple[float, float]] = {}
         self._peer: dict | None = None
         self._error = ""
 
@@ -142,9 +142,12 @@ class Stream:
                     continue
                 raise ValueError("Inconsistent iPerf3 interval boundaries.")
             key = (side, omitted)
-            if key in self._last and self._last[key] - start > 0.00001:
-                raise ValueError("Overlapping or repeated iPerf3 intervals.")
-            self._last[key] = end
+            last = self._last.get(key)
+            if last and max(abs(last[0] - start), abs(last[1] - end)) <= 0.00001:
+                continue  # iPerf3 prints its last interval again if the server stops.
+            if last and last[1] - start > 0.00001:
+                raise ValueError("Overlapping iPerf3 intervals.")
+            self._last[key] = start, end
             sender = _flag(raw, "sender", (side == "upload") != self._server)
             row = _metric(raw, side, "sender" if sender else "receiver", self.protocol)
             if sender and self.protocol == "TCP":
@@ -272,6 +275,10 @@ def parse(data: dict, direction: str = "") -> dict:
     _object(data, "report")
     if data.get("error"):
         raise ValueError(str(data["error"])[:500])
+    end = data.get("end")
+    if not direction and isinstance(end, dict) and "sum_received_bidir_reverse" in end:
+        # iPerf3 3.11 and 3.12 name the second direction but don't set the flag.
+        direction = "bidir"
     stream = Stream(direction)
     stream._begin(_object(data.get("start"), "start"))
     stream._read_intervals(data.get("intervals", []))

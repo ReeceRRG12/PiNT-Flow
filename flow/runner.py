@@ -189,7 +189,15 @@ def run(
         check()
         # Follow the address in use. Looking the name up again could fail or pick another one.
         host = expected["destination"] if expected else plan.host
-        data = {**inspect_path(host, plan.port, plan.bind), "host": plan.host}
+        try:
+            data = inspect_path(host, plan.port, plan.bind)
+        except ValueError:
+            if not expected:
+                raise
+            # One slow system command can look like a lost route, so look once more.
+            check()
+            data = inspect_path(host, plan.port, plan.bind)
+        data = {**data, "host": plan.host}
         if approved_ip and data["destination"] != approved_ip:
             raise ValueError("Destination no longer matches local approval.")
         verify_device(data["source"], data["interface"])
@@ -423,7 +431,9 @@ def run(
             record["warnings"] += record["latency"]["warnings"]
         if not engine.supports("--json-stream"):
             unload(record)
-        record.update(ended=utc(), elapsed=elapsed())
+        ended = utc()
+        # The computer's clock may have been set back during the test.
+        record.update(ended=ended if ended >= record["started"] else None, elapsed=elapsed())
         if cancel.is_set():
             record["outcome"] = "cancelled"
     return record

@@ -1,3 +1,4 @@
+import io
 import os
 import socket
 import sys
@@ -89,6 +90,24 @@ def test_missing_wrong(tmp_path, monkeypatch, live_io):
         file.chmod(0o700)
         with pytest.raises(ValueError, match="iPerf2"):
             discover(str(file))
+
+
+def test_only_an_endless_line_is_refused():
+    lines = []
+    process = Managed(["fixture"])
+    # A managed run ends with the server's whole report on one line.
+    report = b"x" * (3 << 20)
+    process._read(
+        io.BytesIO(b"first\r\n" + report + b"\nlast"), process._out, 16 << 20, lines.append
+    )
+    assert [len(line) for line in lines] == [5, 3 << 20, 4]
+    assert not process.error and not process.truncated
+    del lines[:]
+    process._read(
+        io.BytesIO(b"first\n" + b"x" * 300_000 + b"\nlast"), bytearray(), 200_000, lines.append
+    )
+    assert lines == ["first"] and process.truncated
+    assert process.error == "Oversized engine event"
 
 
 def test_process(live_io):

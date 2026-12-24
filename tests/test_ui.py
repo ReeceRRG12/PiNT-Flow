@@ -802,6 +802,63 @@ def test_server_page_gives_the_udp_limit_on_windows_only(tmp_path, monkeypatch):
         w.close()
 
 
+def test_server_page_says_when_a_server_will_not_stop(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    running = [True]
+
+    def stop():
+        if running.pop():
+            running.append(False)
+            raise RuntimeError("Native server shutdown has not been confirmed.")
+
+    try:
+        wait_for(app, lambda: w.server.scan is None)
+        page = w.server
+        status = dict(engine="Fixture", limits=[], state="Testing", elapsed=1)
+        page.server = SimpleNamespace(
+            stop=stop, status=lambda: {**status, "running": bool(running)}
+        )
+        page.task = Future()
+        page.task.set_result(None)
+        page.stop.setEnabled(True)
+        page.timer.start(20)
+        page.stop.click()
+        assert not page.stop.isEnabled()
+        wait_for(app, page.stop.isEnabled)
+        assert "may still be running" in w.statusBar().currentMessage()
+        assert page.state.text() == "Stopping"
+        page.stop.click()
+        wait_for(app, lambda: page.task is None)
+        assert page.state.text() == "Stopped" and not page.stop.isEnabled()
+    finally:
+        w.close()
+
+
+def test_speed_test_server_must_outlast_the_test(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    try:
+        wait_for(app, lambda: w.server.scan is None)
+        page = w.server
+        assert page.speed_test and page.lifetime.minimum() == 21
+        page.transport.setCurrentIndex(1)
+        page.lifetime.setValue(5)
+        assert page.lifetime.value() == 5
+        page.transport.setCurrentIndex(0)
+        assert page.lifetime.value() == 21
+        page.transport.setCurrentIndex(2)
+        assert page.lifetime.minimum() == 1
+    finally:
+        w.close()
+
+
 def test_history_shows_multi_gigabit_rates_in_full(tmp_path, monkeypatch):
     from pathlib import Path
     from uuid import uuid4

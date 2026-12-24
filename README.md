@@ -36,7 +36,7 @@ Use matching builds of Flow and the client with **LAN speed test**. The older **
 
 **Advertise via mDNS** is on by default. While a native LAN server waits for a client, it publishes its name, selected IPv4 address, TCP port and test settings on that interface. Clients with discovery support can browse [`_pint-flow._tcp.local.`](docs/integration/README.md#mdns-discovery) and select the server. You can still enter its IPv4 address if discovery is unavailable. Clear the checkbox before starting to keep the server out of discovery.
 
-Any reachable client can use the one test slot on TCP 5202. TLS encrypts the traffic without verifying the peer's identity. The server accepts one connection and closes after the test. The default lifetime is 120 seconds including the transfer. You can set **Lifetime** up to 3600 seconds (one hour). Restart the server for each test.
+Any reachable client can use the one test slot on TCP 5202. TLS encrypts the traffic without verifying the peer's identity. The server accepts one connection and closes after the test. The default lifetime is 120 seconds including the transfer. You can set **Lifetime** from 21 to 3600 seconds (one hour). Restart the server for each test.
 
 For a light connectivity check, choose **Limited test** on both ends. It defaults to 1 Mbps for two seconds each way. The server and client must agree on the mode. If they differ, the client reports that the server closed the connection and asks you to check both ends.
 

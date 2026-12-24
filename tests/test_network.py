@@ -149,6 +149,61 @@ def test_route_changes_and_observed_endpoints():
         assert any(item in msg for msg in warnings)
 
 
+def test_unknown_speed_is_not_a_route_change():
+    before = {"interface": "en5", "source": "192.0.2.50", "destination": "192.0.2.51"}
+
+    def changed(old, new):
+        return n.path_warnings(
+            {**before, "speed_mbps": old},
+            before["source"],
+            before["destination"],
+            {**before, "speed_mbps": new},
+        )
+
+    assert not changed(1000, None) and not changed(None, 1000) and not changed(1000, 1000)
+    assert changed(1000, 100) == ["Route changed during test (speed_mbps)."]
+
+
+@pytest.mark.parametrize(
+    ("name", "port", "kind"),
+    [
+        ("end0", "", "Ethernet"),
+        ("enp3s0", "", "Ethernet"),
+        ("en4", "Ethernet Adapter (en4)", "Ethernet"),
+        ("en5", "USB 10/100/1000 LAN", "Ethernet"),
+        ("en7", "AX88179B", "Ethernet"),
+        ("en0", "Wi-Fi", "Wi-Fi"),
+        ("en0", "", "Unknown"),
+        ("en1", "Thunderbolt 1", "Unknown"),
+        ("en9", "iPhone USB", "Unknown"),
+        ("bridge0", "Thunderbolt Bridge", "Virtual / bridge"),
+        ("br0", "", "Virtual / bridge"),
+        ("utun4", "", "VPN / tunnel"),
+    ],
+)
+def test_adapter_types(name, port, kind):
+    assert n._kind(name, {}, {name: port} if port else {}) == kind
+
+
+def test_linux_labelled_address_belongs_to_its_adapter(monkeypatch):
+    def row(address):
+        return SimpleNamespace(family=socket.AF_INET, address=address, netmask="255.255.255.0")
+
+    # Linux gives an address added as eth0:1 under that label. No adapter has that name.
+    rows = {"eth0": [row("192.0.2.50")], "eth0:1": [row("192.0.2.60")]}
+    stat = SimpleNamespace(isup=True, speed=1000, mtu=1500)
+    monkeypatch.setattr(n.sys, "platform", "linux")
+    monkeypatch.setattr(n.psutil, "net_if_addrs", lambda: rows)
+    monkeypatch.setattr(n.psutil, "net_if_stats", lambda: {"eth0": stat})
+    monkeypatch.setattr(n, "_index", {"eth0": 2}.get)
+    assert n.assigned_device("192.0.2.60") == n.assigned_device("192.0.2.50") == "eth0"
+    (adapter,) = n.interfaces()
+    assert adapter["name"] == "eth0" and adapter["up"]
+    assert adapter["addresses"] == ["192.0.2.50", "192.0.2.60"]
+    with pytest.raises(ValueError, match="this computer"):
+        n._check_endpoints("192.0.2.50", "192.0.2.60")
+
+
 def test_link_local_normalisation(monkeypatch):
     monkeypatch.setattr(socket, "if_indextoname", lambda _: "wlan0")
     monkeypatch.setattr(socket, "if_nametoindex", lambda _: 4)

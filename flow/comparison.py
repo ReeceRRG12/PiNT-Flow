@@ -101,6 +101,10 @@ def compare(baseline: dict, selected: dict) -> dict:
     changes = {
         k: (a.get(k), b.get(k)) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)
     }
+    # Not knowing isn't a change. Flow tests on a Mac didn't save either of these before 0.6.3.
+    for key, unknown in (("path kind", "Unknown"), ("path speed_mbps", None)):
+        if unknown in changes.get(key, ()):
+            del changes[key]
     reasons = list(_reasons(baseline, selected))
     left, right = summarise(baseline), summarise(selected)
     rows = []

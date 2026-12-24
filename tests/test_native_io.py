@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import os
 import socket
 import ssl
 import struct
@@ -116,6 +117,7 @@ def test_pending_connection_never_moves_to_measurement(transport, monkeypatch, r
         assert result["outcome"] == "cancelled"
     else:
         check_failure(result)
+        assert (f"No answer from {HOST}" in result["warnings"][-1]) == (reason == "delay")
     context.wrap_socket.assert_not_called()
     sock.connect_ex.assert_called_once()
     sock.__exit__.assert_called_once()
@@ -271,6 +273,11 @@ def test_listener_lifetime_limits():
     for invalid in (0, 3601, True, 1.5):
         with pytest.raises(ValueError, match="lifetime"):
             native.NativeServer(SOURCE, seconds=invalid)
+    # A LAN speed test takes 20 seconds, so it could never finish in less.
+    assert native.NativeServer(SOURCE, seconds=20).seconds == 20
+    assert native.NativeServer(SOURCE, seconds=21, speed_test=True).seconds == 21
+    with pytest.raises(ValueError, match="takes 20 seconds"):
+        native.NativeServer(SOURCE, seconds=20, speed_test=True)
 
 
 @pytest.mark.parametrize("seconds", [1, 3600])
@@ -409,8 +416,105 @@ def test_refusal_is_not_reported_as_permission_failure(transport):
     result = native.run_ip(PLAN, threading.Event())
     check_failure(result)
     assert "Local Network" not in result["warnings"][-1]
-    assert str(errno.ECONNREFUSED) in result["warnings"][-1]
+    assert f"Nothing is listening at {HOST} on port 5202." in result["warnings"][-1]
     context.wrap_socket.assert_not_called()
+
+
+@pytest.mark.parametrize("system", ["darwin", "linux", "win32"])
+def test_failed_connections_say_what_to_check(transport, monkeypatch, system):
+    sock, _, _ = transport
+    monkeypatch.setattr(io.sys, "platform", system)
+    monkeypatch.setattr(io.ctypes, "FormatError", lambda n: f"System {n}", raising=False)
+
+    def said(error):
+        sock.connect_ex.return_value = error
+        return native.run_ip(PLAN, threading.Event())["warnings"][-1]
+
+    silent, unreachable = said(errno.ETIMEDOUT), said(errno.EHOSTUNREACH)
+    assert f"No answer from {HOST} on port 5202. Check that the server is running" in silent
+    assert f"Cannot reach {HOST}." in unreachable
+    assert (
+        ("Local Network" in silent) == ("Local Network" in unreachable) == (system == "darwin")
+    )
+    # os.strerror doesn't know Windows socket errors and says "Unknown error".
+    other = errno.ENOBUFS
+    assert (f"System {other}" if system == "win32" else os.strerror(other)) in said(other)
+
+
+@pytest.fixture
+def stuck(transport):
+    """A peer that keeps one TLS read busy, so nothing between reads can end the session."""
+    _, _, tls = transport
+    reading, closed = threading.Event(), threading.Event()
+
+    def read():
+        reading.set()
+        assert closed.wait(4), "The connection was left open."
+        raise ssl.SSLError("Connection closed")
+
+    def shutdown(sock, how):
+        assert sock is tls and how == socket.SHUT_RDWR
+        closed.set()
+
+    tls.do_handshake.side_effect = read
+    socket.socket.shutdown.side_effect = shutdown
+    yield reading
+    assert not any(t.name == "PiNT Flow time limit" for t in threading.enumerate())
+
+
+@pytest.mark.parametrize("ending", ["cancel", "deadline"])
+def test_server_cannot_hold_a_client(stuck, ending):
+    cancel = threading.Event()
+    if ending == "cancel":
+        threading.Thread(target=lambda: stuck.wait(2) and cancel.set(), daemon=True).start()
+    result = native.run_ip(replace(PLAN, timeout=1), cancel)
+    if ending == "cancel":
+        assert result["outcome"] == "cancelled"
+    else:
+        check_failure(result)
+        assert result["warnings"][-1] == "Session deadline reached."
+    assert result["elapsed"] < 3
+
+
+@pytest.mark.parametrize("ending", ["stop", "lifetime"])
+def test_client_cannot_hold_a_server(transport, stuck, monkeypatch, ending):
+    listener, _, _ = transport
+    monkeypatch.setattr(io, "_peer", Mock())
+    monkeypatch.setattr(io.select, "select", lambda *_: ([listener], [], []))
+    listener.accept.return_value = MagicMock(), (HOST, 39000)
+    server = native.NativeServer(SOURCE, seconds=60 if ending == "stop" else 1)
+    server.start()
+    assert stuck.wait(1)
+    if ending == "stop":
+        server.stop()
+    else:
+        server._thread.join(3)
+    status = server.status()
+    if ending == "stop":
+        assert status["state"] == "Stopped" and not status["error"]
+    else:
+        assert status["state"] == "Expired" and status["error"] == "Server lifetime ended."
+
+
+def test_finished_run_names_its_adapter(transport, monkeypatch):
+    """A Mac has to ask the system what en0 is, which is too slow to do before a test."""
+    _, _, tls = transport
+    network.native_path.return_value["kind"] = "Unknown"
+    report = protocol.Report(2_000_000, (125_000, 125_000), 0, 0)
+    monkeypatch.setattr(protocol, "request", Mock())
+    monkeypatch.setattr(protocol, "transmit", lambda *_, **__: report)
+    tls.recv.return_value = b"F"
+    tls.send.side_effect = len
+    rows = [dict(name="en0", kind="Ethernet", speed_mbps=1000), dict(name="en1", kind="Wi-Fi")]
+    monkeypatch.setattr(network, "interfaces", Mock(return_value=rows))
+    result = native.run_ip(PLAN, threading.Event())
+    assert result["outcome"] == "completed", result["warnings"]
+    assert result["path"]["kind"] == "Ethernet" and result["path"]["speed_mbps"] == 1000
+    assert not any(t.name == "PiNT Flow time limit" for t in threading.enumerate())
+    network.native_path.return_value.update(kind="Unknown")
+    network.interfaces.side_effect = RuntimeError("Not available")
+    result = native.run_ip(PLAN, threading.Event())
+    assert result["outcome"] == "completed" and result["path"]["kind"] == "Unknown"
 
 
 def test_missing_ready_does_not_claim_measurement(transport):

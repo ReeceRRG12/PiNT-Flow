@@ -45,7 +45,7 @@ class ServerPage(QWidget):
         super().__init__()
         self.owner = window
         self.pool = ThreadPoolExecutor(max_workers=2)
-        self.task = self.scan = self.server = None
+        self.task = self.scan = self.server = self.ending = None
         self.cancel = Event()
         self.addresses = []
         self.adapters = []
@@ -181,6 +181,7 @@ class ServerPage(QWidget):
     def _switch(self):
         use_native = self.is_native
         self.native_limits.setVisible(use_native and not self.speed_test)
+        self.lifetime.setMinimum(native.MIN_SPEED_LIFETIME if self.speed_test else 1)
         if use_native and self._was_native:
             self._preview()
             return
@@ -406,7 +407,7 @@ class ServerPage(QWidget):
         self.state.setText("Stopping")
         self.cancel.set()
         if self.server:
-            self.pool.submit(self.server.stop)
+            self.ending = self.pool.submit(self.server.stop)
 
     def _poll(self):
         if self.scan and self.scan.done() and not self.task:
@@ -446,8 +447,12 @@ class ServerPage(QWidget):
                 details += f"\nmDNS unavailable. Enter {status['bind']} on the client."
             self.detail.setText(f"{status['engine']}   ·   {details}")
             self.detail.show()
+            if self.ending and self.ending.done() and (failure := self.ending.exception()):
+                self.ending = None
+                self.owner.notice(f"The server may still be running. {failure}")
+                self.stop.setEnabled(True)
         else:
-            self.task = self.server = None
+            self.task = self.server = self.ending = None
             self.stop.setEnabled(False)
             self.setup.setEnabled(True)
             self.detail.hide()

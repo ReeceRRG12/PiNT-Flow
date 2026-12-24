@@ -44,7 +44,7 @@ def check_namespace(side):
 def advertise():
     from flow.native import NativeServer
 
-    server = NativeServer(ADDRESSES["advert"], PORT, seconds=10, speed_test=True)
+    server = NativeServer(ADDRESSES["advert"], PORT, seconds=30, speed_test=True)
     server.start()
     try:
         advertised = False

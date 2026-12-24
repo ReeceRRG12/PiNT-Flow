@@ -11,12 +11,20 @@ from . import native_io as io
 from . import native_protocol as protocol
 from . import network
 from .model import Plan, new_run, utc
-from .native_io import DEFAULT_LIFETIME, MAX_LIFETIME, NAME, PORT, NativeServer
+from .native_io import (
+    DEFAULT_LIFETIME,
+    MAX_LIFETIME,
+    MIN_SPEED_LIFETIME,
+    NAME,
+    PORT,
+    NativeServer,
+)
 from .safety import require_live
 
 __all__ = [
     "DEFAULT_LIFETIME",
     "MAX_LIFETIME",
+    "MIN_SPEED_LIFETIME",
     "NAME",
     "PORT",
     "NativeServer",
@@ -234,7 +242,20 @@ def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
         )
         if cancel.is_set():
             record["outcome"] = "cancelled"
+        if record["summaries"] and record["path"].get("kind") == "Unknown":
+            _name_adapter(record["path"])
     return record
+
+
+def _name_adapter(path):
+    """Fill in the adapter's type once the test is over. A Mac runs a system command for it."""
+    try:
+        rows = network.interfaces()
+    except Exception:  # noqa: BLE001 - A finished result matters more than this label.
+        return
+    for row in rows:
+        if row["name"] == path["interface"]:
+            path.update(kind=row["kind"], speed_mbps=row["speed_mbps"])
 
 
 def run_ip(plan, cancel, emit=lambda *_: None, *, endpoint_id=None):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import ipaddress
 import os
@@ -24,6 +25,8 @@ PORT = 5202
 NAME = "PiNT Flow TCP/1"
 DEFAULT_LIFETIME = 120
 MAX_LIFETIME = 3600
+# A shorter one ends before the two directions of a LAN speed test can.
+MIN_SPEED_LIFETIME = 2 * protocol.SPEED_SECONDS + 1
 
 
 def validate_address(address):
@@ -65,6 +68,36 @@ def _ready(sock, writing, guard, deadline):
     return bool(reads or writes or errors)
 
 
+def _reason(error):
+    # Windows uses its own socket codes, which os.strerror calls "Unknown error".
+    return ctypes.FormatError(error) if sys.platform == "win32" else os.strerror(error)
+
+
+def _explain(exc, host, port):
+    """Say what to check. A Windows PC usually ignores a closed port, so silence is common."""
+    place = f"{host} on port {port}"
+    mac_lan = sys.platform == "darwin" and not ipaddress.ip_address(host).is_loopback
+    if isinstance(exc, ConnectionRefusedError):
+        return (
+            f"Nothing is listening at {place}. A Flow server closes after each test, so "
+            "start it again."
+        )
+    if isinstance(exc, TimeoutError):
+        text = (
+            f"No answer from {place}. Check that the server is running, its address and "
+            "port, and its firewall."
+        )
+    elif exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
+        text = f"Cannot reach {host}. Check its address and the selected interface."
+    elif mac_lan and isinstance(exc, PermissionError):
+        text = f"macOS blocked the connection to {host}."
+    else:
+        return ""
+    if mac_lan:
+        text += " Also check Flow's Local Network permission in System Settings."
+    return text
+
+
 def _connect(sock, target, guard, deadline):
     guard.check(deadline, force=True)
     error = sock.connect_ex(target)
@@ -73,7 +106,7 @@ def _connect(sock, target, guard, deadline):
             pass
         error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     if error:
-        raise OSError(error, os.strerror(error))
+        raise OSError(error, _reason(error))
     guard.check(deadline, force=True)
 
 
@@ -83,6 +116,37 @@ def _peer(sock, source, destination, device, port, *, server=False):
         raise ValueError("The connected endpoints differ from the approved path.")
     network.verify_native_scope(sock, device, source)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+@contextmanager
+def _on_time(sock, guard):
+    """End a session on time even if its peer never lets TLS stop reading.
+
+    OpenSSL handles some records without handing back control. A peer that keeps sending them
+    would otherwise outlast Stop, Cancel and every limit that is checked between reads.
+    """
+    done = threading.Event()
+
+    def watch():
+        late = 0
+        while not done.wait(0.25):
+            late = late + 1 if guard.overdue() else 0
+            # The session normally ends itself well before this.
+            if late == 3:
+                try:
+                    # SSLSocket's own shutdown would also drop the TLS state while it is in use.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+
+    thread = threading.Thread(target=watch, name="PiNT Flow time limit", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
 
 
 def _wire(sock, guard):
@@ -100,22 +164,14 @@ def connect(plan, path, guard, deadline):
         try:
             _connect(sock, (plan.host, plan.port), guard, deadline)
         except OSError as exc:
-            if sys.platform == "darwin" and not ipaddress.ip_address(plan.host).is_loopback:
-                if exc.errno in (errno.EPERM, errno.EACCES):
-                    reason = "Access denied."
-                elif isinstance(exc, TimeoutError):
-                    reason = "Connection timed out."
-                elif exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
-                    reason = "No route to the peer."
-                else:
-                    raise
-                raise ValueError(
-                    f"{reason} {exc} Check Local Network permission in System Settings, "
-                    "the selected interface and the server. No automatic retry."
-                ) from exc
+            if text := _explain(exc, plan.host, plan.port):
+                raise ConnectionError(text) from exc
             raise
         _peer(sock, plan.bind, plan.host, path["interface"], plan.port)
-        with client_context().wrap_socket(sock, do_handshake_on_connect=False) as tls:
+        with (
+            client_context().wrap_socket(sock, do_handshake_on_connect=False) as tls,
+            _on_time(tls, guard),
+        ):
             yield _wire(tls, guard)
 
 
@@ -145,6 +201,11 @@ class NativeServer:
             if max_duration is not None or max_rate_mbps is not None:
                 raise ValueError("Use Limited test to set a duration or rate.")
             self._limits = protocol.Terms("sequential", protocol.SPEED_SECONDS, 0)
+            if seconds < MIN_SPEED_LIFETIME:
+                raise ValueError(
+                    f"A LAN speed test takes {MIN_SPEED_LIFETIME - 1} seconds. "
+                    "Choose a longer server lifetime."
+                )
         else:
             self._limits = protocol.Terms(
                 "sequential",
@@ -228,9 +289,12 @@ class NativeServer:
                 guard.check(deadline, force=True)
                 network.native_path(client, self.port, self.bind)
                 _peer(connection, self.bind, client, device, self.port, server=True)
-                with context.wrap_socket(
-                    connection, server_side=True, do_handshake_on_connect=False
-                ) as tls:
+                with (
+                    context.wrap_socket(
+                        connection, server_side=True, do_handshake_on_connect=False
+                    ) as tls,
+                    _on_time(tls, guard),
+                ):
                     wire = _wire(tls, guard)
                     wire.perform(tls.do_handshake, deadline)
                     protocol.serve(

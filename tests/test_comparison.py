@@ -104,6 +104,21 @@ def test_roam_is_a_changed_condition():
     assert result["rows"][0]["delta"] == 10
 
 
+def test_an_unknown_adapter_type_is_not_a_change():
+    def on(**path):
+        return {**_run(20), "path": {"interface": "en0", **path}}
+
+    before = on(kind="Unknown", speed_mbps=None)
+    for path in (dict(kind="Wi-Fi", speed_mbps=None), dict(kind="Ethernet", speed_mbps=1000)):
+        assert not compare(before, on(**path))["changes"]
+        assert not compare(on(**path), before)["changes"]
+    wired = on(kind="Ethernet", speed_mbps=1000)
+    assert set(compare(wired, on(kind="Ethernet", speed_mbps=100))["changes"]) == {
+        "path speed_mbps"
+    }
+    assert set(compare(wired, on(kind="Wi-Fi", speed_mbps=None))["changes"]) == {"path kind"}
+
+
 def test_redacted_copy_still_shows_a_roam():
     example = Path(__file__).parents[1] / "docs/integration/examples/simulated-client-a.json"
     steady = json.loads(example.read_text())
