@@ -32,7 +32,7 @@ class Store:
         self.path.touch(mode=0o600, exist_ok=True)
         if os.name != "nt":
             self.path.chmod(0o600)
-        with self.db() as db:
+        with self.db(write=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > 2:
                 raise ValueError("Archive is from a newer application version.")
@@ -57,12 +57,13 @@ class Store:
             ).fetchone()[0]
 
     @contextmanager
-    def db(self):
+    def db(self, write=False):
         try:
             db = sqlite3.connect(self.path, timeout=3)
             try:
                 db.execute("PRAGMA secure_delete=ON")
-                db.execute("BEGIN")
+                # SQLite only waits for another writer if this lock comes before any read.
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db
                 db.commit()
             finally:
@@ -124,7 +125,7 @@ class Store:
         body = encode({k: v for k, v in r.items() if k != "raw"})
         raw = encode(r["raw"]) if r.get("raw") else None
         summary = self.summary(r)
-        with self.db() as db:
+        with self.db(write=True) as db:
             usage = db.execute(
                 "SELECT coalesce(sum(length(cast(body as blob))+length(cast(summary as blob))),0) FROM runs"
             ).fetchone()[0]
@@ -135,11 +136,11 @@ class Store:
         return r["id"]
 
     def delete(self, id):
-        with self.db() as db:
+        with self.db(write=True) as db:
             db.execute("DELETE FROM runs WHERE id=?", (id,))
 
     def retention(self, count=None):
-        with self.db() as db:
+        with self.db(write=count is not None) as db:
             if count is not None:
                 if type(count) is not int or not 0 <= count <= 50:
                     raise ValueError("Choose 0 to 50 captures.")
@@ -170,7 +171,7 @@ class Store:
         plan.validate()
         if not 1 <= len(name.strip()) <= 64:
             raise ValueError("Use a profile name of 1 to 64 characters.")
-        with self.db() as db:
+        with self.db(write=True) as db:
             db.execute(
                 "INSERT OR REPLACE INTO profiles VALUES (?,?)",
                 (name.strip(), encode(asdict(plan))),

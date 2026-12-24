@@ -340,7 +340,9 @@ class ControllerPage(QWidget):
             i >= 0 and peers[i]["state"] == "Pending" and bool(peers[i].get("code"))
         )
         self.recover.setEnabled(
-            i >= 0 and peers[i]["role"] == "client" and peers[i]["state"] == "Ready"
+            i >= 0
+            and peers[i]["role"] == "client"
+            and (peers[i]["state"] == "Ready" or peers[i]["id"] in self.controller.unsaved)
         )
         self.revoke.setEnabled(i >= 0)
         if i >= 0:

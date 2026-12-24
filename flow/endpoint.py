@@ -15,6 +15,8 @@ from .server import Server
 from .transport import join
 
 PROTOCOL = "network.control/1"
+# The controller calls each device in turn and can wait several seconds for every silent one.
+SILENCE = 30
 FIELDS = (
     "host",
     "port",
@@ -125,7 +127,7 @@ class Endpoint:
                 if left <= 0:
                     break
                 try:
-                    msg = self.channel.receive(timeout=min(left, 12))
+                    msg = self.channel.receive(timeout=min(left, SILENCE))
                 except TimeoutError:
                     break
                 try:

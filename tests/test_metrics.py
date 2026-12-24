@@ -116,6 +116,29 @@ def test_udp_loss_receiver_only():
     assert parse(data)["summaries"][0]["role"] == "sender"
 
 
+def test_late_packet_leaves_loss_unavailable():
+    # A packet overtaken at a report boundary gives losses of 1 and then -1. None was lost.
+    data = fixture("udp")
+    data["start"]["test_start"]["reverse"] = 1
+    row = data["intervals"][0]["sum"]
+    row.update(sender=False, packets=100, jitter_ms=0.1)
+    late = {**row, "start": row["end"], "end": row["end"] + row["seconds"]}
+    row.update(lost_packets=1, lost_percent=1)
+    late.update(lost_packets=-1, lost_percent=-1)
+    data["intervals"].append({"sum": late})
+    first, second = parse(data)["intervals"]
+    assert first["lost_packets"] == 1 and first["loss_percent"] == 1
+    assert "lost_packets" not in second and "loss_percent" not in second
+    assert second["packets"] == 100 and second["jitter_ms"] == 0.1
+    assert parse(data)["summaries"][0]["lost_packets"] == 20
+    # After a warm-up, even the total can come out below zero.
+    data["end"]["sum_received"].update(lost_packets=-1, lost_percent=-0.1)
+    result = parse(data)
+    assert "lost_packets" not in result["summaries"][0]
+    assert result["summaries"][0]["mbps"] == 7.84
+    assert any("loss is unavailable" in w for w in result["warnings"])
+
+
 def test_partial_and_error():
     events = (FIXTURES / "truncated.ndjson").read_text().splitlines()
     for last in ("", events[-1], '{"event":"error","data":"connection lost"}'):
@@ -147,6 +170,9 @@ def test_partial_and_error():
         ("lost_percent", 120),
         ("jitter_ms", -1),
         ("lost_packets", 1001),
+        ("lost_packets", "-1"),
+        ("lost_packets", float("-inf")),
+        ("packets", -1),
     ],
 )
 def test_invalid_metric(key, value):

@@ -60,7 +60,7 @@ For a stock client on Windows, use **Automatic route**. On macOS and Linux, an e
 
 Existing records stay in the local archive under `~/.network-measurements` or the directory selected by `FLOW_HOME`. Back up the archive before removing an installation. Choose the original engine in Client before reusing settings. Start a fresh server for each native test. Files cannot start a test.
 
-With Python 3.11 or later and the [base dependencies installed](docs/headless.md#offline-installation-from-source), these commands run without opening the desktop or contacting a peer.
+With Python 3.11 or later and the [base dependencies installed](docs/headless.md#offline-installation-from-source), these commands run without opening the desktop or contacting a peer. On Windows, use Python 3.13 or later. Earlier versions have a coarse clock that can make native tests fail or read low.
 
 ```sh
 python -m flow.cli --json version

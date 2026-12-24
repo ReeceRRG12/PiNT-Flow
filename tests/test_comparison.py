@@ -1,6 +1,11 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from flow.comparison import compare, summarise
+from flow.exchange import redacted
+from flow.network import ROAMED
 
 
 def _run(*rates, **changes):
@@ -68,6 +73,43 @@ def test_real_windows_and_provenance():
         assert compare(_run(4), rec)["rows"][0]["delta"] is None
     for changes in [{"source": "simulated"}, {"outcome": "partial"}, {"outcome": "cancelled"}]:
         assert compare(_run(3), {**_run(2), **changes})["rows"][0]["delta"] is None
+
+
+def test_native_window_includes_draining_the_link():
+    def native(seconds, rate, engine="PiNT Flow TCP/1", cap=0):
+        rec = _run(rate, duration=10)
+        rec["engine"] = engine
+        rec["config"]["rate"] = cap
+        rec["summaries"][0]["seconds"] = seconds
+        return rec
+
+    # A real LAN download took 10.113 s. A slow link can need up to 13 s.
+    assert compare(native(10.02, 900), native(10.113, 909))["rows"][0]["delta"] == 9
+    result = compare(native(9.9, 900), native(13, 909))
+    assert result["rows"][0]["delta"] == 9
+    assert result["changes"] == {"late finish": (False, True)}
+    assert not compare(native(10.02, 900), native(10.9, 909))["changes"]
+    for seconds, cap in ((9.8, 0), (13.2, 0), (None, 0), (9.8, 1)):
+        row = compare(native(10, 900, cap=cap), native(seconds, 909, cap=cap))["rows"][0]
+        assert row["delta"] is None and row["reason"] == "Incompatible measured windows"
+    stock = [native(s, 900, "iperf 3.22.2") for s in (10.02, 10.113)]
+    assert compare(*stock)["rows"][0]["reason"] == "Incompatible measured windows"
+
+
+def test_roam_is_a_changed_condition():
+    steady, roamed = _run(20), {**_run(30), "warnings": [ROAMED]}
+    assert not compare(steady, _run(30))["changes"]
+    result = compare(steady, roamed)
+    assert result["changes"] == {"Wi-Fi roam": (False, True)}
+    assert result["rows"][0]["delta"] == 10
+
+
+def test_redacted_copy_still_shows_a_roam():
+    example = Path(__file__).parents[1] / "docs/integration/examples/simulated-client-a.json"
+    steady = json.loads(example.read_text())
+    copy = redacted({**steady, "warnings": [ROAMED, "Adapter en0 at 192.0.2.50"]})
+    assert copy["warnings"] == [ROAMED] and "warnings" not in redacted(steady)
+    assert compare(redacted(steady), copy)["changes"]["Wi-Fi roam"] == (False, True)
 
 
 def test_history_offline_inspect_compare_replay_and_export(tmp_path, monkeypatch):

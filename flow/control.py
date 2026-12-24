@@ -10,6 +10,7 @@ from .aggregate import aggregate
 from .endpoint import FIELDS, PROTOCOL, limits, uid
 from .endpoint import Endpoint as Endpoint
 from .exchange import reject_invitations, validate
+from .network import ROAMED
 from .transport import Gate
 
 
@@ -84,6 +85,7 @@ class Controller:
         self.closed = threading.Event()
         self.stop = threading.Event()
         self.records = {}
+        self.unsaved = {}
         self.expires = time.monotonic() + ttl
         self.status = "Listening"
         self.report = {}
@@ -155,6 +157,12 @@ class Controller:
         limits(plan, len(client_ids))
         # Every client record carries these notes and would be refused after the test.
         reject_invitations(notes)
+        left, needed = self.expires - time.monotonic(), plan.estimate + 25
+        if left < needed:
+            raise ValueError(
+                f"This session ends in {max(0, int(left))} s and the test needs about {needed:g} s. "
+                "Close the session and create a new one."
+            )
         with self.lock:
             servers = [
                 p
@@ -183,6 +191,7 @@ class Controller:
         )
         self.notes = notes[:256]
         self.records = {}
+        self.unsaved = {}
         self.report = {}
         self.stop.clear()
         self.status = "Preparing"
@@ -325,19 +334,44 @@ class Controller:
         if p.id in self.records:
             if self.records[p.id]["id"] != r["id"]:
                 raise ValueError("Conflicting run")
-            return
-        r["notes"] = self.notes
-        if p.id != self.store.endpoint:
-            self.store.save(r)
-        self.records[p.id] = r
+            if p.id in self.unsaved:
+                self._save(p, self.records[p.id])
+        else:
+            if any(other["id"] == r["id"] for other in self.records.values()):
+                raise ValueError("Conflicting run")
+            r["notes"] = self.notes
+            self._save(p, r)
+            if ROAMED in r.get("warnings", []):
+                # Its access point label no longer covers the whole test.
+                self.warnings.append(f"{p.info['name']}: {ROAMED}")
+            self.records[p.id] = r
         p.info["state"] = {"completed": "Completed", "cancelled": "Stopped"}.get(
             r["outcome"], "Failed"
         )
 
+    def _save(self, p, r):
+        """Store a sound result. A failure keeps it in the group, and Recover tries again."""
+        lost = any(w.startswith("Local archive unavailable") for w in r.get("warnings", []))
+        if p.id == self.store.endpoint and not lost:
+            return  # This computer is also the client, so its result is already here.
+        note = self.unsaved.pop(p.id, None)
+        if note in self.warnings:
+            self.warnings.remove(note)
+        try:
+            self.store.save(r)
+        except (ValueError, OSError) as exc:
+            self.unsaved[p.id] = (
+                f"The result from {p.info['name']} was not saved in this History"
+                f"{' or on that client' if lost else ''}. "
+                f"Select it and use Recover last group to try again. {exc}"
+            )
+            self.warnings.append(self.unsaved[p.id])
+
     def _report(self):
         ids = [p.id for p in self.clients]
         try:
-            result = aggregate(list(self.records.values()), ids)
+            names = {p.id: p.info["name"] for p in self.clients}
+            result = aggregate(list(self.records.values()), ids, names=names)
         except ValueError as exc:
             self.warnings.append(f"Cannot align group. {exc}")
             result = {

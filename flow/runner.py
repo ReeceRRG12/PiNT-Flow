@@ -4,10 +4,17 @@ import json
 import time
 from datetime import datetime, timedelta
 
-from .latency import Probe
+from .latency import Probe, statistics
 from .metrics import Stream, parse
 from .model import new_run, utc
-from .network import inspect_path, path_warnings, stock_device, verify_device
+from .network import (
+    ROAMED,
+    inspect_path,
+    path_warnings,
+    restore_scope,
+    stock_device,
+    verify_device,
+)
 from .process import Managed
 from .safety import require_live
 
@@ -100,6 +107,31 @@ class Cancelled(Exception):
     pass
 
 
+def unload(record):
+    """Take back the load phase of any test that gave no result, because it may never have run.
+
+    Without live output, the phase has to begin at launch, before iPerf3 has connected.
+    """
+    samples = record.get("latency", {}).get("samples", [])
+    for leg in record["legs"]:
+        measured = any(
+            row["repetition"] == leg["repetition"]
+            and leg["direction"] in (row["direction"], "bidir")
+            for row in record["intervals"]
+        )
+        if measured or "end" not in leg:
+            continue
+        for rows, at, name in ((record["phases"], "at", "name"), (samples, "time", "phase")):
+            for row in rows:
+                if leg["start"] <= row[at] <= leg["end"] and row[name] in (
+                    "warm-up",
+                    "measured",
+                ):
+                    row[name] = "setup"
+    if samples:
+        record["latency"]["stats"] = statistics(samples)
+
+
 def run(
     plan,
     engine,
@@ -143,12 +175,19 @@ def run(
 
     def route(expected=None):
         check()
-        data = inspect_path(plan.host, plan.port, plan.bind)
+        # Follow the address in use. Looking the name up again could fail or pick another one.
+        host = expected["destination"] if expected else plan.host
+        data = {**inspect_path(host, plan.port, plan.bind), "host": plan.host}
         if approved_ip and data["destination"] != approved_ip:
             raise ValueError("Destination no longer matches local approval.")
         verify_device(data["source"], data["interface"])
         if expected:
             changes = path_warnings(expected, data["source"], data["destination"], data)
+            if ROAMED in changes:
+                # The adapter and address are the same, so the test can carry on.
+                changes.remove(ROAMED)
+                if ROAMED not in record["warnings"]:
+                    record["warnings"].append(ROAMED)
             if changes:
                 raise ValueError("Path changed. " + " ".join(changes))
         check()
@@ -199,7 +238,9 @@ def run(
                 raise ValueError("iPerf3 did not confirm the connection endpoints.")
             for peer in connections:
                 if not isinstance(peer, dict) or path_warnings(
-                    path, peer.get("local_host", ""), peer.get("remote_host", "")
+                    path,
+                    restore_scope(peer.get("local_host", ""), path["source"]),
+                    restore_scope(peer.get("remote_host", ""), path["destination"]),
                 ):
                     raise ValueError("iPerf3 connection does not match the selected path.")
 
@@ -224,6 +265,9 @@ def run(
         next_path = entry["start"] + 5
         deadline = entry["start"] + plan.duration + plan.warmup + plan.timeout + 4
         try:
+            if not stream:
+                # Nothing arrives until the end, so load can only be timed from launch.
+                phase("warm-up" if plan.warmup else "measured")
             while proc.poll() is None:
                 check()
                 if proc.error:
@@ -288,13 +332,13 @@ def run(
         if not data["summaries"]:
             raise ValueError("No final summary")
         entry["observed"] = record["observed"] = data["observed"]
-        route(path)
         record["warnings"] += list(dict.fromkeys(data["warnings"]))
         for item in data["summaries"]:
             r = {**item, "repetition": rep}
             record["summaries"].append(r)
             emit("summary", r)
-        check()
+        # The measurement is finished, so keep it whatever this last check finds.
+        route(path)
 
     try:
         plan.validate()
@@ -324,6 +368,10 @@ def run(
                 )
                 p.start(start, lambda: phase_name, lambda d: emit("sample", d))
                 probe = p
+                if not engine.supports("--json-stream"):
+                    record["warnings"].append(
+                        "This iPerf3 has no live output. Loaded latency is timed from its launch."
+                    )
             except (ValueError, OSError, RuntimeError) as exc:
                 record["warnings"].append(f"Latency unavailable. {exc}")
         for rep in range(1, plan.repetitions + 1):
@@ -349,6 +397,8 @@ def run(
         if probe:
             record["latency"] = probe.stop()
             record["warnings"] += record["latency"]["warnings"]
+        if not engine.supports("--json-stream"):
+            unload(record)
         record.update(ended=utc(), elapsed=elapsed())
         if cancel.is_set():
             record["outcome"] = "cancelled"

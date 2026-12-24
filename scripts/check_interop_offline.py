@@ -22,6 +22,7 @@ def check_files(beacon, desktop, tmp):
     from network import flow_exchange, flow_native
 
     from flow import exchange
+    from flow.network import ROAMED
     from flow.simulation import simulate
 
     schema = (ROOT / "docs/integration/run-v1.schema.json").read_bytes()
@@ -55,7 +56,7 @@ def check_files(beacon, desktop, tmp):
             "intervals": [],
             "summaries": [],
         },
-        "redacted": exchange.redacted(sample),
+        "redacted": exchange.redacted({**sample, "warnings": [ROAMED]}),
         "stock": exchange.load(FIXTURES / "v1/tcp-forward.json"),
     }
     source, dest = tmp / "run.json", tmp / "desktop.json"

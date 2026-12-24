@@ -21,6 +21,7 @@ from .brand import NAME
 from .latency import statistics
 from .metrics import parse
 from .model import Plan
+from .network import ROAMED
 
 _LIMIT = 16 << 20
 _IDS = ("id", "experiment_id", "endpoint_id", "profile_revision", "group_id")
@@ -421,6 +422,9 @@ def redacted(r: dict) -> dict:
         summaries=[_select(row, _FIELDS) for row in r["summaries"]],
         intervals=[_select(row, _FIELDS + _BOUNDARIES) for row in r["intervals"]],
     )
+    if ROAMED in r.get("warnings", []):
+        # Fixed text. Without it, a comparison could not show that the client had roamed.
+        result["warnings"] = [ROAMED]
     if "latency" in r:
         samples = [
             _select(item, ("phase", "rtt_ms", "time", "interval_s", "status"))

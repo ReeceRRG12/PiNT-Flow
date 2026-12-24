@@ -3,9 +3,26 @@
 from math import isclose, isfinite
 from statistics import median
 
+from .native_protocol import window_fits
+from .network import ROAMED
+
 
 def _number(value):
     return type(value) in (float, int) and 0 <= value <= 1e15 and isfinite(value)
+
+
+def _native(record):
+    return str(record.get("engine", "")).startswith("PiNT Flow TCP/")
+
+
+def _window(seconds, record):
+    config = record["config"]
+    if not _number(seconds) or seconds <= 0:
+        return False
+    if _native(record):
+        # This range includes draining the link after the last write.
+        return window_fits(seconds, config["duration"])
+    return isclose(config["duration"], seconds, abs_tol=0.05, rel_tol=0.01)
 
 
 def summarise(record: dict) -> dict:
@@ -38,9 +55,7 @@ def _reasons(a, b):
         yield "Only completed tests can be compared."
     if (a.get("source") == "simulated") != (b.get("source") == "simulated"):
         yield "Simulation and measured data cannot be compared."
-    if a.get("engine") != b.get("engine") and any(
-        str(r.get("engine", "")).startswith("PiNT Flow TCP/") for r in (a, b)
-    ):
+    if a.get("engine") != b.get("engine") and any(_native(r) for r in (a, b)):
         yield "The native measurement engines or protocols differ."
     left, right = a.get("config") or {}, b.get("config") or {}
     for key in ("protocol", "direction", "duration", "warmup"):
@@ -67,11 +82,18 @@ def _conditions(r):
         fields["path " + key] = (r.get("path") or {}).get(key)
     for key in ("source", "destination"):
         fields["observed " + key] = (r.get("observed") or {}).get(key)
+    fields["Wi-Fi roam"] = ROAMED in (r.get("warnings") or [])
+    # Waiting for the last data lowers a native rate, although the settings are the same.
+    planned = fields.get("duration")
+    fields["late finish"] = _native(r) and any(
+        _number(s.get("seconds")) and _number(planned) and s["seconds"] > planned + 1
+        for s in r.get("summaries") or []
+    )
     return fields
 
 
 def compare(baseline: dict, selected: dict) -> dict:
-    """Allow timer jitter of 50 ms or 1% against the same planned window.
+    """Allow iPerf3 timer jitter of 50 ms or 1% against the same planned window.
 
     Never pool the two records, opposite directions, or sender and receiver values.
     """
@@ -90,14 +112,11 @@ def compare(baseline: dict, selected: dict) -> dict:
             reason = "Missing measurement"
         elif not reasons:
             duration = a.get("duration")
-            seconds = old["seconds"] + new["seconds"]
+            runs = ((baseline, old), (selected, new))
             if (
                 not _number(duration)
                 or duration == 0
-                or not all(
-                    _number(s) and s > 0 and isclose(duration, s, abs_tol=0.05, rel_tol=0.01)
-                    for s in seconds
-                )
+                or not all(_window(s, run) for run, row in runs for s in row["seconds"])
             ):
                 reason = "Incompatible measured windows"
             else:

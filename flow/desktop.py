@@ -4,12 +4,14 @@ import re
 import socket
 import sys
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -39,10 +41,25 @@ from .update_ui import AboutPage
 from .widgets import button, label, mark, panel, row, spin, theme
 
 
+class _PageScroll(QObject):
+    """Scrolling moves the page. It never changes a setting that is under the pointer."""
+
+    def eventFilter(self, _, event):
+        if event.type() != QEvent.Wheel:
+            return False
+        # Ignored but handled, so Qt offers the same movement to the page behind.
+        event.ignore()
+        return True
+
+
 def scroll_page(widget):
     page = QScrollArea()
     page.setWidgetResizable(True)
     page.setWidget(widget)
+    scroll = _PageScroll(page)
+    for kind in (QComboBox, QAbstractSpinBox):
+        for box in widget.findChildren(kind):
+            box.installEventFilter(scroll)
     return page
 
 

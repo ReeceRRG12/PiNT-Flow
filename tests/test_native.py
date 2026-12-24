@@ -72,6 +72,45 @@ def test_offline_mode_covers_low_level_entry_points(monkeypatch):
     assert listener.status()["state"] == "Idle" and "invite" not in listener.status()
 
 
+def test_offline_setting_fails_safe(monkeypatch):
+    import sys
+
+    from flow import safety
+
+    # A packaged app ignores the checkout's own hold, which leaves only the setting.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    for value in ("1", "1 ", " 1", '"1"', "01", "true", "YES", "on", "offline"):
+        monkeypatch.setenv("PINT_FLOW_OFFLINE", value)
+        assert safety._offline(), value
+    for value in ("", " ", "0", "0 ", "false", "No", "OFF"):
+        monkeypatch.setenv("PINT_FLOW_OFFLINE", value)
+        assert not safety._offline(), value
+    monkeypatch.delenv("PINT_FLOW_OFFLINE")
+    assert not safety._offline()
+
+
+def test_late_start_or_finish_is_explained():
+    from flow import native_protocol as protocol
+    from flow.model import new_run
+
+    terms = protocol.Terms("sequential", 10, 0)
+    plan = native.speed_plan(bind="192.0.2.50", host="192.0.2.51")
+    usual = len(new_run(plan, native.NAME, simulated=True)["warnings"])
+    for micros, late, says in (
+        (10_113_000, 0.05, None),
+        (10_300_000, 1.9, "up to 1.9 s late, so its rate could read up to 18% high"),
+        (12_800_000, 0, "arrived 2.8 s after the test ended"),
+    ):
+        record = {**new_run(plan, native.NAME, simulated=True), "observed": {}}
+        report = protocol.Report(micros, (protocol.SPEED_CHUNK,) * 10, 0, 0, late)
+        native._append(record, "upload", report, terms, 0, lambda *_: None)
+        added = record["warnings"][usual:]
+        assert len(added) == bool(says) and (not says or says in added[0])
+        assert record["summaries"][0]["seconds"] == micros / 1e6
+        assert sum(i["seconds"] for i in record["intervals"]) == pytest.approx(micros / 1e6)
+        assert all(i["seconds"] > 0 for i in record["intervals"])
+
+
 def test_clock_and_legacy_results_cannot_be_mixed():
     from flow.comparison import compare
     from flow.native_io import rate_bps

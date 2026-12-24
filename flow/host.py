@@ -10,6 +10,7 @@ from getpass import getpass
 from .endpoint import Endpoint
 from .engine import discover
 from .model import Plan
+from .process import stop_signals
 from .storage import Store
 
 
@@ -88,7 +89,7 @@ def serve(a, control, emit):
         ep.connect(a.controller, a.control_port, ticket)
         del ticket
         print("Compare approval code on controller", ep.code, file=sys.stderr, flush=True)
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in stop_signals():
             signal.signal(sig, lambda *_: done.set())
         previous = ""
         while not done.is_set() and not ep.closed.is_set():

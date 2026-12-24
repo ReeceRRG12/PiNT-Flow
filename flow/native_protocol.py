@@ -23,6 +23,9 @@ SPEED_CHUNK = 16 * 1024 - _LENGTH.size  # One length and payload fit a TLS recor
 _DIRECTIONS = ("upload", "download", "sequential")
 TICKS = 100
 POLL = 0.1
+# Seconds after the planned end for data already sent to arrive. This covers a short stall
+# and the queue on a slow link.
+DRAIN = 3
 
 
 class Cancelled(Exception):
@@ -240,6 +243,8 @@ class Report:
     counts: tuple[int, ...]
     origin: float
     uncertainty: float
+    # Most that the receiver's clock could have started after the sender's, unseen.
+    late: float = 0
 
 
 def _report_format(terms):
@@ -247,12 +252,17 @@ def _report_format(terms):
     return struct.Struct("!I" + counter * terms.duration)
 
 
+def window_fits(seconds, duration):
+    """Whether a receiver's measured time is plausible for the planned duration."""
+    return duration - 0.1 <= seconds <= duration + DRAIN
+
+
 def _check_report(terms, micros, counts, sent):
     if (
         sent <= 0
         or (not terms.speed_test and sent > terms.budget)
         or sum(counts) != sent
-        or not (terms.duration - 0.1) * 1e6 <= micros <= (terms.duration + 1) * 1e6
+        or not window_fits(micros / 1e6, terms.duration)
     ):
         raise ValueError("Invalid receiver totals or timing.")
     if terms.speed_test:
@@ -283,20 +293,20 @@ def transmit(wire, terms, *, on_start=None):
         # before every new write. Only the current frame can finish after the cutoff.
         frame = _LENGTH.pack(SPEED_CHUNK) + bytes(SPEED_CHUNK)
         sent = 0
-        while wire.send(frame, end + POLL, start_before=end):
+        while wire.send(frame, end + DRAIN, start_before=end):
             sent += SPEED_CHUNK
     else:
         sent = _send_limited(wire, terms, start, end)
-    wire.send(_LENGTH.pack(0), end + 1)
+    wire.send(_LENGTH.pack(0), end + DRAIN)
     fmt = _report_format(terms)
-    micros, *counts = fmt.unpack(wire.read(fmt.size, end + 2))
+    micros, *counts = fmt.unpack(wire.read(fmt.size, end + DRAIN + 1))
     _check_report(terms, micros, counts, sent)
     # Receiver start lies between sending S and receiving the report less its duration.
     slack = guard.now() - start - micros / 1e6
     if slack < -0.005:
         raise ValueError("Receiver time exceeds the local measurement window.")
-    uncertainty = max(slack, 0) / 2
-    return Report(micros, tuple(counts), start + uncertainty, uncertainty)
+    slack = max(slack, 0)
+    return Report(micros, tuple(counts), start + slack / 2, slack / 2, slack)
 
 
 def _send_limited(wire, terms, start, end):
@@ -304,21 +314,21 @@ def _send_limited(wire, terms, start, end):
     guard = wire.guard
     payload = bytes(terms.chunk)
     sent = slot = 0
+    limit = end + DRAIN
     with frame_timer(guard) as sleep:
         while slot < terms.duration * TICKS:
-            guard.pause_until(start + slot / TICKS, end + 1, sleep)
+            guard.pause_until(start + slot / TICKS, limit, sleep)
             now = guard.now()
             slot = max(slot, int((now - start) * TICKS))
             if slot >= terms.duration * TICKS:
                 break
             amount = ((slot + 1) * terms.bps // (8 * TICKS)) - (slot * terms.bps // (8 * TICKS))
-            # Give an in-flight write up to one poll interval to finish near the cutoff.
             frame = _LENGTH.pack(amount) + payload[:amount]
-            if not wire.send(frame, max(end, now + POLL), start_before=end):
+            if not wire.send(frame, limit, start_before=end):
                 break
             sent += amount
             slot += 1
-        guard.pause_until(end, end + 1, sleep)
+        guard.pause_until(end, limit, sleep)
     return sent
 
 
@@ -326,16 +336,19 @@ def receive(wire, terms, *, on_start=None):
     guard = wire.guard
     setup = guard.now() + 2
     guard.check(setup, force=True)
+    ready = guard.now()  # The sender waits for R, so it cannot start before this.
     wire.send(b"R", setup)
     wire.expect(b"S", setup)
     start = guard.now()
-    deadline = start + terms.duration + 1
+    deadline = start + terms.duration + DRAIN
     if on_start:
         on_start()
-    counts = [0] * terms.duration
+    ticks = [0] * (terms.duration * TICKS)
     received = 0
-    burst = 5 * terms.chunk
-    allowance, last = burst, start
+    # Start with 50 ms of credit and any wait for S. After that or a later pause, up to half
+    # a second of data can catch up.
+    allowance, last = 5 * terms.chunk, ready
+    ceiling = TICKS // 2 * terms.chunk
     frame_count = 0
     while True:
         (size,) = _LENGTH.unpack(wire.read(_LENGTH.size, deadline))
@@ -352,18 +365,25 @@ def receive(wire, terms, *, on_start=None):
         wire.read(size, deadline)
         now = guard.now()
         if not terms.speed_test:
-            allowance = min(burst, allowance + (now - last) * terms.bps / 8) - size
+            allowance = min(ceiling, allowance + (now - last) * terms.bps / 8) - size
             if allowance < 0:
                 raise ValueError(
                     "Receiver observed a burst beyond the pacing limit. Check queueing and host scheduling."
                 )
             last = now
         received += size
-        counts[min(int(now - start), terms.duration - 1)] += size
-    micros = round((guard.now() - start) * 1e6)
+        ticks[min(int((now - start) * TICKS), len(ticks) - 1)] += size
+    elapsed = guard.now() - start
+    # The sender runs for the full duration, so a shorter time here means that S was held up.
+    # Count that wait like any other. Data that queued behind S would read high without it.
+    held = min(max(terms.duration - elapsed, 0), start - ready)
+    micros = round((elapsed + held) * 1e6)
+    counts = [0] * terms.duration
+    for tick, size in enumerate(ticks):
+        counts[min(int(tick / TICKS + held), terms.duration - 1)] += size
     _check_report(terms, micros, counts, received)
     wire.send(_report_format(terms).pack(micros, *counts), deadline)
-    return Report(micros, tuple(counts), start, 0)
+    return Report(micros, tuple(counts), start - held, 0, start - ready - held)
 
 
 def serve(wire, endpoints, max_bps, max_duration, deadline, *, on_approved=None):

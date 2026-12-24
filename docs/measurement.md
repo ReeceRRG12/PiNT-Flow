@@ -6,11 +6,11 @@ Read the **engine**, **source**, **outcome** and **direction** together. A recei
 
 A native test uses one TCP connection and TLS 1.3. **LAN speed test** measures the payload rate the receiver achieves over ten seconds of upload followed by ten seconds of download. It has no target Mbps. It can occupy the available path. The result depends on the current LAN, both machines and this single TCP stream.
 
-**Limited test** starts at 1 Mbps for two seconds each way. A result near the cap only shows that the chosen load was delivered. The sender skips missed pacing slots. A burst beyond the allowance can stop a limited test.
+**Limited test** starts at 1 Mbps for two seconds each way. A result near the cap only shows that the chosen load was delivered. The sender skips missed pacing slots. The receiver allows for pauses of up to about 0.4 seconds. A longer pause, or a peer sending too fast, can stop a limited test.
 
 * Both tests exclude TCP and TLS overhead.
 
-* The receiver records application bytes in one-second windows using a monotonic clock. The final window includes the tail of the transfer. Flow displays the intervals after the leg is verified. Upload timing uses the remote receiver’s report with an estimated start uncertainty. Download timing is local.
+* The receiver records application bytes in one-second windows using a monotonic clock. The final window includes the tail of the transfer, which can add up to three seconds on a slow link. Flow displays the intervals after the leg is verified. Upload timing uses the remote receiver’s report with an estimated start uncertainty. Download timing is local.
 * A partial result can contain a completed direction. Check the warnings and leave missing directions unavailable. A cancelled or failed run cannot establish a successful transfer.
 
 **Run simulation** uses fixed settings and in-memory endpoints. Check for `source` set to `simulated` even when the example is interrupted. A loopback run uses real sockets on the same host. Neither measures the physical network. See the [native protocol and limits](native.md).
@@ -21,7 +21,7 @@ Select **iPerf3** to use the [stock profiles](profiles.md). The original Quick T
 
 The requested rate applies to one client in each direction. Flow divides integer bits per second by the number of parallel streams and rounds down per stream. Four streams at 20 Mbps request 5 Mbps each. Simultaneous testing requests double the configured rate across both directions. UDP requires a positive finite rate. Uncapped TCP can saturate the path and requires confirmation.
 
-Stock rates are pacing requests. At short durations the TCP write size can noticeably affect the measured average. DSCP treatment, reverse marking and fragmentation require separate evidence. TCP retransmissions and wireless retries are distinct.
+Stock rates are pacing requests. At short durations the TCP write size can noticeably affect the measured average. DSCP treatment, reverse marking and fragmentation require separate evidence. TCP retransmissions and wireless retries are distinct. A UDP packet that arrives late or twice can make iPerf3 report a negative loss for an interval. Flow leaves loss out for that interval, and group loss is then unavailable.
 
 The local monotonic clock sets elapsed time and phase boundaries. UTC anchors allow later correlation. A leg has a connection deadline, optional omitted warm-up and a measured window. A repetition includes any idle and recovery probes. Cooldown separates repetitions. The estimate excludes connection and scheduling overhead.
 
@@ -29,4 +29,4 @@ Use one direction’s SUM once. The engine’s receiver summary takes priority. 
 
 ## Comparing results
 
-Keep native, iPerf3 and simulated measurements separate. Check that the endpoints, settings and path match before interpreting a difference. A source preview does not establish end-to-end reachability. Sampled interface checks can miss a brief change or roam. Missing Wi-Fi information stays unknown. An interval with no measurement stays blank.
+Keep native, iPerf3 and simulated measurements separate. Check that the endpoints, settings and path match before interpreting a difference. A source preview does not establish end-to-end reachability. An iPerf3 test stops if its adapter, address or route changes. A Wi-Fi roam only adds a warning, where the system reports the access point. Sampled interface checks can miss a brief change or roam. Missing Wi-Fi information stays unknown. An interval with no measurement stays blank.

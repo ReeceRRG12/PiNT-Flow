@@ -11,7 +11,9 @@ NOTICE = (
 
 
 def _offline():
-    if os.environ.get("PINT_FLOW_OFFLINE") == "1":
+    # Windows can keep a trailing space or quotes. Only a clear "no" leaves Flow live.
+    value = os.environ.get("PINT_FLOW_OFFLINE", "").strip().casefold()
+    if value not in ("", "0", "false", "no", "off"):
         return True
     # A local hold stays in the source checkout. It never travels inside a package.
     if getattr(sys, "frozen", False):

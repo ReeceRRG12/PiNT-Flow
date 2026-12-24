@@ -4,6 +4,9 @@ from collections import defaultdict, deque
 from datetime import datetime
 
 from .exchange import validate
+from .network import ROAMED
+
+USABLE = ("completed", "partial")
 
 
 def penalty(shared, separate) -> float | None:
@@ -46,7 +49,7 @@ def matrix(warmup=10, duration=120, repetitions=5) -> list[dict]:
 def _rows(r, direction, tolerance):
     clock = r["clock"]
     uncertainty = clock["uncertainty_ms"]
-    if r["outcome"] not in ("completed", "partial") or r["source"] not in ("live", "simulated"):
+    if r["outcome"] not in USABLE or r["source"] not in ("live", "simulated"):
         return []
     if (
         uncertainty is None
@@ -87,11 +90,45 @@ def _rows(r, direction, tolerance):
     return rows
 
 
-def _direction(records, expected, direction, tolerance):
+def _timing(records, direction, tolerance, names):
+    """Say how much of the limit each client's clock and engine timing takes up."""
+    parts = []
+    for k, r in records.items():
+        if r["outcome"] not in USABLE:
+            continue
+        clock = r["clock"]["uncertainty_ms"]
+        engine = [
+            0 if r["source"] == "simulated" else row.get("timing_uncertainty_ms")
+            for row in r["intervals"]
+            if row["direction"] == direction
+            and row["role"] == "receiver"
+            and not row["omitted"]
+        ]
+        known = clock is not None and engine and None not in engine
+        value = f"{clock + max(engine):.1f} ms" if known else "unknown"
+        parts.append(f"{names[k]} {value}")
+    if not parts:
+        return ""
+    return (
+        f" Timing uncertainty: {', '.join(parts)}. For any two clients, both figures plus the "
+        f"gap between their starts must fit in {tolerance:g} ms."
+    )
+
+
+def _direction(records, expected, direction, tolerance, names):
     queues = {
         k: deque(rows) for k, r in records.items() if (rows := _rows(r, direction, tolerance))
     }
     excluded = sorted(set(expected) - queues.keys())
+    ended = "".join(
+        f" {names[k]}'s run ended as {r['outcome']}."
+        for k, r in records.items()
+        if r["outcome"] not in USABLE
+    )
+    timing = _timing(records, direction, tolerance, names)
+    # Timing is only to blame if a run that finished was left out.
+    late = any(k in records and records[k]["outcome"] in USABLE for k in excluded)
+    why = ended + (timing if late else "")
     result = dict(
         mbps=None,
         ap_mbps={},
@@ -102,7 +139,7 @@ def _direction(records, expected, direction, tolerance):
         overlap_s=0,
         excluded_s=None,
         loss_percent=None,
-        reason="Need at least two clients with clocked receiver intervals.",
+        reason="Need at least two clients with clocked receiver intervals." + why,
     )
     if len(queues) < 2:
         return result
@@ -154,7 +191,9 @@ def _direction(records, expected, direction, tolerance):
                 lost += row["lost_packets"]
     result["excluded_s"] = max(0, span - elapsed)
     if not matched:
-        result["reason"] = "No matching receiver boundaries within clock tolerance."
+        result["reason"] = (
+            "No receiver readings line up closely enough to combine." + ended + timing
+        )
         return result
     rates = {k: 8 * n / elapsed / 1e6 for k, n in totals.items()}
     groups = defaultdict(float)
@@ -174,12 +213,18 @@ def _direction(records, expected, direction, tolerance):
         overlap_s=elapsed,
         matched=matched,
         loss_percent=100 * lost / packets if counts and packets else None,
-        reason="Subset or partial coverage. Check exclusions." if partial else "",
+        reason="Subset or partial coverage. Check exclusions." + why if partial else "",
     )
     return result
 
 
-def aggregate(records: list[dict], expected: list[str], tolerance_ms: float = 25) -> dict:
+def aggregate(
+    records: list[dict],
+    expected: list[str],
+    tolerance_ms: float = 25,
+    names: dict[str, str] | None = None,
+) -> dict:
+    """Combine receiver goodput. Optional names by participant ID make the reasons readable."""
     if len(set(expected)) != len(expected) or not 0 <= tolerance_ms <= 100:
         raise ValueError("Check participant IDs and clock tolerance (0 to 100 ms).")
     unique = {}
@@ -201,13 +246,14 @@ def aggregate(records: list[dict], expected: list[str], tolerance_ms: float = 25
         directions.update(i["direction"] for i in r["summaries"] + r["intervals"])
     if len(groups) > 1:
         raise ValueError("Mixed provenance, experiment, group or protocol.")
+    names = {k: (names or {}).get(k) or k[:8] for k in expected}
     return dict(
         expected=expected,
         missing=sorted(set(expected) - unique.keys()),
         tolerance_ms=tolerance_ms,
         latency={k: r.get("latency", {}).get("stats") for k, r in unique.items()},
         directions={
-            d: _direction(unique, expected, d, tolerance_ms) for d in sorted(directions)
+            d: _direction(unique, expected, d, tolerance_ms, names) for d in sorted(directions)
         },
     )
 
@@ -226,6 +272,13 @@ def compare_groups(shared, separate):
             or shared["group_id"] == separate["group_id"]
         ):
             raise ValueError("Different conditions or duplicate evidence.")
+        # A client that roamed may have left the channel this pair is meant to compare.
+        warnings = [
+            f"Repeat the {name} group. {note}"
+            for name, g in (("shared", shared), ("separate", separate))
+            for note in g.get("warnings") or []
+            if ROAMED in note
+        ]
         result = {}
         for key, a in shared["directions"].items():
             if key not in ("upload", "download"):
@@ -233,13 +286,14 @@ def compare_groups(shared, separate):
             b = separate["directions"].get(key, {})
             result[key] = (
                 None
-                if a.get("partial", True) or b.get("partial", True)
+                if warnings or a.get("partial", True) or b.get("partial", True)
                 else penalty(a.get("mbps"), b.get("mbps"))
             )
         return {
             "schema": "network.penalty/1",
             "source": shared["source"],
             "penalty_percent": result,
+            "warnings": warnings,
         }
     except (AttributeError, TypeError, KeyError) as e:
         raise ValueError("Malformed group evidence.") from e

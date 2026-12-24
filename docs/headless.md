@@ -30,7 +30,7 @@ pint-flow-host --json simulate
 * `simulate` runs a fixed example in memory. Success gives `source` and `outcome` both set to `simulated`. History stays unchanged.
 * `interfaces` lists local addresses and adapters. Keep identifying details private.
 
-Set `PINT_FLOW_OFFLINE=1` before launching Flow to block live sessions, loopback tests and iPerf3 execution. The same setting applies to desktop and CLI processes on macOS, Windows and Linux. Check that `doctor` reports `live` as `false` in that environment.
+Set `PINT_FLOW_OFFLINE=1` before launching Flow to block live sessions, loopback tests and iPerf3 execution. The same setting applies to desktop and CLI processes on macOS, Windows and Linux. Any value except an empty one, `0`, `false`, `no` or `off` keeps Flow offline. Check that `doctor` reports `live` as `false` in that environment.
 
 Source checkouts can also have a local offline restriction. Check the native doctor’s `notice` field before attempting live operation.
 
@@ -71,6 +71,8 @@ Use Ctrl+C in the foreground terminal or these commands in another shell under t
 pint-flow-host --json server status --instance bench
 pint-flow-host --json server stop --instance bench
 ```
+
+Closing the terminal or losing an SSH session also stops a server or `join`, along with any iPerf3 it started. Use `nohup` or the systemd example below to keep one running.
 
 Use the original instance name and runtime directory. The standard instance name is `default`. Control uses a private Unix socket under `XDG_RUNTIME_DIR` or a per-user directory in `/tmp`. An inactive result means the local endpoint did not answer. Check process ownership before acting on a remaining helper after abnormal exit.
 

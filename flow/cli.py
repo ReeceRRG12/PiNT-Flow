@@ -18,6 +18,7 @@ from .brand import NAME, VERSION
 from .engine import discover
 from .model import Plan
 from .network import interfaces
+from .process import stop_signals
 from .server import Server
 
 
@@ -165,10 +166,7 @@ def _request(path: Path, action: str) -> dict:
 @contextmanager
 def _cancellation():
     done = Event()
-    original = {
-        sig: signal.signal(sig, lambda *_: done.set())
-        for sig in (signal.SIGINT, signal.SIGTERM)
-    }
+    original = {sig: signal.signal(sig, lambda *_: done.set()) for sig in stop_signals()}
     try:
         yield done
     finally:

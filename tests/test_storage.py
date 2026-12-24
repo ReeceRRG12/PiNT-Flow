@@ -1,5 +1,6 @@
 import os
 import socket
+import sqlite3
 import threading
 from dataclasses import replace
 
@@ -56,6 +57,23 @@ def test_interrupted_write(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         store.save(record())
     assert not Store(tmp_path).list_runs()
+
+
+def test_overlapping_save_waits_instead_of_losing_the_run(tmp_path):
+    store, r = Store(tmp_path), record()
+    for operation in (lambda: store.save(r), lambda: Store(tmp_path)):
+        other = sqlite3.connect(store.path, check_same_thread=False)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            other.execute("UPDATE meta SET value='9' WHERE name='retain'")
+            # The other writer still holds the lock when this one starts.
+            finish = threading.Timer(0.2, other.commit)
+            finish.start()
+            operation()
+            finish.join()
+        finally:
+            other.close()
+    assert store.read(r["id"]) == r and store.retention() == 9
 
 
 def test_migration(tmp_path):

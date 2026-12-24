@@ -148,6 +148,7 @@ def theme(light):
     return f"""
     * {{color:{fg};font-size:14px;}}
     QMainWindow,QWidget#base,QStackedWidget,QScrollArea,QScrollArea>QWidget>QWidget {{background:{bg};border:0;}}
+    QDialog {{background:{bg};}}
     QFrame#side,QStatusBar {{background:{side};border-right:1px solid {border};}}
     QLabel {{background:transparent;}}
     QLabel#heading {{font-size:27px;font-weight:700;}}
@@ -175,6 +176,8 @@ def theme(light):
     QPushButton:disabled,QPushButton#primary:disabled {{background:{raised};color:{muted};border-color:{border};}}
     QAbstractItemView {{gridline-color:{border};alternate-background-color:{panel};}}
     QToolTip,QMenu,QComboBox QAbstractItemView {{background:{panel};color:{fg};}}
-    QCheckBox {{spacing:6px;}}
+    QCheckBox {{background:{panel};spacing:6px;}}
+    QCheckBox::indicator:unchecked {{background:{raised};border:1px solid {muted};}}
+    QCheckBox::indicator:unchecked:disabled {{border-color:{border};}}
     QPushButton:focus,QPushButton#primary:focus,QPushButton#nav:focus,QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QCheckBox:focus,QAbstractItemView:focus {{border:2px solid {accent};}}
     """

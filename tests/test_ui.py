@@ -6,7 +6,21 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QPushButton
+from PySide6.QtCore import QPoint, QPointF
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QStyle,
+    QStyleOptionButton,
+)
 
 from flow import client_ui, controller_ui, desktop, engine, native, server_ui
 from flow.desktop import Window
@@ -98,6 +112,128 @@ def test_desktop(tmp_path, monkeypatch):
         assert w.stock_engine() is None
         assert not client.is_native and not server.is_native
     finally:
+        w.close()
+
+
+def contrast(first, second):
+    def light(colour):
+        parts = (colour.redF(), colour.greenF(), colour.blueF())
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in parts]
+        return sum(v * k for v, k in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+    low, high = sorted((light(first), light(second)))
+    return (high + 0.05) / (low + 0.05)
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_popups_are_readable_when_the_computer_uses_the_other_theme(
+    tmp_path, monkeypatch, light
+):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    before = app.palette()
+
+    def strongest(widget, area):
+        image = widget.grab().toImage()
+        scale = image.devicePixelRatio()
+        spots = [
+            image.pixelColor(int(x * scale), int(y * scale))
+            for x in range(area.left(), area.right() + 1)
+            for y in range(area.top(), area.bottom() + 1)
+        ]
+        return max(contrast(spots[0], spot) for spot in spots)
+
+    app.setPalette(QPalette(QColor("#1E1E1E" if light else "#F0F0F0")))
+    w = Window()
+    try:
+        w.setStyleSheet(theme(light))
+        box = QMessageBox(QMessageBox.Question, "Remove run", "Remove this run?", parent=w)
+        box.show()
+        app.processEvents()
+        text = next(x for x in box.findChildren(QLabel) if x.text() == "Remove this run?")
+        # Compare colours, not drawn letters. A test computer may have no fonts.
+        behind = box.grab().toImage().pixelColor(1, 1)
+        assert contrast(text.palette().color(text.foregroundRole()), behind) > 7
+        box.close()
+        tick = QCheckBox("Redact", w.server)
+        tick.resize(tick.sizeHint())
+        option = QStyleOptionButton()
+        tick.initStyleOption(option)
+        mark = tick.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, tick)
+        # An empty box needs a clear outline, and a ticked one a clear tick inside it.
+        assert strongest(tick, mark.adjusted(-1, 0, 0, 0)) > 4.5
+        tick.setChecked(True)
+        assert strongest(tick, mark.adjusted(3, 3, -3, -3)) > 4.5
+    finally:
+        w.close()
+        app.setPalette(before)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_scrolling_moves_the_page_and_never_a_setting(tmp_path, monkeypatch, index):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    w = Window()
+    try:
+        w.resize(800, 540)
+        w.show()
+        wait_for(app, lambda: w.server.scan is None)
+        w.group.button(index).click()
+        page = (w.client, w.server)[index]
+        page.transport.setCurrentText("iPerf3")
+        (w.client.advance if index == 0 else w.server.advanced).setChecked(True)
+        app.processEvents()
+        area = w.pages.widget(index)
+        bar = area.verticalScrollBar()
+        boxes = [
+            box
+            for kind in (QComboBox, QAbstractSpinBox)
+            for box in page.findChildren(kind)
+            if box.isVisible() and box.isEnabled()
+        ]
+        assert len(boxes) > 3 and bar.maximum() > 0
+
+        def settings():
+            return [b.currentText() if isinstance(b, QComboBox) else b.text() for b in boxes]
+
+        before = settings()
+        for box in boxes:
+            area.ensureWidgetVisible(box)
+            # Picking a value leaves the box focused, which must not matter either.
+            box.setFocus()
+            app.processEvents()
+            position = bar.value()
+            step = -120 if position < bar.maximum() else 120
+            # Without fonts, as on some test computers, a page can be wider than the window.
+            place = QPointF(box.mapTo(w, box.visibleRegion().boundingRect().center()))
+            QTest.wheelEvent(w.windowHandle(), place, QPoint(0, step))
+            app.processEvents()
+            assert settings() == before
+            assert bar.value() != position
+    finally:
+        w.close()
+
+
+def test_recover_is_offered_for_a_result_that_was_not_saved(tmp_path, monkeypatch):
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    QApplication.instance() or QApplication([])
+    w = Window()
+    page = w.controller
+    peers = [dict(id=i, name=i, role="client", state="Completed") for i in "ab"]
+    try:
+        page.controller = SimpleNamespace(unsaved={"b": "The result was not saved."})
+        page._participants(peers)
+        for line, offered in enumerate((False, True)):
+            page.table.selectRow(line)
+            page._participants(peers)
+            assert page.recover.isEnabled() is offered
+    finally:
+        page.controller = None
         w.close()
 
 

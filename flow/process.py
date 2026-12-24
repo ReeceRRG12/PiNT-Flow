@@ -11,6 +11,16 @@ import psutil
 from .safety import require_live
 
 
+def stop_signals() -> list[int]:
+    """Signals that end a command cleanly. iPerf3 would outlive Flow if a closed terminal
+    or lost SSH session killed it. An ignored hang-up stays ignored, so nohup still works."""
+    signals = [signal.SIGINT, signal.SIGTERM]
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is not None and signal.getsignal(hangup) != signal.SIG_IGN:
+        signals.append(hangup)
+    return signals
+
+
 class Managed:
     def __init__(self, args: list[str], on_line: Callable[[str], None] | None = None):
         self.args = list(args)

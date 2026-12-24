@@ -253,6 +253,156 @@ def test_no_measurement_phase_until_engine_confirms_endpoints(monkeypatch):
         assert record["outcome"] == "invalid"
 
 
+class Finished:
+    """An iPerf3 that has already printed its output and exited."""
+
+    error = stderr = ""
+    truncated = False
+
+    def __init__(self, lines, feed):
+        self.stdout, self.feed = "\n".join(lines), feed
+
+    def start(self):
+        for line in self.stdout.splitlines():
+            self.feed(line)
+        return self
+
+    def poll(self):
+        return 0
+
+    wait = poll
+
+
+def report(source=WIFI, destination=PEER):
+    total = dict(start=0, end=10, seconds=10, bytes=125_000_000, bits_per_second=1e8)
+    return {
+        "start": {
+            "test_start": {"protocol": "TCP"},
+            "connected": [{"local_host": source, "remote_host": destination}],
+        },
+        "intervals": [{"sum": {**total, "sender": True, "omitted": False}}],
+        "end": {"sum_sent": total, "sum_received": total},
+    }
+
+
+@pytest.fixture
+def live_engine(monkeypatch):
+    """Stand in for a streaming iPerf3 that finishes at once."""
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    data = report()
+    lines = [
+        json.dumps({"event": "start", "data": data["start"]}),
+        json.dumps({"event": "interval", "data": data["intervals"][0]}),
+        json.dumps({"event": "end", "data": data["end"]}),
+    ]
+    monkeypatch.setattr(runner, "Managed", lambda _, feed: Finished(lines, feed))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        OSError("Adapter list unavailable"),
+        {"mtu": 1400},
+        {"destination": WIRED},
+        # A roam only warns, but it must not hide another change.
+        {"mtu": 1400, "wifi": {"bssid": "b"}},
+    ],
+)
+def test_finished_result_survives_a_failed_closing_check(monkeypatch, live_engine, change):
+    path = {**network.native_path(PEER, 5201, WIFI), "wifi": {"bssid": "a"}}
+    last = change if isinstance(change, OSError) else {**path, **change}
+    checks = Mock(side_effect=[path, path, last])
+    monkeypatch.setattr(runner, "inspect_path", checks)
+    record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event())
+    assert checks.call_count == 3 and record["outcome"] == "partial"
+    assert record["summaries"][0]["mbps"] == 100 and len(record["intervals"]) == 1
+    assert any("unavailable" in w or "Path changed" in w for w in record["warnings"])
+
+
+def test_roam_only_warns_and_the_name_is_looked_up_once(monkeypatch, live_engine):
+    hosts = []
+
+    def inspect(host, *_):
+        hosts.append(host)
+        path = network.native_path(PEER, 5201, WIFI)
+        return {**path, "host": host, "wifi": {"bssid": "a" if len(hosts) < 3 else "b"}}
+
+    monkeypatch.setattr(runner, "inspect_path", inspect)
+    plan = Plan(host="server.example", bind=WIFI, repetitions=2, cooldown=0)
+    record = runner.run(plan, ENGINE, Event())
+    assert record["outcome"] == "completed", record["warnings"]
+    assert len(record["summaries"]) == 2
+    assert record["warnings"].count(network.ROAMED) == 1
+    assert hosts == ["server.example", PEER, PEER, PEER, PEER]
+    assert {leg["path"]["host"] for leg in record["legs"]} == {"server.example"}
+
+
+def test_engine_without_live_output_still_has_a_load_phase(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    monkeypatch.setattr(
+        runner, "Managed", lambda _, feed: Finished([json.dumps(report())], feed)
+    )
+    probe = Mock()
+    probe.stop.return_value = {"warnings": []}
+    monkeypatch.setattr(runner, "Probe", Mock(return_value=probe))
+    older = Engine("fake", "iperf 3.16", ENGINE.flags - {"--json-stream"} | {"-J", "-O"})
+    for warmup, loaded in ((0, "measured"), (2, "warm-up")):
+        plan = Plan(host=PEER, bind=WIFI, warmup=warmup, probe=PEER, probe_port=0)
+        record = runner.run(plan, older, Event())
+        assert [p["name"] for p in record["phases"]] == ["setup", loaded, "finalising"]
+        assert record["outcome"] == "completed", record["warnings"]
+        assert any("timed from its launch" in w for w in record["warnings"])
+    # Without a result, nothing shows that there was ever any load.
+    monkeypatch.setattr(runner, "Managed", lambda _, feed: Finished([], feed))
+    record = runner.run(plan, older, Event())
+    assert record["outcome"] == "invalid"
+    assert {p["name"] for p in record["phases"]} == {"setup"}
+
+
+def test_only_the_leg_without_a_result_loses_its_load_phase():
+    def row(phase, time):
+        return {"phase": phase, "time": time, "rtt_ms": 1.0, "status": "reply"}
+
+    record = {
+        "legs": [
+            {"direction": "upload", "repetition": 1, "start": 1, "end": 3},
+            {"direction": "download", "repetition": 1, "start": 4, "end": 6},
+        ],
+        "intervals": [{"direction": "upload", "repetition": 1}],
+        "phases": [
+            {"name": n, "at": at} for n, at in (("idle", 0), ("measured", 1), ("measured", 4))
+        ],
+        "latency": {"samples": [row("idle", 0.5), row("measured", 2), row("measured", 5)]},
+    }
+    runner.unload(record)
+    assert [p["name"] for p in record["phases"]] == ["idle", "measured", "setup"]
+    assert [s["phase"] for s in record["latency"]["samples"]] == ["idle", "measured", "setup"]
+    assert record["latency"]["stats"]["measured"]["attempts"] == 1
+
+
+def test_link_local_connection_is_accepted_without_its_scope(monkeypatch, adapters):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(network.sys, "platform", "darwin")
+    monkeypatch.setattr(socket, "if_indextoname", lambda _: "en0")
+    monkeypatch.setattr(socket, "if_nametoindex", lambda _: 3)
+    adapters[0]["en0"].append(
+        SimpleNamespace(family=socket.AF_INET6, address="fe80::a%en0", netmask=None)
+    )
+    path = dict(source="fe80::a%3", destination="fe80::1%3", interface="en0", mtu=1500, wifi={})
+    monkeypatch.setattr(runner, "inspect_path", lambda *_: path)
+    older = Engine("fake", "iperf 3.16", ENGINE.flags - {"--json-stream"} | {"-J"})
+    for peer, outcome in (("fe80::1", "completed"), ("fe80::2", "invalid")):
+        data = report("fe80::a", peer)
+        monkeypatch.setattr(
+            runner, "Managed", lambda _, feed, data=data: Finished([json.dumps(data)], feed)
+        )
+        record = runner.run(Plan(host="fe80::1%3"), older, Event())
+        assert record["outcome"] == outcome, record["warnings"]
+
+
 def test_link_loss_stops_active_engine(monkeypatch, adapters):
     _, stats = adapters
     monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")

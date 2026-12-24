@@ -170,7 +170,7 @@ def test_exact_budget_and_measurement_across_range(bps, duration):
     assert receiver.output == b"R" + p._report_format(terms).pack(duration * 1_000_000, *counts)
 
 
-@pytest.mark.parametrize("delay", [0.011, 0.05])
+@pytest.mark.parametrize("delay", [0.011, 0.05, 2.9])
 def test_last_frame_can_finish_after_measurement_cutoff(delay):
     f = Frames(b"R")
     starts = []
@@ -219,7 +219,7 @@ def test_last_write_still_obeys_limits(reason, error):
 
     def send(data):
         if len(data) > 4 and f.clock.now >= 1.99:
-            f.clock.now = 2.11 if reason == "stall" else 2.01
+            f.clock.now = TERMS.duration + p.DRAIN if reason == "stall" else 2.01
             f.clock.stopped = reason == "cancel"
         return len(data)
 
@@ -248,6 +248,7 @@ def test_delayed_sender_drops_credit_and_reports_receiver_time():
     assert len(times) == 51 and times[:3] == [0, 0.501, 0.51]
     assert report.micros == 1_020_000
     assert report.uncertainty == pytest.approx(0.03)
+    assert report.late == pytest.approx(0.06)
 
 
 @pytest.mark.parametrize(
@@ -267,9 +268,120 @@ def test_reject_false_receiver_evidence(micros, one, two):
         p.transmit(f.wire, TERMS)
 
 
+def receive_at(times, end=2, held=0, terms=TERMS):
+    """Receive S after a wait, one full frame at each of these times, then the end marker."""
+    f = Frames()
+    size = p.SPEED_CHUNK if terms.speed_test else terms.chunk
+
+    def data():
+        f.clock.now = held
+        yield b"S"
+        for when in times:
+            f.clock.now = max(held, when)
+            yield p._LENGTH.pack(size)
+            yield bytes(size)
+        f.clock.now = end
+        yield p._LENGTH.pack(0)
+
+    parts = data()
+    f.recv = lambda size: next(parts)
+    return p.receive(f.wire, terms)
+
+
+def test_short_pause_catches_up_but_a_fast_peer_is_refused():
+    schedule = [slot / 100 for slot in range(200)]
+
+    def paused(until):
+        return [until if 1 <= when < until else when for when in schedule]
+
+    for times in (schedule, paused(1.05), paused(1.4)):
+        report = receive_at(times)
+        assert report.micros == 2_000_000 and sum(report.counts) == TERMS.budget
+    # The last peer sends its first 200 ms of data at once, without a wait to explain it.
+    for times in (paused(1.6), [when / 1.1 for when in schedule], [0] * 20 + schedule[20:]):
+        with pytest.raises(ValueError, match="pacing"):
+            receive_at(times)
+
+
+@pytest.mark.parametrize("held", [0.06, 0.2, 0.4])
+def test_late_start_counts_as_waiting_in_a_limited_test(held):
+    schedule = [slot / 100 for slot in range(200)]
+    report = receive_at(schedule, held=held)
+    # The full time and budget, so the rate is the cap and never above it.
+    assert report.micros == 2_000_000 and sum(report.counts) == TERMS.budget
+    assert report.counts[0] <= TERMS.budget / 2 + 2 * TERMS.chunk
+    assert report.origin == pytest.approx(0) and report.late == pytest.approx(0)
+    with pytest.raises(ValueError, match="pacing"):
+        receive_at(schedule, held=0.6)
+
+
+def test_paused_receiver_never_reads_a_speed_test_high():
+    # Ten frames a second. This computer pauses for 0.8 s as the test starts, while the
+    # network keeps filling its buffer.
+    steady = [i / 10 + 0.05 for i in range(100)]
+    report = receive_at(steady, end=10, held=0.8, terms=SPEED)
+    assert report.micros == 10_000_000 and report.counts == (10 * p.SPEED_CHUNK,) * 10
+    assert report.late == pytest.approx(0)
+    # A slow finish can hide the same pause, so the result has to say how late it could be.
+    hidden = receive_at(steady, end=11.2, held=0.8, terms=SPEED)
+    assert hidden.micros == 10_400_000 and hidden.late == pytest.approx(0.8)
+
+
+def test_sender_that_stops_early_is_refused():
+    for terms, end in ((TERMS, 1.85), (SPEED, 9.8)):
+        times = [i / 100 for i in range(100)]
+        with pytest.raises(ValueError, match="timing"):
+            receive_at(times, end=end, terms=terms)
+
+
+def test_speed_test_survives_a_stall_at_the_end():
+    f = Frames(b"R")
+    frames = 0
+
+    def send(data):
+        nonlocal frames
+        if len(data) > 4:
+            if 9.95 < f.clock.now < 12.5:
+                raise ssl.SSLWantWriteError
+            f.clock.now += 0.1
+            frames += 1
+        elif len(data) == 4:
+            counts = (frames * p.SPEED_CHUNK, *[0] * 9)
+            f.input += p._report_format(SPEED).pack(round(f.clock.now * 1e6), *counts)
+        return len(data)
+
+    f.send = send
+    report = p.transmit(f.wire, SPEED)
+    assert report.micros > 12_500_000 and sum(report.counts) == frames * p.SPEED_CHUNK
+
+
+def test_queued_data_has_three_seconds_to_arrive():
+    schedule = [slot / 100 for slot in range(200)]
+    assert receive_at(schedule, end=4.9).micros == 4_900_000
+    with pytest.raises(TimeoutError):
+        receive_at(schedule, end=5)
+
+
+@pytest.mark.parametrize(
+    "seconds,duration,fits",
+    [
+        (9.9, 10, True),
+        (9.8, 10, False),
+        (13, 10, True),
+        (13.1, 10, False),
+        (1.9, 2, True),
+        (1.8, 2, False),
+        (5, 2, True),
+        (5.1, 2, False),
+    ],
+)
+def test_receiver_window_limits(seconds, duration, fits):
+    assert p.window_fits(seconds, duration) == fits
+
+
 def test_burst_after_idle_and_oversize_frames():
     chunk = p._LENGTH.pack(TERMS.chunk) + bytes(TERMS.chunk)
-    f = Frames(b"S" + chunk * 6)
+    f = Frames(b"S" + chunk * 51)
     read = f.recv
 
     def delayed(size):
@@ -326,7 +438,7 @@ def test_stop_during_payload(reason, error):
                 f.guard.verify = Mock(side_effect=ValueError("address lost"))
                 f.clock.now = 0.26
             else:
-                f.clock.now = TERMS.duration
+                f.clock.now = TERMS.duration + p.DRAIN
         return len(data)
 
     f.send = Mock(side_effect=send)

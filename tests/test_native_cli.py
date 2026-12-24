@@ -1,6 +1,7 @@
 """Offline command routing, privacy and guard checks. No live sockets or processes."""
 
 import json
+import signal
 from contextlib import nullcontext
 from threading import Event
 from unittest.mock import MagicMock, Mock
@@ -11,6 +12,7 @@ from flow import cli, native, safety
 from flow.model import Plan
 
 CLIENT = ["client", "--host", "127.0.0.1", "--bind", "127.0.0.1"]
+cancellation = cli._cancellation
 
 
 def forbidden(*args, **kwargs):
@@ -131,6 +133,57 @@ def test_native_server_reports_exposure_and_responds_without_a_terminal(monkeypa
     assert [r["state"] for r in replies] == ["Ready", "Stopped"]
     assert [r["state"] for r in events] == ["Idle", "Ready", "Stopped"]
     assert all("invite" not in record for record in replies + events)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no hang-up signal")
+def test_closed_terminal_stops_the_server_but_nohup_does_not():
+    before = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    try:
+        # Call the handler. A real signal would end the test run if none was set.
+        with cancellation() as done:
+            signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)
+            assert done.is_set()
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        with cancellation() as done:
+            assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            assert done.is_set()
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no hang-up signal")
+def test_closed_terminal_ends_a_managed_host(monkeypatch):
+    from flow import host
+
+    endpoint = Mock(status="Ready", listeners=[], expires=0, code="123456")
+    endpoint.closed.is_set.return_value = False
+    monkeypatch.setattr(host, "discover", Mock())
+    monkeypatch.setattr(host, "Store", Mock())
+    monkeypatch.setattr(host, "Endpoint", Mock(return_value=endpoint))
+    monkeypatch.setattr(host.sys, "stdin", Mock(readline=lambda _: "invitation"))
+    control = Mock()
+
+    def hang_up():
+        signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)
+        raise TimeoutError
+
+    control.accept.side_effect = hang_up
+    args = cli._parser().parse_args(
+        ["join", "--controller", "192.0.2.1", "--bind", "192.0.2.2", "--engine", "/fixture"]
+        + ["--ticket-stdin"]
+    )
+    before = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
+    try:
+        # The tests themselves may be running under nohup.
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        assert host.serve(args, control, lambda _: None) == 0
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    control.accept.assert_called_once()
+    endpoint.close.assert_called()
 
 
 def test_native_server_without_mdns(monkeypatch):

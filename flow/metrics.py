@@ -23,6 +23,10 @@ def _number(value, field: str, *, integer: bool = False) -> int | float:
     return int(value) if integer else value
 
 
+def _below_zero(value) -> bool:
+    return type(value) in (float, int) and -(2**63) <= value < 0
+
+
 def _flag(data: dict, name: str, default: bool = False) -> bool:
     value = data.get(name, default)
     if type(value) not in (bool, int) or value not in (0, 1):
@@ -56,6 +60,10 @@ def _metric(raw: dict, direction: str, role: str, protocol: str) -> dict:
         if role == "receiver":
             if "jitter_ms" in raw:
                 result["jitter_ms"] = _number(raw["jitter_ms"], "jitter")
+            if any(_below_zero(raw.get(k)) for k in ("lost_packets", "lost_percent")):
+                # A late or duplicate packet takes back a loss counted earlier. That leaves
+                # no loss figure for this window, and never a zero.
+                return result
             if "lost_packets" in raw:
                 lost = _number(raw["lost_packets"], "lost packets", integer=True)
                 result["lost_packets"] = lost
@@ -189,6 +197,14 @@ class Stream:
             received = None
         if received is not None:
             row = _metric(_object(received, "receiver SUM"), side, "receiver", self.protocol)
+            if (
+                self.protocol == "UDP"
+                and "lost_packets" in received
+                and "lost_packets" not in row
+            ):
+                self.warnings.append(
+                    f"{side.capitalize()} packet loss is unavailable. iPerf3 reported a negative total."
+                )
         else:
             # Older UDP 'sum' mixes sent bytes and receiver diagnostics.
             # It is never evidence of receiver goodput.

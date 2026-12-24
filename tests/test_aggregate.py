@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from flow.aggregate import aggregate, matrix, penalty
+from flow.network import ROAMED
 
 
 def simulated(n=2):
@@ -84,6 +85,46 @@ def test_skew_and_weighted_loss():
         group()
 
 
+def test_stopped_run_is_named_instead_of_blaming_timing():
+    rows, ids = simulated(3)
+    names = dict(zip(ids, ("Laptop", "Tablet", "Phone")))
+    rows[2]["outcome"] = "cancelled"
+    for kept, start in (
+        (ids, "Subset or partial coverage. Check exclusions."),
+        ([ids[0], ids[2]], "Need at least two clients with clocked receiver intervals."),
+    ):
+        group = aggregate([r for r in rows if r["endpoint_id"] in kept], kept, names=names)
+        reason = group["directions"]["upload"]["reason"]
+        assert reason == f"{start} Phone's run ended as cancelled."
+
+
+def test_unavailable_rate_says_whose_timing_used_the_limit():
+    rows, ids = simulated()
+
+    def upload(*timing):
+        for r, uncertainty in zip(rows, timing):
+            r["source"] = "live"
+            r["clock"]["uncertainty_ms"] = 2
+            for i in r["intervals"]:
+                i.pop("timing_source", None), i.pop("timing_uncertainty_ms", None)
+                if uncertainty is not None:
+                    i.update(timing_source="receiver-window", timing_uncertainty_ms=uncertainty)
+        names = dict(zip(ids, ("Laptop", "Tablet")))
+        return aggregate(rows, ids, names=names)["directions"]["upload"]
+
+    # Neither client is over 25 ms, but the two together are.
+    result = upload(12, 11.5)
+    assert result["mbps"] is None and not result["excluded"]
+    assert "Laptop 14.0 ms, Tablet 13.5 ms" in result["reason"]
+    assert "must fit in 25 ms" in result["reason"]
+    result = upload(12, 30)
+    assert result["mbps"] is None and result["excluded"] == [ids[1]]
+    assert "Laptop 14.0 ms, Tablet 32.0 ms" in result["reason"]
+    assert "Laptop 14.0 ms, Tablet unknown" in upload(12, None)["reason"]
+    result = upload(1, 1)
+    assert result["mbps"] == 170 and result["reason"] == ""
+
+
 def test_no_sender_sum_and_no_duplicates():
     rows, ids = simulated()
     for row in rows[0]["intervals"]:
@@ -118,6 +159,13 @@ def test_groups():
     )
     b = {**r, "group_id": "two", "directions": {"upload": {"partial": False, "mbps": 200}}}
     assert round(compare_groups(r, b)["penalty_percent"]["upload"]) == 15
+    # A roam leaves the group complete, but the pair no longer compares two channels.
+    b["warnings"] = ["Wired headroom uncertain.", f"Laptop B: {ROAMED}"]
+    result = compare_groups(r, b)
+    assert result["penalty_percent"]["upload"] is None
+    assert result["warnings"] == [f"Repeat the separate group. Laptop B: {ROAMED}"]
+    b["warnings"].pop()
+    assert compare_groups(r, b)["warnings"] == []
     b["directions"]["upload"]["partial"] = True
     assert compare_groups(r, b)["penalty_percent"]["upload"] is None
 

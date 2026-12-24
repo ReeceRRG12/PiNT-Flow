@@ -240,6 +240,14 @@ def interfaces() -> list[dict]:
     return result
 
 
+def _assigned(name: str, address: str) -> str:
+    """Windows lists link-local addresses without a scope. Add the adapter's own index."""
+    ip = ipaddress.ip_address(address)
+    if ip.version == 6 and ip.is_link_local and not ip.scope_id and (index := _index(name)):
+        return f"{address}%{index}"
+    return address
+
+
 def assigned_device(bind: str) -> str:
     """Require one current owner. Never substitute the default interface."""
     address = _ip(validate_bind(bind))
@@ -252,7 +260,10 @@ def assigned_device(bind: str) -> str:
         for name, rows in psutil.net_if_addrs().items()
         if name in stats
         and stats[name].isup
-        and any(row.family == family and _same(row.address, str(address)) for row in rows)
+        and any(
+            row.family == family and _same(_assigned(name, row.address), str(address))
+            for row in rows
+        )
     ]
     if len(owners) != 1:
         raise ValueError("Select a source address assigned to exactly one active interface.")
@@ -347,11 +358,11 @@ def _check_endpoints(source: str, destination: str) -> None:
     if peer.is_loopback:
         return
     family = socket.AF_INET if peer.version == 4 else socket.AF_INET6
-    for rows in psutil.net_if_addrs().values():
+    for name, rows in psutil.net_if_addrs().items():
         for row in rows:
             if row.family != family:
                 continue
-            if _same(row.address, str(peer)):
+            if _same(_assigned(name, row.address), str(peer)):
                 raise ValueError(
                     "The destination is this computer. Use loopback for a local test."
                 )
@@ -446,6 +457,14 @@ def _same(first: str, second: str) -> bool:
         return (getattr(a, "ipv4_mapped", None) or a) == (getattr(b, "ipv4_mapped", None) or b)
     except ValueError:
         return False
+
+
+def restore_scope(reported: str, expected: str) -> str:
+    """iPerf3 leaves the scope off link-local addresses. Use the one Flow asked it to use."""
+    zone = expected.partition("%")[2]
+    if zone and isinstance(reported, str) and reported and "%" not in reported:
+        return f"{reported}%{zone}"
+    return reported
 
 
 def _mac_source(
@@ -603,6 +622,9 @@ def inspect_path(host: str, port: int, bind: str = "") -> dict:
     }
 
 
+ROAMED = "Wi-Fi BSSID changed during test. Possible roaming."
+
+
 def path_warnings(
     expected: dict,
     observed_local: str = "",
@@ -621,5 +643,5 @@ def path_warnings(
                 warnings.append(f"Route changed during test ({key}).")
         before, after = (p.get("wifi", {}).get("bssid") for p in (expected, current))
         if before and after and before != after:
-            warnings.append("Wi-Fi BSSID changed during test. Possible roaming.")
+            warnings.append(ROAMED)
     return warnings

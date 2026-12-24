@@ -158,6 +158,54 @@ def test_link_local_normalisation(monkeypatch):
     assert n._scoped(("fe80::a", 5201, 0, 4)) == "fe80::a%4"
 
 
+def test_windows_link_local_owner_needs_the_right_adapter(monkeypatch):
+    # psutil gives Windows link-local addresses without the scope.
+    def row(address):
+        return SimpleNamespace(family=socket.AF_INET6, address=address, netmask=None)
+
+    rows = {"Wi-Fi": [row("fe80::a"), row("2001:db8::a")], "Ethernet": [row("fe80::b")]}
+    monkeypatch.setattr(n.psutil, "net_if_addrs", lambda: rows)
+    monkeypatch.setattr(
+        n.psutil, "net_if_stats", lambda: {name: SimpleNamespace(isup=True) for name in rows}
+    )
+    monkeypatch.setattr(n, "_index", {"Wi-Fi": 4, "Ethernet": 5}.get)
+    monkeypatch.setattr(socket, "if_indextoname", lambda _: "fixture")
+    assert n.assigned_device("fe80::a%4") == "Wi-Fi"
+    assert n.assigned_device("2001:db8::a") == "Wi-Fi"
+    assert n.assigned_device("fe80::b%5") == "Ethernet"
+    with pytest.raises(ValueError, match="exactly one"):
+        n.assigned_device("fe80::a%5")
+    n._check_endpoints("fe80::a%4", "fe80::1%4")
+    with pytest.raises(ValueError, match="this computer"):
+        n._check_endpoints("fe80::a%4", "fe80::b%5")
+
+
+def test_reported_link_local_address_takes_the_requested_scope(monkeypatch):
+    monkeypatch.setattr(socket, "if_indextoname", lambda _: "fixture")
+    path = {"source": "fe80::a%4", "destination": "fe80::1%4"}
+
+    def warnings(source, destination):
+        return n.path_warnings(
+            path,
+            n.restore_scope(source, path["source"]),
+            n.restore_scope(destination, path["destination"]),
+        )
+
+    assert not warnings("fe80::a", "fe80::1")
+    assert not warnings("fe80::a%4", "fe80::1%4")
+    for source, destination in (
+        ("fe80::b", "fe80::1"),
+        ("fe80::a", "fe80::2"),
+        ("fe80::a%5", "fe80::1"),
+        ("2001:db8::a", "fe80::1"),
+        ("192.0.2.1", "192.0.2.2"),
+        ("", "fe80::1"),
+        (None, 7),
+    ):
+        assert warnings(source, destination)
+    assert n.restore_scope("192.0.2.1", "192.0.2.1") == "192.0.2.1"
+
+
 @pytest.mark.parametrize(
     "addr", ["::ffff:0.0.0.0", "::ffff:224.0.0.1", "::ffff:255.255.255.255"]
 )

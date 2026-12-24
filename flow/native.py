@@ -76,6 +76,16 @@ def _append(record, direction, report, terms, start, emit):
     offset = report.origin - start
     duration = report.micros / 1e6
     total = sum(report.counts)
+    if report.late > 0.2:
+        record["warnings"].append(
+            f"Timing of the {direction} may have started up to {report.late:.1f} s late, so its "
+            f"rate could read up to {100 * report.late / duration:.0f}% high."
+        )
+    if duration > terms.duration + 1:
+        record["warnings"].append(
+            f"The last of the {direction} arrived {duration - terms.duration:.1f} s after the "
+            "test ended. Its rate includes that wait."
+        )
     if not terms.speed_test and total < terms.budget:
         record["warnings"].append(
             f"{direction.title()} delivered fewer bytes than the cap. Missed pacing slots "
