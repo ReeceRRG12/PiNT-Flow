@@ -34,7 +34,7 @@ class Timeline(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(500, 230)
+        self.setMinimumSize(440, 230)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName("Throughput and round-trip time by elapsed second")
@@ -325,10 +325,18 @@ class Timeline(QWidget):
                 QLineF(start, y, end, y)
             )
         for (direction, role, omitted), segments in groups.items():
-            style = Qt.DashLine if role == "sender" else Qt.SolidLine
             p.setOpacity(0.6 if omitted else 1)
-            p.setPen(QPen(colors[direction], 2.5, style, Qt.FlatCap))
-            p.drawLines(segments)
+            pen = QPen(colors[direction], 2.5, Qt.SolidLine, Qt.FlatCap)
+            if role != "sender":
+                p.setPen(pen)
+                p.drawLines(segments)
+                continue
+            pen.setStyle(Qt.DashLine)
+            for segment in segments:
+                # Every line starts its own dashes, so a short one would look solid.
+                pen.setDashOffset(segment.x1() / pen.widthF())
+                p.setPen(pen)
+                p.drawLine(segment)
         p.setOpacity(1)
         p.setPen(QPen(colors["rtt"], 1.8))
         for item in visible_probes:

@@ -274,6 +274,8 @@ class ServerPage(QWidget):
         self._preview()
 
     def _preview(self):
+        persistent = self.mode.currentData() == "persistent"
+        self.lifetime.setEnabled(not persistent)
         reserved = self.is_native and self.port.value() == 5201
         self.start.setEnabled(not OFFLINE_NOTICE and not reserved)
         if reserved:
@@ -302,8 +304,6 @@ class ServerPage(QWidget):
                 else f"Bound to {address}."
             )
             targets = [str(address)]
-        persistent = self.mode.currentData() == "persistent"
-        self.lifetime.setEnabled(not persistent)
         expiry = (
             "Runs until stopped."
             if persistent

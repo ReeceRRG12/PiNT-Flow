@@ -31,7 +31,7 @@ class ControllerPage(QWidget):
         self.controller = self.endpoint = self.job = self.work = self.previous = None
         self.keys = []
         self.peers = []
-        self.used = False
+        self.used = self.testing = False
         self.expiry = 0
         self.approved = ""
         layout = QVBoxLayout(self)
@@ -451,6 +451,7 @@ class ControllerPage(QWidget):
         self.save_group.setVisible(bool(c and c.report))
         if c and c.report and self.previous != c.report:
             self.previous = c.report
+            self.owner.saved()
             lines = ["Group results"]
             for direction, values in self.previous.get("directions", {}).items():
                 rate = values.get("mbps")
@@ -470,6 +471,10 @@ class ControllerPage(QWidget):
             self.report.setPlainText("\n".join(lines))
             self.report.show()
         ep = self.endpoint
+        busy = bool(ep and ep.busy)
+        if self.testing and not busy:
+            self.owner.saved()
+        self.testing = busy
         self.connect_button.setEnabled(eligible and not ep and not self.job)
         self.cancel.setEnabled(bool(ep))
         self.disconnect.setEnabled(bool(ep))

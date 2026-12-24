@@ -1,11 +1,13 @@
 """Local result inspection, comparison and export. Selecting a record never runs it."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QFileDialog,
     QHeaderView,
@@ -72,7 +74,12 @@ def _rate(stats):
 
 
 def _stamp(r):
-    return str(r.get("started") or "Unknown time")[:19].replace("T", " ")
+    """Local time. Results and exports keep UTC."""
+    started = str(r.get("started") or "Unknown time")
+    try:
+        return datetime.fromisoformat(started).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return started[:19].replace("T", " ")
 
 
 def _title(r):
@@ -181,7 +188,8 @@ class History(QWidget):
         self.owner = window
         self.store = window.store
         self.job = self.current = self.baseline = None
-        self.pending = False
+        self.wanted = self.opening = None
+        self.pending = ""
         self.page = 0
         self.records = []
         self.playback = QTimer(self)
@@ -275,35 +283,47 @@ class History(QWidget):
         layout.addStretch()
 
     def _work(self, fn, done):
-        self.table.setEnabled(False)
+        # Qt moves the focus off a control that is turned off. The table stays on, so that
+        # arrow keys keep working. The rest get the focus back.
+        before = QApplication.focusWidget()
         self.import_button.setEnabled(False)
         self.card.setEnabled(False)
         self.prev.setEnabled(False)
         self.next.setEnabled(False)
+        moved = QApplication.focusWidget()
 
         def finish(result, error=False):
             self.job.deleteLater()
             self.job = None
-            self.table.setEnabled(True)
             self.import_button.setEnabled(True)
             self.card.setEnabled(True)
             self._buttons()
+            if before and before is not moved and QApplication.focusWidget() is moved:
+                before.setFocus()
             if error:
                 self.count.setText(str(result)[:180])
                 self.owner.notice(result)
             else:
                 done(result)
             if self.pending and not self.job:
-                self.refresh()
+                self._load(keep=self.pending == "keep")
+            elif self.wanted != self.opening and not self.job:
+                self._select(self.table.currentRow())
 
         self.job = Task(self).start(lambda _: fn(), finish, lambda error: finish(error, True))
 
     def refresh(self):
+        self._load()
+
+    def catch_up(self):
+        """Add new results without closing the one that is open."""
+        self._load(keep=True)
+
+    def _load(self, keep=False):
         if self.job:
-            self.pending = True
+            self.pending = "keep" if keep and self.pending != "all" else "all"
             return
-        self.pending = False
-        self.page = 0
+        self.pending = ""
         query = self.search.text().strip()
         status = self.outcome.currentText().lower() if self.outcome.currentIndex() else ""
         source = self.source.currentText().lower() if self.source.currentIndex() else ""
@@ -318,6 +338,13 @@ class History(QWidget):
 
         def show(records):
             self.records = records
+            for i, record in enumerate(records):
+                if keep and record["id"] == self.wanted:
+                    self.page, index = divmod(i, _PAGE)
+                    self._list(index)
+                    self._select(index)
+                    return
+            self.page = 0
             self._page(0)
 
         self._work(search, show)
@@ -328,14 +355,19 @@ class History(QWidget):
 
     def _page(self, step):
         self.page += step
+        self.playback.stop()
+        self.card.hide()
+        self.current = self.wanted = self.opening = None
+        self.delta.hide()
+        self.conditions.hide()
+        if self._list() and not self.job:
+            self._select(0)
+
+    def _list(self, index=0):
+        """Fill the table and mark one row without opening it."""
         self._buttons()
         start = self.page * _PAGE
         records = self.records[start : start + _PAGE]
-        self.playback.stop()
-        self.card.hide()
-        self.current = None
-        self.delta.hide()
-        self.conditions.hide()
         _fill(
             self.table,
             [
@@ -353,16 +385,20 @@ class History(QWidget):
         )
         if records:
             self.count.setText(f"{start + 1} to {start + len(records)} of {len(self.records)}")
-            self.table.setCurrentCell(0, 0)
-            if not self.job:
-                self._select(0)
+            self.table.blockSignals(True)
+            self.table.setCurrentCell(index, 0)
+            self.table.blockSignals(False)
         else:
             self.count.setText("No matches. Clear filters, run a test or import JSON.")
+        return bool(records)
 
     def _select(self, index, *_):
-        if index < 0 or self.job:
+        if index < 0:
             return
-        rid = self.records[self.page * _PAGE + index]["id"]
+        rid = self.wanted = self.records[self.page * _PAGE + index]["id"]
+        if self.job or (self.current and self.current["id"] == rid):
+            return  # Arrow keys can outrun the archive. The newest choice opens next.
+        self.opening = rid
         self.playback.stop()
         self.card.hide()
         self.current = None
@@ -373,7 +409,11 @@ class History(QWidget):
             record = self.store.read(rid)
             return record, _details(record), _replay(record)
 
-        self._work(read, self._display)
+        def show(result):
+            if self.wanted == rid:
+                self._display(result)
+
+        self._work(read, show)
 
     def _display(self, result):
         self.current, text, self.events = result

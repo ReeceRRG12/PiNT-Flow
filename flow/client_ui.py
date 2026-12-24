@@ -139,7 +139,9 @@ class Client(QWidget):
         self._was_native = False
         self.saved = window.store.profiles()
         self.profile = combo(list(DEFAULTS) + [k for k in self.saved if k not in DEFAULTS])
+        self.profile.setMinimumWidth(110)
         self.profile.setMaximumWidth(220)
+        self.profile.setPlaceholderText("Custom")
         self.profile.setAccessibleName("Test profile")
         self.start = button("Start test", self.begin, "primary")
         self.demo = button("Run simulation", self.simulate, "primary" if OFFLINE_NOTICE else "")
@@ -283,6 +285,8 @@ class Client(QWidget):
         layout.addWidget(w)
         layout.addStretch()
         self.profile.currentTextChanged.connect(self.select_profile)
+        # Choosing the same profile again brings back its settings after an edit.
+        self.profile.textActivated.connect(self.select_profile)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.transport.currentIndexChanged.connect(self._switch)
@@ -406,8 +410,25 @@ class Client(QWidget):
             lambda error: finish(None, error or "Unknown error."),
         )
 
-    def select_profile(self, name):
+    def _uses(self, name, plan):
+        """Whether a plan has this profile's settings. Addresses aren't part of a profile."""
+        profile = self.saved.get(name) or DEFAULTS.get(name)
+        addresses = {key: getattr(plan, key) for key in ("host", "port", "bind", "probe")}
+        return bool(profile) and replace(profile, **addresses) == plan
+
+    def load(self, plan, name):
+        """Use an earlier test's settings, without showing them as an unrelated profile."""
+        self.apply(plan)
         if self.is_native:
+            return
+        self.profile.blockSignals(True)
+        self.profile.setCurrentIndex(
+            self.profile.findText(name) if self._uses(name, plan) else -1
+        )
+        self.profile.blockSignals(False)
+
+    def select_profile(self, name):
+        if self.is_native or not name:
             return
         if name in self.saved:
             p = self.saved[name]
@@ -429,9 +450,14 @@ class Client(QWidget):
         if self.is_native:
             return
         name = self.profile.currentText()
+        if not name and not duplicate:
+            self.window.notice(
+                "These settings aren't from a profile. Use Duplicate to save them as one."
+            )
+            return
         if duplicate:
             name, ok = QInputDialog.getText(
-                self, "Duplicate profile", "New name", text=name + " copy"
+                self, "Duplicate profile", "New name", text=(name or "Custom") + " copy"
             )
             if not ok:
                 return
@@ -587,7 +613,10 @@ class Client(QWidget):
         self.path.setText("Checking local source…" if self.is_native else "Checking route…")
 
         def finish(text):
-            if self.plan() == p and self.is_native == use_native:
+            # A new address or mode has already replaced this text. Other settings don't matter.
+            now = self.plan()
+            same = (now.host, now.port, now.bind) == (p.host, p.port, p.bind)
+            if same and self.is_native == use_native:
                 self.path.setText(text)
 
         sources = self.sources if use_native else None
@@ -609,6 +638,7 @@ class Client(QWidget):
         self.result.setText("Throughput pending")
         self.detail.setText(detail)
         self.chart.clear()
+        self.measured = []
         self.origin = time.monotonic()
         self.timer.start(200)
 
@@ -641,6 +671,7 @@ class Client(QWidget):
         use_native = self.is_native
         engine = None if use_native else self.window.stock_engine()
         if not use_native and not engine:
+            self.chart.clear()
             self.fail("Select a trusted iPerf3 executable in Settings.")
             return
         p = self.plan()
@@ -655,6 +686,7 @@ class Client(QWidget):
                 for d in p.legs:
                     arguments(p, engine, p.host, d)
         except ValueError as e:
+            self.chart.clear()
             self.fail(str(e))
             return
         if not self.speed_test and (not p.rate or p.load > 100 or p.estimate > 60):
@@ -669,16 +701,20 @@ class Client(QWidget):
                 != QMessageBox.Yes
             ):
                 return
-            if self._managed():
-                return
+        # One may have started during the iPerf3 check or the question above.
+        if self._managed():
+            return
         self._prepare(
             "Preparing",
             "Waiting for engine results."
             if use_native or engine.supports("--json-stream")
             else "Final JSON only. Throughput pending until the leg ends.",
         )
+        profile = native.NAME if use_native else self.profile.currentText()
+        if not use_native and not self._uses(profile, p):
+            profile = "Custom"
         metadata = dict(
-            profile=native.NAME if use_native else self.profile.currentText(),
+            profile=profile,
             label="" if use_native else self.label_input.text(),
             notes="" if use_native else self.notes.text(),
             beacon_code="" if use_native else self.code.text().strip(),
@@ -729,7 +765,8 @@ class Client(QWidget):
         elif key == "sample":
             self.chart.sample(data)
         elif key == "summary":
-            self.result.setText(results_text({"summaries": [data]}))
+            self.measured.append(data)
+            self.result.setText(results_text({"summaries": self.measured}))
 
     def unlock(self):
         self.testing = False
@@ -765,3 +802,4 @@ class Client(QWidget):
             )
             return
         self.detail.setText(detail_text(r))
+        self.window.saved()

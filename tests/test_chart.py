@@ -55,6 +55,17 @@ def test_timeline_roles_gaps_and_hover(plot, light):
     assert not plot._timer.isActive()
 
 
+def test_sender_line_stays_dashed_on_a_long_run(plot):
+    """Each interval is a line of its own, and a short one must carry on the dashes."""
+    images = []
+    for role in ("sender", "receiver"):
+        plot.clear()
+        for second in range(300):
+            plot.point(segment(start=second, end=second + 1, role=role))
+        images.append(plot.grab().toImage())
+    assert images[0] != images[1]
+
+
 def test_bounded_feed_and_invalid_samples(plot):
     plot.point(segment(mbps=float("nan")))
     plot.point(segment(start=1))

@@ -2,13 +2,17 @@ import os
 import threading
 import time
 from dataclasses import asdict, replace
+from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+import shiboken6
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtGui
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QModelIndex, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -20,16 +24,28 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QStyle,
     QStyleOptionButton,
 )
 
-from flow import client_ui, controller_ui, desktop, engine, native, server_ui
+from flow import client_ui, controller_ui, desktop, engine, history_ui, native, server_ui
 from flow.desktop import Window
+from flow.exchange import load
 from flow.model import Plan, new_run
+from flow.profiles import DEFAULTS
 from flow.safety import OFFLINE_NOTICE
 from flow.storage import Store
-from flow.widgets import theme
+from flow.widgets import Task, theme
+
+
+@pytest.fixture(autouse=True)
+def delete_windows():
+    """A closed window still counts when Qt restyles the app, so each one slows later tests."""
+    yield
+    for widget in QApplication.topLevelWidgets():
+        if isinstance(widget, Window):
+            shiboken6.delete(widget)
 
 
 def offline_ui(monkeypatch, notice="Offline test"):
@@ -919,12 +935,334 @@ def test_speed_test_server_must_outlast_the_test(tmp_path, monkeypatch):
         w.close()
 
 
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    """Flow's window with live work allowed, so a test must stub whatever it starts."""
+    offline_ui(monkeypatch, "")
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    if app.style().name() != "fusion":
+        app.setStyle("Fusion")
+    w = Window()
+    w.app = app
+    wait_for(app, lambda: w.server.scan is None)
+    yield w
+    w.close()
+
+
+def iperf3(w):
+    """Choose iPerf3 in Client with a stand-in that is never run."""
+    w.client.transport.setCurrentText("iPerf3")
+    w.engine = SimpleNamespace(path="/x", require=lambda *_: None, supports=lambda _: True)
+    return w.client
+
+
+def archive(w, *labels):
+    record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+    for label in labels:
+        w.store.save({**record, "id": str(uuid4()), "label": label})
+
+
+def opened(w, label):
+    page = w.history
+    wait_for(w.app, lambda: page.current and page.current["label"] == label and not page.job)
+
+
+def test_results_are_saved_under_the_profile_they_used(window, monkeypatch):
+    c, names = iperf3(window), []
+    monkeypatch.setattr(
+        client_ui,
+        "run",
+        lambda p, *_, **__: {**new_run(p, "iperf 3.22.2"), "elapsed": 0, "outcome": "failed"},
+    )
+    monkeypatch.setattr(window.store, "save", lambda r: names.append(r["profile"]))
+
+    def start():
+        c.begin()
+        wait_for(window.app, lambda: not c.testing)
+        return names[-1]
+
+    c.host.setText("192.0.2.9")
+    assert start() == "Quick Test"
+    c.controls["rate"][1].setValue(50)
+    assert start() == "Custom"
+    c.profile.showPopup()
+    QTest.keyClick(c.profile.view(), Qt.Key_Return)
+    assert start() == "Quick Test"
+    for name in DEFAULTS:
+        c.profile.setCurrentText(name)
+        assert c._uses(name, c.plan()), name
+
+
+def test_used_settings_never_replace_a_profile(window):
+    c = iperf3(window)
+    odd = replace(DEFAULTS["Voice"], host="192.0.2.9", port=5209, rate=7)
+    record = dict(
+        engine="iperf 3.22.2", source="live", profile="Quick Test", config=asdict(odd)
+    )
+    window.reuse(record)
+    assert c.plan() == odd and c.profile.currentText() == ""
+    c.save_profile(False)
+    assert not window.store.profiles()
+    assert "Use Duplicate" in window.statusBar().currentMessage()
+    # A test with a profile's own settings shows that profile, wherever it was sent.
+    voice = replace(odd, rate=DEFAULTS["Voice"].rate)
+    window.reuse({**record, "profile": "Voice", "config": asdict(voice)})
+    assert c.plan() == voice and c.profile.currentText() == "Voice"
+    # "Custom" on a result is not the user's own profile with that name.
+    c.saved["Custom"] = voice
+    c.profile.addItem("Custom")
+    window.reuse({**record, "profile": "Custom"})
+    assert c.plan() == odd and c.profile.currentText() == ""
+    c.profile.setCurrentText("Quick Test")
+    assert c.plan().rate == DEFAULTS["Quick Test"].rate
+
+
+def test_path_check_always_ends(window, monkeypatch):
+    c, ready = iperf3(window), threading.Event()
+
+    def look(*_):
+        ready.wait(5)
+        raise ValueError("No route to that address.")
+
+    monkeypatch.setattr(client_ui, "inspect_path", look)
+    c.inspect()
+    assert c.path.text() == "Checking route…"
+    c.controls["duration"][1].setValue(9)
+    ready.set()
+    wait_for(window.app, lambda: c.path.text() == "No route to that address.")
+    c.check.thread.join(5)
+    ready.clear()
+    c.inspect()
+    c.host.setText("192.0.2.9")
+    ready.set()
+    c.check.thread.join(5)
+    window.app.processEvents()
+    assert c.path.text() == "Check the route before testing."
+
+
+def test_refused_start_does_not_keep_the_last_chart(window, monkeypatch):
+    c = iperf3(window)
+    point = dict(start=0, end=1, mbps=5, direction="upload", role="sender")
+    c.chart.point(point)
+    c.notes.setText("0" * 64 + "." + "z" * 43)
+    c.begin()
+    assert c.result.text() == "No measurement" and not c.chart.intervals
+    c.chart.point(point)
+    monkeypatch.setattr(window, "stock_engine", lambda: None)
+    c.begin()
+    assert "trusted iPerf3" in c.detail.text() and not c.chart.intervals
+
+
+def test_live_result_keeps_both_directions(window):
+    c = window.client
+    c._prepare("Testing", "")
+    for direction, rate in (("upload", 4), ("download", 5)):
+        c.event_data("summary", dict(direction=direction, role="receiver", mbps=rate))
+    assert c.result.text() == "Upload  4.00 Mbps   ·   Download  5.00 Mbps"
+    c._prepare("Testing", "")
+    c.event_data("summary", dict(direction="upload", role="receiver", mbps=6))
+    assert c.result.text() == "Upload  6.00 Mbps"
+    c.unlock()
+
+
+def test_history_adds_a_test_that_ends_while_it_is_open(window):
+    page, table = window.history, window.history.table
+    window.history_button.click()
+    wait_for(window.app, lambda: page.count.text().startswith("No matches"))
+    archive(window, "First")
+    record = {**window.store.list_runs()[0], "source": "live", "elapsed": 1, "warnings": []}
+    window.client.finish(record)
+    opened(window, "First")
+    archive(window, "Second", "Third")
+    window.client.finish(record)
+    wait_for(window.app, lambda: table.rowCount() == 3 and not page.job)
+    # The one being read stays open, further down the list.
+    assert page.current["label"] == "First" and table.currentRow() == 2
+    assert not page.card.isHidden() and page.count.text() == "1 to 3 of 3"
+    window.group.button(0).click()
+    window.client.finish(record)
+    assert page.job is None
+
+
+def test_history_adds_managed_tests(managed, monkeypatch):
+    page, added = managed, []
+    monkeypatch.setattr(page.owner, "saved", lambda: added.append(True))
+    page.endpoint = SimpleNamespace(
+        status="Running", busy=True, code="1", closed=threading.Event(), close=lambda: None
+    )
+    page._update()
+    assert not added
+    page.endpoint.busy = False
+    page._update()
+    page._update()
+    assert len(added) == 1
+    page.controller.report = {"directions": {}}
+    page._update()
+    page._update()
+    assert len(added) == 2
+
+
+def test_history_arrow_keys_open_each_run_in_turn(window, monkeypatch):
+    page, table = window.history, window.history.table
+    archive(window, "First", "Second", "Third", "Fourth")
+    window.show()
+    window.activateWindow()
+    window.history_button.click()
+    opened(window, "Fourth")
+    table.setFocus()
+    QTest.keyClick(table, Qt.Key_Down)
+    assert table.hasFocus() and table.isEnabled()
+    opened(window, "Third")
+    # Keys can come faster than runs open. Only the last choice may appear.
+    gate, read, shown = threading.Event(), window.store.read, []
+    monkeypatch.setattr(window.store, "read", lambda rid: gate.wait(5) and read(rid))
+    display = page._display
+    monkeypatch.setattr(page, "_display", lambda r: shown.append(r[0]["label"]) or display(r))
+    QTest.keyClick(table, Qt.Key_Down)
+    QTest.keyClick(table, Qt.Key_Down)
+    gate.set()
+    opened(window, "First")
+    assert shown == ["First"] and table.currentRow() == 3 and table.hasFocus()
+    # Another column is the same run, so nothing reloads.
+    QTest.keyClick(table, Qt.Key_Right)
+    assert page.job is None and page.current["label"] == "First"
+
+
+def test_history_gives_the_focus_back(window, monkeypatch):
+    monkeypatch.setattr(history_ui, "_PAGE", 1)
+    archive(window, "First", "Second", "Third")
+    window.show()
+    window.activateWindow()
+    window.history_button.click()
+    opened(window, "Third")
+    window.history.next.setFocus()
+    QTest.keyClick(window.history.next, Qt.Key_Space)
+    opened(window, "Second")
+    assert window.history.next.hasFocus()
+
+
+def test_history_times_are_local():
+    noon = datetime.fromisoformat("2026-07-01T12:00:00+05:00")
+    shown = history_ui._stamp({"started": noon.isoformat()})
+    assert shown == noon.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    assert history_ui._stamp({"started": "yesterday"}) == "yesterday"
+    assert history_ui._stamp({}) == "Unknown time"
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_fields_that_are_off_look_different(window, light):
+    window.setStyleSheet(theme(light))
+    for field in (window.client.host, window.client.bind, window.server.lifetime):
+        colors = field.palette()
+        on, off = (
+            colors.color(group, QPalette.Text) for group in (QPalette.Active, QPalette.Disabled)
+        )
+        assert on != off
+
+
+def test_drop_down_lists_show_whole_entries(window):
+    window.show()
+    box = window.client.transport
+    box.showPopup()
+    view, popup = box.view(), box.view().window()
+    view.clearSelection()
+    view.setCurrentIndex(QModelIndex())
+    window.app.processEvents()
+    shown = view.viewport().grab().toImage()
+    popup.resize(popup.width() + 400, popup.height())
+    window.app.processEvents()
+    full = view.viewport().grab().toImage()
+    box.hidePopup()
+    assert full.width() > shown.width()
+    assert shown == full.copy(0, 0, shown.width(), shown.height())
+
+
+def test_every_page_fits_the_smallest_window(window):
+    window.resize(window.minimumSize())
+    window.show()
+
+    def fits():
+        window.app.processEvents()
+        for area in window.findChildren(QScrollArea):
+            if area.isVisible():
+                assert not area.horizontalScrollBar().maximum(), window.title.text()
+
+    for index in range(window.pages.count()):
+        window.group.button(index).click()
+        fits()
+    window.group.button(0).click()
+    for mode in range(3):
+        window.client.transport.setCurrentIndex(mode)
+        fits()
+    window.client.advance.setChecked(True)
+    fits()
+
+
+def test_lifetime_works_again_after_persistent(window):
+    s = window.server
+    s.transport.setCurrentText("iPerf3")
+    s.mode.setCurrentText("Persistent")
+    assert not s.lifetime.isEnabled()
+    s.transport.setCurrentText("LAN speed test")
+    assert s.bind.currentData() is None and s.lifetime.isEnabled()
+
+
+def test_window_keeps_drawing_while_iperf3_is_checked(window, monkeypatch):
+    seen = []
+
+    def slow(_):
+        time.sleep(0.3)
+        raise ValueError("iPerf3 did not answer.")
+
+    monkeypatch.setattr(desktop, "discover", slow)
+    timer = QTimer()
+    timer.timeout.connect(lambda: seen.append(window.statusBar().currentMessage()))
+    window.notice("Ready")
+    timer.start(10)
+    assert window.stock_engine() is None
+    timer.stop()
+    assert len(seen) > 5 and set(seen) == {"Checking iPerf3…"}
+    assert window.statusBar().currentMessage() == "Ready"
+    assert window.engine_note.text() == "iPerf3 did not answer."
+
+
+def test_managed_test_that_starts_during_the_iperf3_check_is_noticed(managed, monkeypatch):
+    client = managed.owner.client
+    client.host.setText("192.0.2.9")
+
+    def check():
+        managed.endpoint = SimpleNamespace(
+            status="Armed", busy=True, code="1", closed=threading.Event(), close=lambda: None
+        )
+        return SimpleNamespace(path="/x", require=lambda *_: None, supports=lambda _: True)
+
+    monkeypatch.setattr(managed.owner, "stock_engine", check)
+    monkeypatch.setattr(client_ui, "run", lambda *_, **__: pytest.fail("Test started"))
+    client.begin()
+    assert client.job is None and not client.testing
+    assert "managed test" in managed.owner.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_job_that_ends_after_closing_is_quiet(monkeypatch, fails):
+    QApplication.instance() or QApplication([])
+    errors, closed = [], threading.Event()
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+
+    def work(_):
+        closed.wait(5)
+        if fails:
+            raise ValueError("Late")
+
+    job = Task().start(work, errors.append, errors.append)
+    shiboken6.delete(job)
+    closed.set()
+    job.thread.join(5)
+    assert not job.thread.is_alive() and not errors
+
+
 def test_history_shows_multi_gigabit_rates_in_full(tmp_path, monkeypatch):
-    from pathlib import Path
-    from uuid import uuid4
-
-    from flow.exchange import load
-
     offline_ui(monkeypatch)
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
     app = QApplication.instance() or QApplication([])

@@ -89,9 +89,13 @@ class Task(QObject):
 
         def work():
             try:
-                self.done.emit(fn(self.event.emit))
+                result, failed = fn(self.event.emit), False
             except Exception as e:
-                self.failed.emit(str(e))
+                result, failed = str(e), True
+            try:
+                (self.failed if failed else self.done).emit(result)
+            except RuntimeError:
+                pass  # Flow is closing and Qt has already deleted this object.
 
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
@@ -174,8 +178,10 @@ def theme(light):
     QPushButton#nav:checked {{background:{selection};color:{accent};border-left:3px solid {accent};}}
     QPushButton:hover,QPushButton#nav:hover {{background:{selection};}}
     QPushButton:disabled,QPushButton#primary:disabled {{background:{raised};color:{muted};border-color:{border};}}
+    QLineEdit:disabled,QComboBox:disabled,QAbstractSpinBox:disabled {{background:{panel};color:{muted};}}
     QAbstractItemView {{gridline-color:{border};alternate-background-color:{panel};}}
     QToolTip,QMenu,QComboBox QAbstractItemView {{background:{panel};color:{fg};}}
+    QComboBox QAbstractItemView {{padding:0;}}
     QCheckBox {{background:{panel};spacing:6px;}}
     QCheckBox::indicator:unchecked {{background:{raised};border:1px solid {muted};}}
     QCheckBox::indicator:unchecked:disabled {{border-color:{border};}}

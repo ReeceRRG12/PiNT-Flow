@@ -4,7 +4,7 @@ import re
 import socket
 import sys
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -38,7 +38,7 @@ from .safety import OFFLINE_NOTICE
 from .server_ui import ServerPage
 from .storage import Store, home
 from .update_ui import AboutPage
-from .widgets import button, label, mark, panel, row, spin, theme
+from .widgets import Task, button, label, mark, panel, row, spin, theme
 
 
 class _PageScroll(QObject):
@@ -154,6 +154,11 @@ class Window(QMainWindow):
         if self.group.button(i) is self.history_button:
             self.history.refresh()
 
+    def saved(self):
+        """A test has added a result. Show it if the user is looking at History."""
+        if self.group.button(self.pages.currentIndex()) is self.history_button:
+            self.history.catch_up()
+
     def reuse(self, r):
         if not self.client.setup.isEnabled():
             self.notice("Finish the active test before loading settings.")
@@ -185,7 +190,7 @@ class Window(QMainWindow):
                 )
                 raise ValueError(f"Select {name} in Client before reusing these settings.")
             self.group.button(0).click()
-            self.client.apply(p)
+            self.client.load(p, r.get("profile"))
             if not use_native:
                 self.client.advance.setChecked(True)
                 self.client.code.setText(r.get("beacon_code", ""))
@@ -343,13 +348,35 @@ class Window(QMainWindow):
             self.load_engine()
         return self.engine
 
+    def _discover(self, path):
+        """Keep drawing the window while iPerf3 answers. A broken file can take seconds."""
+        answer = []
+        waiting = QEventLoop()
+
+        def finish(engine, error=""):
+            answer.extend((engine, error))
+            waiting.quit()
+
+        before = self.statusBar().currentMessage()
+        self.notice("Checking iPerf3…")
+        task = Task(self).start(
+            lambda _: discover(path), finish, lambda error: finish(None, error or "No answer.")
+        )
+        waiting.exec(QEventLoop.ExcludeUserInputEvents)
+        task.deleteLater()
+        self.notice(before)
+        engine, error = answer or (None, "The iPerf3 check was interrupted.")
+        if error:
+            raise ValueError(error)
+        return engine
+
     def load_engine(self, save=False):
         if OFFLINE_NOTICE:
             self.notice(OFFLINE_NOTICE)
             return
         path = self.file.text().strip()
         try:
-            self.engine = discover(path)
+            self.engine = self._discover(path)
             source = "Custom" if path else "System"
             if not path and bundled_path():
                 source = "Bundled"
