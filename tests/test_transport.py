@@ -49,12 +49,17 @@ def test_wrong_pin_expiry_and_denial(pair):
     gate, peers = pair
     invitation = gate.invite()
     pin, token = invitation.split(".")
-    for invalid in ("f" * 64 + "." + token, pin + "." + "a" * 43, "junk"):
-        with pytest.raises(ValueError):
+    refused = "refused this invitation. Each one works once"
+    for invalid, reason in (
+        ("f" * 64 + "." + token, f"isn't from the session at {HOST}"),
+        (pin + "." + "a" * 43, refused),
+        ("junk", "isn't a complete invitation"),
+    ):
+        with pytest.raises(ValueError, match=reason):
             join(HOST, gate.port, invalid)
     expired = gate.invite(0.01)
     time.sleep(0.04)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=refused):
         join(HOST, gate.port, expired)
     assert peers.empty()
     client = join(HOST, gate.port, invitation)

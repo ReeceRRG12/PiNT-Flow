@@ -7,7 +7,7 @@ import struct
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -26,21 +26,24 @@ def port(live_io):
         return sock.getsockname()[1]
 
 
-def expand(secret, label, size):
+def expansion(label, size):
     label = b"tls13 " + label
-    info = struct.pack("!HB", size, len(label)) + label + b"\0\x01"
-    return hmac.digest(secret, info, "sha384")[:size]
+    return struct.pack("!HB", size, len(label)) + label + b"\0\x01"
 
 
 def key_updates(secret):
     """Valid TLS key changes without end. OpenSSL handles each one and reads on."""
     header, message = b"\x17\x03\x03\x00\x16", b"\x18\x00\x00\x01\x00\x16"
+    # Work these out once. The flood must outpace OpenSSL at the other end.
+    for_key, for_iv = expansion(b"key", 32), expansion(b"iv", 12)
+    for_next = expansion(b"traffic upd", 48)
     while True:
         batch = bytearray()
         for _ in range(1000):
-            key = AESGCM(expand(secret, b"key", 32))
-            batch += header + key.encrypt(expand(secret, b"iv", 12), message, header)
-            secret = expand(secret, b"traffic upd", 48)
+            key = AESGCM(hmac.digest(secret, for_key, "sha384")[:32])
+            nonce = hmac.digest(secret, for_iv, "sha384")[:12]
+            batch += header + key.encrypt(nonce, message, header)
+            secret = hmac.digest(secret, for_next, "sha384")
         yield batch
 
 
@@ -80,12 +83,10 @@ def flood(tls, keys):
         assert not thread.is_alive()
 
 
-@pytest.mark.parametrize("ending", ["stop", "lifetime"])
-def test_flood_cannot_hold_a_server(port, tmp_path, ending):
-    keys = tmp_path / "keys"
-    server = native.NativeServer(
-        HOST, port, seconds=60 if ending == "stop" else 3, advertise=False
-    )
+@contextmanager
+def flooded(port, keys, seconds):
+    """A server that is busy with a flood, and the time it started."""
+    server = native.NativeServer(HOST, port, seconds=seconds, advertise=False)
     began = time.monotonic()
     server.start()
     try:
@@ -97,16 +98,34 @@ def test_flood_cannot_hold_a_server(port, tmp_path, ending):
             flood(tls, keys),
         ):
             assert server.status()["state"] == "Handshake"
-            if ending == "stop":
-                server.stop()
-            else:
-                server._thread.join(max(0, began + 5 - time.monotonic()))
-            status = server.status()
-        assert not status["running"], status
-        assert status["state"] == ("Stopped" if ending == "stop" else "Expired")
-        assert status["error"] == ("" if ending == "stop" else "Server lifetime ended.")
+            yield server, began
+        # Without the time limit, it still has to work through what had already arrived.
+        server._thread.join(20)
     finally:
         server.stop()
+
+
+@pytest.mark.parametrize("ending", ["stop", "lifetime"])
+def test_flood_cannot_hold_a_server(port, tmp_path, ending):
+    with flooded(port, tmp_path / "keys", 60 if ending == "stop" else 3) as (server, began):
+        if ending == "stop":
+            server.stop()
+        else:
+            server._thread.join(max(0, began + 5 - time.monotonic()))
+        status = server.status()
+    assert not status["running"], status
+    assert status["state"] == ("Stopped" if ending == "stop" else "Expired")
+    assert status["error"] == ("" if ending == "stop" else "Server lifetime ended.")
+
+
+def test_same_flood_holds_a_server_without_the_time_limit(port, tmp_path, monkeypatch):
+    # If this skips, the flood is too slow here for the tests beside it to prove anything.
+    monkeypatch.setattr(native_io, "_on_time", lambda sock, guard: nullcontext())
+    with flooded(port, tmp_path / "keys", 3) as (server, began):
+        server._thread.join(max(0, began + 6 - time.monotonic()))
+        held = server.status()["running"]
+    if not held:
+        pytest.skip("OpenSSL outpaced the flood on this computer.")
 
 
 def test_flood_cannot_hold_a_client(port, tmp_path):
