@@ -4,6 +4,7 @@ import os
 import platform
 import sys
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +38,8 @@ SUITES = {
     "update_storage": "*",
     "windows_package": "*",
 }
+if find_spec("PySide6") is not None:
+    SUITES["ui"] = "live_av_blocks_client_and_server failed_join_shows_its_reason"
 
 
 def install_guard():

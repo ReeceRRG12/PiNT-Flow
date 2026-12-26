@@ -139,7 +139,13 @@ def fake_link(monkeypatch):
 
 
 def configure(page, role):
-    page.owner = SimpleNamespace(stock_engine=Mock(return_value=object()), closing=False)
+    page.owner = SimpleNamespace(
+        stock_engine=Mock(return_value=object()),
+        closing=False,
+        client=SimpleNamespace(testing=False),
+        server=SimpleNamespace(task=None),
+        controller=SimpleNamespace(endpoint=None),
+    )
     assert page.role.currentData() == "simulation"
     page.role.setCurrentIndex(page.role.findData(role))
     page.local_ip.setText("192.0.2.1")
@@ -288,3 +294,52 @@ def test_invitation_disappears_on_pairing_before_the_test_ends(fake_link, page):
     assert not page.invite.text() and page.stop.isEnabled() and page.job
     page.stop.click()
     wait_for(lambda: page.job is None)
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("other", ["client", "server", "managed", "during-check"])
+def test_live_av_waits_for_other_measurements(fake_link, page, role, other):
+    configure(page, role)
+    if role == "client":
+        page.token.setText(TOKEN)
+    if other == "client":
+        page.owner.client.testing = True
+    elif other == "server":
+        page.owner.server.task = object()
+    elif other == "managed":
+        page.owner.controller.endpoint = SimpleNamespace(busy=True)
+    else:
+
+        def lookup():
+            page.owner.controller.endpoint = SimpleNamespace(busy=True)
+            return object()
+
+        page.owner.stock_engine.side_effect = lookup
+    page.approve.click()
+    page.start.click()
+    assert not page.job and not page.approve.isChecked()
+    assert "finish" in page.status.text().lower()
+    fake_link.run_client.assert_not_called()
+    fake_link.run_peer.assert_not_called()
+    assert not page.testing
+
+
+def test_live_av_stays_busy_until_stop_completes(fake_link, page):
+    configure(page, "peer")
+    release = threading.Event()
+
+    def peer(*_, **kwargs):
+        release.wait(1)
+        raise ValueError("Cancelled")
+
+    fake_link.run_peer.side_effect = peer
+    page.approve.click()
+    page.start.click()
+    try:
+        assert page.testing
+        page.stop.click()
+        assert page.testing
+    finally:
+        release.set()
+        wait_for(lambda: page.job is None)
+    assert not page.testing

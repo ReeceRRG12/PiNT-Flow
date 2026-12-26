@@ -367,12 +367,15 @@ class ServerPage(QWidget):
             return
         if not self.start.isEnabled():
             return
+        if self.owner.video.testing:
+            self.owner.notice("Wait for the AV video path test to finish or stop it first.")
+            return
         engine = None if self.is_native else self.owner.stock_engine()
         if not self.is_native and not engine:
             self.owner.notice("Select a trusted local iPerf3 executable in Settings first.")
             return
         # A pending address refresh can complete while iPerf3 is being checked.
-        if self.bind.missing:
+        if self.bind.missing or self.owner.video.testing:
             return
         device = self.bind.selected_device()
         self._capabilities()

@@ -486,6 +486,11 @@ def test_failed_join_shows_its_reason(managed, monkeypatch):
     # The device refuses a group while this computer's own test runs.
     page.owner.client.testing = True
     assert made[0]["other_test"]()
+    page.owner.client.testing = False
+    page.owner.video.testing = True
+    assert made[0]["other_test"]()
+    page.owner.video.testing = False
+    assert not made[0]["other_test"]()
 
 
 def test_update_notice_opens_settings_about(tmp_path, monkeypatch):
@@ -1808,3 +1813,16 @@ def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_live_av_blocks_client_and_server(managed, monkeypatch):
+    w = managed.owner
+    w.server.transport.setCurrentText("iPerf3")
+    w.server.start.setEnabled(True)
+    w.video.testing = True
+    monkeypatch.setattr(w, "stock_engine", lambda: pytest.fail("Overlapping test started"))
+    w.client.begin()
+    assert "AV" in w.statusBar().currentMessage()
+    w.notice("")
+    w.server._start()
+    assert "AV" in w.statusBar().currentMessage()

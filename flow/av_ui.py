@@ -51,7 +51,7 @@ class VideoPath(QWidget):
         self.owner = window
         self.cancel = threading.Event()
         self.job = self.result = None
-        self.starting = self.copied_invite = False
+        self.starting = self.copied_invite = self.testing = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
@@ -266,6 +266,13 @@ class VideoPath(QWidget):
             self.preview.setText(str(exc))
             self.approve.setEnabled(False)
 
+    def _require_idle(self):
+        endpoint = self.owner.controller.endpoint
+        if self.owner.client.testing or (endpoint and endpoint.busy):
+            raise ValueError("Wait for the Client or managed test to finish.")
+        if self.owner.server.task is not None:
+            raise ValueError("Stop the server and wait for it to finish first.")
+
     def begin(self):
         approved = self.approve.isChecked() and self.approve.isEnabled()
         if self.job or self.starting or not approved:
@@ -321,6 +328,10 @@ class VideoPath(QWidget):
                 safety.require_live()
                 if self.owner is None or self.owner.closing:
                     raise ValueError("Live testing requires the Flow window.")
+                # Reserve this computer until the worker has finished, including
+                # pairing and teardown. Managed workers only read the boolean.
+                self.testing = True
+                self._require_idle()
                 # Checking a new engine runs a nested Qt loop. A stop, close or edit
                 # in that loop revokes the approval before any pairing can start.
                 engine = self.owner.stock_engine()
@@ -328,6 +339,7 @@ class VideoPath(QWidget):
                     raise ValueError("Cancelled before pairing.")
                 if not engine:
                     raise ValueError("Check iPerf3 in Settings.")
+                self._require_idle()
             self.job = Task(self).start(run, self.finish, self.failed, self.progress)
             self.starting = False
         except (RuntimeError, ValueError, OSError) as exc:
@@ -372,7 +384,7 @@ class VideoPath(QWidget):
             self.status.setText("Stopping AV test…")
 
     def ready(self):
-        self.starting = False
+        self.starting = self.testing = False
         if self.job:
             self.job.deleteLater()
             self.job = None

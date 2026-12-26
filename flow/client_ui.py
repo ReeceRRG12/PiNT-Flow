@@ -687,8 +687,11 @@ class Client(QWidget):
         self._prepare("Simulating", "Offline example at 1 Mbps for two seconds each way.")
         self.job = Task(self).start(lambda _: simulate(cancel=self.cancel), self.finish, failed)
 
-    def _managed(self):
+    def _other_test(self):
         """Two tests at once on one computer would each measure the other's traffic."""
+        if self.window.video.testing:
+            self.window.notice("Wait for the AV video path test to finish or stop it first.")
+            return True
         endpoint = self.window.controller.endpoint
         if endpoint and endpoint.busy:
             self.window.notice(
@@ -701,7 +704,7 @@ class Client(QWidget):
         if OFFLINE_NOTICE:
             self.window.notice(OFFLINE_NOTICE)
             return
-        if self._managed():
+        if self._other_test():
             return
         use_native = self.is_native
         engine = None if use_native else self.window.stock_engine()
@@ -736,7 +739,7 @@ class Client(QWidget):
             ):
                 return
         # One may have started during the iPerf3 check or the question above.
-        if self._managed():
+        if self._other_test():
             return
         self._prepare(
             "Preparing",
