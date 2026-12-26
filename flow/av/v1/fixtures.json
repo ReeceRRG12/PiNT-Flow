@@ -1,0 +1,51 @@
+{
+  "schema": "pint.av.fixtures/1",
+  "defaults": {"profile": "adaptive-1080p60", "bitrate_mbps": null, "mode": "quick", "ceiling_mbps": 940, "local": "encoder", "reverse": false},
+  "cases": {
+    "healthy": {
+      "label": "Healthy delivery",
+      "expected": {"outcome": "completed", "profile_verdict": "fits", "highest_clean_mbps": 500, "recommended_mbps": 404}
+    },
+    "burst": {
+      "label": "Brief loss hidden by the average",
+      "loss_by_second": {"3": 0.01},
+      "expected": {"outcome": "completed", "profile_verdict": "failed", "highest_clean_mbps": null, "recommended_mbps": null}
+    },
+    "headroom": {
+      "label": "Clean path with too little headroom",
+      "settings": {"ceiling_mbps": 450},
+      "expected": {"outcome": "completed", "profile_verdict": "insufficient_headroom", "highest_clean_mbps": 450, "recommended_mbps": 364}
+    },
+    "sender": {
+      "label": "Sender bottleneck",
+      "sender_percent": 85,
+      "expected": {"outcome": "inconclusive", "profile_verdict": "inconclusive", "highest_clean_mbps": null, "recommended_mbps": null}
+    },
+    "missing": {
+      "label": "Missing receiver data",
+      "missing_receiver": true,
+      "expected": {"outcome": "inconclusive", "profile_verdict": "inconclusive", "highest_clean_mbps": null, "recommended_mbps": null}
+    },
+    "cancel": {
+      "label": "Stop after two seconds",
+      "cancel_after_s": 2,
+      "expected": {"outcome": "cancelled", "profile_verdict": "inconclusive", "highest_clean_mbps": null, "recommended_mbps": null}
+    },
+    "ceiling": {
+      "label": "Clean to the ceiling",
+      "settings": {"mode": "search", "ceiling_mbps": 735, "local": "decoder"},
+      "expected": {"outcome": "completed", "profile_verdict": "fits", "highest_clean_mbps": 735, "recommended_mbps": 594}
+    },
+    "sustained": {
+      "label": "Sustained loss · early stop",
+      "loss_by_second": {"1": 2, "2": 2},
+      "expected": {"outcome": "stopped", "profile_verdict": "inconclusive", "highest_clean_mbps": null, "recommended_mbps": null}
+    },
+    "edge": {
+      "label": "Loss from 700 Mbps",
+      "settings": {"mode": "search"},
+      "from_mbps": 700, "loss_by_second": {"3": 0.08},
+      "expected": {"outcome": "completed", "profile_verdict": "fits", "highest_clean_mbps": 600, "recommended_mbps": 485}
+    }
+  }
+}

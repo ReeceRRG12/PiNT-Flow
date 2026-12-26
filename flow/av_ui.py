@@ -1,0 +1,451 @@
+"""Separate AV simulation, live client and supervised peer with per-run consent."""
+
+import json
+import threading
+
+from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Signal
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QLineEdit,
+    QPlainTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import av, safety
+from .av import live
+from .av.plan import CATALOGUE, LIMITS
+from .av.report import confirmation_line
+from .exchange import reject_invitations
+from .widgets import Task, button, field, label, panel, row, spin
+
+
+def choices(options):
+    box = QComboBox()
+    for key, text in options.items():
+        box.addItem(text, key)
+    return box
+
+
+def show_field(layout, visible):
+    for i in range(layout.count()):
+        layout.itemAt(i).widget().setVisible(visible)
+
+
+def public_message(message):
+    try:
+        reject_invitations(message)
+    except ValueError:
+        return "Private invitation withheld."
+    return message
+
+
+class VideoPath(QWidget):
+    reveal = Signal(QWidget)
+
+    def __init__(self, window=None):
+        super().__init__()
+        self.owner = window
+        self.cancel = threading.Event()
+        self.job = self.result = None
+        self.starting = self.copied_invite = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        setup, form = panel()
+        layout.addWidget(setup)
+        self.role = choices(
+            {"simulation": "Simulation", "client": "Live client", "peer": "Live peer"}
+        )
+        self.role.setAccessibleName("AV test role")
+        if safety.OFFLINE_NOTICE:
+            self.role.setToolTip(safety.OFFLINE_NOTICE)
+            for i in (1, 2):
+                self.role.model().item(i).setEnabled(False)
+        self.banner = label("", "eyebrow", True)
+        form.addLayout(row(self.role, self.banner))
+        self.fields = QWidget()
+        fields = QVBoxLayout(self.fields)
+        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setSpacing(12)
+        form.addWidget(self.fields)
+        self.scenario = choices(av.SCENARIOS)
+        self.example_box = field("Load example", self.scenario)
+        self.mode = choices({"quick": "Quick profile check", "search": "Stepped search"})
+        fields.addLayout(row(self.example_box, field("Test", self.mode)))
+        self.profile = choices(av.PROFILES)
+        self.bitrate = spin(1, CATALOGUE["profiles"]["custom"]["max_mbps"], 400, " Mbps")
+        self.rate_box = field("Working bitrate", self.bitrate)
+        fields.addLayout(
+            row(field("Crestron DM-NVX-363 or custom bitrate", self.profile), self.rate_box)
+        )
+        self.local = choices({"encoder": "Encoder end", "decoder": "Decoder end"})
+        self.ceiling = spin(LIMITS["min_mbps"], LIMITS["max_mbps"], LIMITS["max_mbps"], " Mbps")
+        self.reverse = QCheckBox("Reverse only")
+        self.reverse.setToolTip("Test decoder to encoder as a separate run.")
+        fields.addLayout(
+            row(
+                field("This computer", self.local),
+                field("UDP ceiling", self.ceiling),
+                self.reverse,
+            )
+        )
+        self.network = QWidget()
+        connection = QVBoxLayout(self.network)
+        connection.setContentsMargins(0, 0, 0, 0)
+        connection.setSpacing(12)
+        fields.addWidget(self.network)
+        connection.addWidget(
+            label(
+                "Start the peer first. Match profile, bitrate, test, ceiling, reverse choice "
+                "and ports. Select opposite locations. Restrict the iPerf3 TCP and UDP port "
+                "to the other computer in the firewall.",
+                "muted",
+                True,
+            )
+        )
+        self.local_ip = QLineEdit()
+        self.peer_ip = QLineEdit()
+        self.port = spin(1, 65535, 5201)
+        self.control = spin(1, 65535, 5212)
+        connection.addLayout(
+            row(field("Local IPv4", self.local_ip), field("Expected remote IPv4", self.peer_ip))
+        )
+        connection.addLayout(
+            row(field("iPerf3 TCP and UDP", self.port), field("Control TCP", self.control))
+        )
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.Password)
+        self.token.setPlaceholderText("Paste the private invitation from the live peer")
+        self.token_box = field("Single-use invitation", self.token)
+        connection.addLayout(self.token_box)
+        self.preview = label("", "", True)
+        form.addWidget(self.preview)
+        self.approve = QCheckBox("I confirm an isolated network or a maintenance window.")
+        form.addWidget(self.approve)
+        self.start = button("Start simulation", self.begin, "primary")
+        self.stop = button("Stop", self.halt)
+        self.stop.setEnabled(False)
+        self.status = label("", "muted", True)
+        form.addLayout(row(self.start, self.stop, self.status))
+        self.pairing = QWidget()
+        share = QVBoxLayout(self.pairing)
+        share.setContentsMargins(0, 0, 0, 0)
+        self.invite = QLineEdit()
+        self.invite.setReadOnly(True)
+        self.invite.setAccessibleName("Private single-use invitation")
+        self.copy_invite = button("Copy invitation", self.copy_invitation)
+        share.addLayout(row(self.invite, self.copy_invite))
+        share.addWidget(
+            label(
+                "Share privately with the approved client. Clipboard history can keep copies.",
+                "muted",
+                True,
+            )
+        )
+        self.pairing.hide()
+        form.addWidget(self.pairing)
+
+        self.results, box = panel()
+        layout.addWidget(self.results, 1)
+        self.copy = button("Copy report", self.copy_report)
+        self.save = button("Save JSON…", self.save_result)
+        self.heading = label("", "subtitle", True)
+        box.addLayout(row(self.heading, self.copy, self.save))
+        self.highest = label("", "metric")
+        self.working = label("", "metric")
+        box.addLayout(
+            row(
+                field("Highest clean 30 s request", self.highest),
+                field("Recommended bitrate", self.working),
+            )
+        )
+        self.delivery = label("", "", True)
+        box.addWidget(self.delivery)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setAccessibleName("AV commissioning report")
+        self.text.setMinimumHeight(220)
+        box.addWidget(self.text)
+        self.saved = label("", "muted", True)
+        box.addWidget(self.saved)
+        self.results.hide()
+        layout.addStretch()
+
+        self.role.currentIndexChanged.connect(self.select_role)
+        self.scenario.currentIndexChanged.connect(self.load_example)
+        self.profile.currentIndexChanged.connect(self.select_profile)
+        for box in (self.mode, self.local):
+            box.currentIndexChanged.connect(self.refresh)
+        self.reverse.toggled.connect(self.refresh)
+        for spinbox in (self.bitrate, self.ceiling, self.port, self.control):
+            spinbox.valueChanged.connect(self.refresh)
+        for entry in (self.local_ip, self.peer_ip, self.token):
+            entry.textChanged.connect(self.refresh)
+        self.approve.toggled.connect(self.start.setEnabled)
+        self.start.setEnabled(False)
+        self.select_role()
+
+    def select_role(self):
+        role = self.role.currentData()
+        self.token.setText("")
+        show_field(self.example_box, role == "simulation")
+        show_field(self.token_box, role == "client")
+        self.network.setVisible(role != "simulation")
+        if role == "simulation":
+            self.banner.setText("OFFLINE · NO TRAFFIC OR HISTORY ENTRY")
+            self.start.setText("Start simulation")
+            self.load_example()
+        else:
+            self.banner.setText("LIVE BETA · UNVERIFIED · REAL TRAFFIC")
+            self.start.setText("Start live peer" if role == "peer" else "Start live test")
+            self.refresh()
+
+    def load_example(self):
+        settings = av.example_settings(self.scenario.currentData())
+        self.profile.setCurrentIndex(self.profile.findData(settings.profile))
+        self.mode.setCurrentIndex(self.mode.findData(settings.mode))
+        self.local.setCurrentIndex(self.local.findData(settings.local))
+        self.ceiling.setValue(settings.ceiling_mbps)
+        self.bitrate.setValue(settings.bitrate_mbps or 400)
+        self.reverse.setChecked(settings.reverse)
+        self.select_profile()
+
+    def select_profile(self):
+        profile = CATALOGUE["profiles"][self.profile.currentData()]
+        if "min_mbps" in profile:
+            self.bitrate.setRange(profile["min_mbps"], profile["max_mbps"])
+        show_field(self.rate_box, "min_mbps" in profile)
+        self.refresh()
+
+    def settings(self):
+        profile = self.profile.currentData()
+        return av.Settings(
+            profile=profile,
+            bitrate_mbps=None if self.bitrate.isHidden() else self.bitrate.value(),
+            mode=self.mode.currentData(),
+            ceiling_mbps=self.ceiling.value(),
+            local=self.local.currentData(),
+            reverse=self.reverse.isChecked(),
+        )
+
+    def plan(self):
+        settings, role = self.settings(), self.role.currentData()
+        if role == "simulation":
+            return av.preview(settings), None, True
+        if safety.OFFLINE_NOTICE:
+            raise ValueError(safety.OFFLINE_NOTICE)
+        link = live.Link(
+            self.local_ip.text().strip(),
+            self.peer_ip.text().strip(),
+            self.port.value(),
+            self.control.value(),
+        )
+        preview = live.preview_live(settings, link, peer=role == "peer")
+        valid = role == "peer" or live.valid_invitation(self.token.text().strip())
+        if not valid:
+            preview += "\nPaste a valid single-use invitation from the live peer."
+        return preview, link, valid
+
+    def refresh(self):
+        self.approve.setChecked(False)
+        if self.starting or self.job:
+            self.halt()
+            return
+        self.status.clear()
+        self.results.hide()
+        self.result = None
+        try:
+            preview, _, valid = self.plan()
+            self.preview.setText(preview)
+            self.approve.setEnabled(valid)
+        except ValueError as exc:
+            self.preview.setText(str(exc))
+            self.approve.setEnabled(False)
+
+    def begin(self):
+        approved = self.approve.isChecked() and self.approve.isEnabled()
+        if self.job or self.starting or not approved:
+            return
+        try:
+            preview, link, valid = self.plan()
+        except ValueError:
+            self.refresh()
+            return
+        if not valid or self.preview.text() != preview:
+            self.refresh()
+            return
+        self.starting = True
+        self.cancel.clear()
+        role = self.role.currentData()
+        settings, scenario = self.settings(), self.scenario.currentData()
+        token = self.token.text().strip()
+        self.clear_token()
+        self.result = None
+        self.results.hide()
+        self.role.setEnabled(False)
+        self.fields.setEnabled(False)
+        self.approve.setEnabled(False)
+        self.start.setEnabled(False)
+        self.stop.setEnabled(True)
+        self.stop.setFocus()
+        self.reveal.emit(self.stop)
+        self.status.setText("Starting simulation…" if link is None else "Checking iPerf3…")
+
+        def run(emit):
+            options = dict(
+                approved=approved,
+                cancel=self.cancel,
+                progress=lambda message: emit("progress", message),
+            )
+            if link is None:
+                return av.simulate(settings, scenario, tick=0.07, **options)
+            safety.require_live()
+            if self.cancel.is_set():
+                raise ValueError("Cancelled before pairing.")
+            if role == "peer":
+                return live.run_peer(
+                    settings,
+                    link,
+                    engine,
+                    invite=lambda value: emit("invite", value),
+                    **options,
+                )
+            return live.run_client(settings, link, engine, token, **options)
+
+        try:
+            if link is not None:
+                safety.require_live()
+                if self.owner is None or self.owner.closing:
+                    raise ValueError("Live testing requires the Flow window.")
+                # Checking a new engine runs a nested Qt loop. A stop, close or edit
+                # in that loop revokes the approval before any pairing can start.
+                engine = self.owner.stock_engine()
+                if self.cancel.is_set() or self.owner.closing or not self.approve.isChecked():
+                    raise ValueError("Cancelled before pairing.")
+                if not engine:
+                    raise ValueError("Check iPerf3 in Settings.")
+            self.job = Task(self).start(run, self.finish, self.failed, self.progress)
+            self.starting = False
+        except (RuntimeError, ValueError, OSError) as exc:
+            self.failed(str(exc))
+
+    def progress(self, event, message):
+        if self.cancel.is_set() or not self.job:
+            return
+        if event == "invite":
+            self.set_invite(message)
+        else:
+            self.status.setText(public_message(message))
+
+    def clear_token(self):
+        with QSignalBlocker(self.token):
+            self.token.setText("")  # Drop undo history too.
+
+    def set_invite(self, invitation=""):
+        if self.copied_invite:
+            clipboard = QApplication.clipboard()
+            if clipboard.text() == self.invite.text():
+                clipboard.clear()
+            self.copied_invite = False
+        self.invite.setText(invitation)
+        self.pairing.setVisible(bool(invitation))
+        if invitation:
+            self.reveal.emit(self.pairing)
+
+    def copy_invitation(self):
+        if self.job and self.invite.text() and not self.cancel.is_set():
+            QApplication.clipboard().setText(self.invite.text())
+            self.copied_invite = True
+            self.status.setText("Invitation copied. Share it privately.")
+
+    def halt(self):
+        self.cancel.set()
+        self.approve.setChecked(False)
+        self.clear_token()
+        self.set_invite()
+        self.stop.setEnabled(False)
+        if self.starting or self.job:
+            self.status.setText("Stopping AV test…")
+
+    def ready(self):
+        self.starting = False
+        if self.job:
+            self.job.deleteLater()
+            self.job = None
+        self.set_invite()
+        self.stop.setEnabled(False)
+        self.role.setEnabled(True)
+        self.fields.setEnabled(True)
+        self.refresh()
+
+    def failed(self, message):
+        self.ready()
+        self.status.setText(f"AV test ended. {public_message(message)}")
+
+    def finish(self, result):
+        try:
+            reject_invitations(json.dumps(result, allow_nan=False))
+            text = av.report(result)
+            delivery = confirmation_line(result)
+        except (KeyError, TypeError, IndexError, ValueError):
+            self.failed("Cannot display incomplete or private evidence.")
+            return
+        self.ready()
+        self.result = result
+        outcome = result["outcome"]
+        verdict = result["profile_verdict"] if outcome == "completed" else outcome
+        self.source = "Live beta" if result["source"] == "live" else "Simulated"
+        self.status.setText(f"{self.source} · {outcome}")
+        summary = (
+            f"{result['target_mbps']} Mbps fits"
+            if verdict == "fits"
+            else verdict.replace("_", " ")
+        )
+        self.heading.setText(f"{self.source} · {summary}")
+        if result["source"] == "live":
+            delivery += "\nReport and JSON include both IP addresses. Share privately."
+        self.delivery.setText(delivery)
+        for widget, key in (
+            (self.highest, "highest_clean_mbps"),
+            (self.working, "recommended_mbps"),
+        ):
+            rate = result[key]
+            widget.setText(f"{rate} Mbps" if rate is not None else "None")
+        self.text.setPlainText(text)
+        self.saved.hide()
+        self.results.show()
+        if self.isVisible():
+            self.reveal.emit(self.results)
+            # On a short screen centring the full report can crop its verdict.
+            self.reveal.emit(self.heading)
+
+    def feedback(self, message):
+        self.saved.setText(message)
+        self.saved.show()
+        self.reveal.emit(self.saved)
+
+    def copy_report(self):
+        QApplication.clipboard().setText(self.text.toPlainText())
+        self.feedback(f"{self.source} report copied.")
+
+    def save_result(self):
+        source = self.result["source"]
+        path, _ = QFileDialog.getSaveFileName(
+            self, f"Save {source} evidence", f"{source}-av.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        data = json.dumps(self.result, ensure_ascii=False, allow_nan=False, indent=2).encode()
+        target = QSaveFile(path)
+        if (
+            not target.open(QIODevice.WriteOnly)
+            or target.write(data) != len(data)
+            or not target.commit()
+        ):
+            self.feedback(f"Could not save the AV result. {target.errorString()}")
+        else:
+            self.feedback(f"{self.source} JSON saved.")

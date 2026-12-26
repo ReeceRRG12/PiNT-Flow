@@ -1,5 +1,6 @@
 """Session-only TLS. The peer must still be approved before any test actions."""
 
+import errno
 import hashlib
 import json
 import math
@@ -104,7 +105,7 @@ class Channel:
             except (ValueError, OSError):
                 raise ConnectionError("Control channel closed") from None
 
-    def send(self, message: dict):
+    def send(self, message: dict, *, timeout=15):
         if not isinstance(message, dict):
             raise ValueError("Expected an object")
         try:
@@ -116,7 +117,7 @@ class Channel:
         if len(data) > _MAX:
             raise ValueError("Control message too large")
         with self._write:
-            deadline = monotonic() + 15
+            deadline = monotonic() + timeout
             view = memoryview(len(data).to_bytes(4, "big") + data)
             try:
                 while view:
@@ -266,7 +267,51 @@ class Gate:
         self._thread.join(1)
 
 
-def join(host: str, port: int, invite: str) -> Channel:
+def _check_pairing(cancel, deadline):
+    if cancel.is_set():
+        raise ValueError("Pairing cancelled.")
+    if monotonic() >= deadline:
+        raise TimeoutError("Pairing timed out.")
+
+
+def _wait_socket(sock, writing, cancel, deadline):
+    while True:
+        _check_pairing(cancel, deadline)
+        read, write, errors = select.select(
+            [] if writing else [sock], [sock] if writing else [], [sock], 0.025
+        )
+        if read or write or errors:
+            return
+
+
+def _bound_connect(sock, source, address, cancel, deadline):
+    """One non-blocking IPv4 attempt, cancellable even before TLS starts."""
+    _check_pairing(cancel, deadline)
+    sock.setblocking(False)
+    sock.bind((validate_bind(source), 0))
+    code = sock.connect_ex(address)
+    if code in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+        _wait_socket(sock, True, cancel, deadline)
+        code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+    if code:
+        raise OSError(code, "Connection failed")
+    if sock.getsockname()[0] != source:
+        raise ValueError("The control connection left the approved address.")
+
+
+def _handshake(sock, cancel, deadline):
+    while True:
+        _check_pairing(cancel, deadline)
+        try:
+            sock.do_handshake()
+            return
+        except ssl.SSLWantReadError:
+            _wait_socket(sock, False, cancel, deadline)
+        except ssl.SSLWantWriteError:
+            _wait_socket(sock, True, cancel, deadline)
+
+
+def join(host: str, port: int, invite: str, *, source: str = "", cancel=None) -> Channel:
     require_live()
     target = validate_bind(host)
     if not isinstance(invite, str) or not re.fullmatch(
@@ -283,7 +328,17 @@ def join(host: str, port: int, invite: str) -> Channel:
     context.verify_mode = ssl.CERT_NONE
     place = f"{target} on port {port}"
     try:
-        sock = socket.create_connection((target, port), timeout=5)
+        if source:
+            cancel = cancel if cancel is not None else threading.Event()
+            deadline = monotonic() + 5
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                _bound_connect(sock, source, (target, port), cancel, deadline)
+            except BaseException:
+                sock.close()
+                raise
+        else:
+            sock = socket.create_connection((target, port), timeout=5)
     except TimeoutError:
         raise ConnectionError(
             f"No answer from {place}. Check the controller's address and firewall."
@@ -298,7 +353,11 @@ def join(host: str, port: int, invite: str) -> Channel:
         "The secure connection failed. Check that both computers run the same version of Flow."
     )
     try:
-        sock = context.wrap_socket(sock)
+        if source:
+            sock = context.wrap_socket(sock, do_handshake_on_connect=False)
+            _handshake(sock, cancel, deadline)
+        else:
+            sock = context.wrap_socket(sock)
         digest = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
         if not secrets.compare_digest(pin, digest):
             reason = (
@@ -312,10 +371,24 @@ def join(host: str, port: int, invite: str) -> Channel:
         )
         sock.setblocking(False)
         channel = Channel(sock)
-        channel.send({"ticket": token})
-        if channel.receive(5, limit=256) != {"paired": True}:
+        if source:
+            _check_pairing(cancel, deadline)
+            channel.send({"ticket": token}, timeout=0.25)
+            while True:
+                _check_pairing(cancel, deadline)
+                try:
+                    reply = channel.receive(0.025, limit=256)
+                    break
+                except TimeoutError:
+                    continue
+        else:
+            channel.send({"ticket": token})
+            reply = channel.receive(5, limit=256)
+        if reply != {"paired": True}:
             raise ValueError
         return channel
     except (OSError, ValueError):
         sock.close()
+        if source and cancel.is_set():
+            raise ValueError("Pairing cancelled.") from None
         raise ValueError(reason) from None

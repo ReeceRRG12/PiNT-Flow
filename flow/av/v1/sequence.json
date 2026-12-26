@@ -1,0 +1,27 @@
+{
+  "schema": "pint.av.sequence/1",
+  "transport": {
+    "protocol": "UDP", "streams": 1, "payload_bytes": 1200,
+    "interval_s": 1, "pacing_timer_us": 1000, "ipv4_tagged_overhead_bytes": 70
+  },
+  "supervision": {
+    "protocol": "pint.av.control/1", "invitation_s": 120, "control_port": 5212,
+    "heartbeat_s": 0.25, "heartbeat_timeout_s": 2, "sender_tolerance_percent": 0.5,
+    "max_download_tail_ms": 5
+  },
+  "limits": {"min_mbps": 1, "max_mbps": 940, "max_load_s": 175, "max_wall_s": 240},
+  "budget": {"reserve_percent": 15, "extra_percent": 5},
+  "criteria": {
+    "min_sender_percent": 99, "min_receiver_percent": 99,
+    "min_interval_percent": 95, "max_jitter_ms": 1, "max_lost_packets": 0,
+    "repeat_below_or_equal_loss_percent": 0.1, "repeat_up_to_jitter_ms": 2,
+    "stop_loss_percent": 1, "stop_consecutive_intervals": 2, "feedback_timeout_s": 2
+  },
+  "probe_s": 5, "step_mbps": 100, "confirm_s": 30,
+  "max_repeats": 1, "max_confirmations": 2,
+  "quick": "Probe the smaller of the ceiling and ceil(ceil(profile Mbps) * 105 / (85 * 0.99)).",
+  "search": "Probe ascending multiples of 100 below the ceiling, then the exact ceiling. End on the first non-clean rate.",
+  "repeat": "Repeat a borderline probe or confirmation once at the same rate and duration. Keep the worse result. Never erase a loss or jitter excursion.",
+  "confirm": "Confirm the highest clean probe for 30 s. On a failed or borderline confirmation try the preceding clean candidate. Never retry an inconclusive, stopped or cancelled run.",
+  "working": "Floor the minimum of the confirmed request and both achieved rates across its clean trials times 85/105. No NVX recommendation below 200 Mbps. No forward recommendation from reverse tests."
+}

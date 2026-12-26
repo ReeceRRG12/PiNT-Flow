@@ -1,4 +1,4 @@
-# PiNT Flow 0.6.6
+# PiNT Flow 0.6.7
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
@@ -47,6 +47,28 @@ For a light connectivity check, choose **Limited test** on both ends. It default
 To keep Flow offline on macOS, Windows or Linux, set the environment variable `PINT_FLOW_OFFLINE=1` before starting it. This blocks live tests, listeners, pairing and iPerf3 execution, including loopback. It also blocks update checks and downloads, even if launch checks were enabled. History and simulation remain available.
 
 In **Client**, choose **Run simulation**. The example runs both ends in memory at 1 Mbps for two seconds each way. It ignores the selected destination, sends no network traffic and adds no History entry. A loopback test uses real local sockets and bypasses the physical network. Neither measures LAN speed.
+
+## AV video path
+
+### Simulation
+
+Open **AV video path**, leave **Simulation** selected and load **Loss from 700 Mbps** to see a stepped search. Or choose **Quick profile check** and select a DM-NVX-363 setting or custom bitrate. Set the UDP ceiling and choose which end runs the client. **Reverse only** checks decoder to encoder separately.
+
+Review the projected load, direction and duration. Confirm an isolated network or maintenance window, then choose **Start simulation**. **Stop** interrupts the replay. Copy the report or save its JSON. The simulator runs in memory without a listener, iPerf3 process or History entry. It cannot measure a real network.
+
+With the base dependencies, run `python -m flow.av edge` for the same example without a GUI. In the [simulated commissioning report](flow/av/v1/examples/commissioning.txt), 700 Mbps loses packets, 600 Mbps stays clean for 30 seconds, and the working budget is 485 Mbps after allowances. See the [v1 kit](flow/av/v1/README.md) for the model sources, pass criteria, peer requirements and portable data.
+
+### Supervised test on two computers
+
+**Live beta, checked with offline doubles only.** Use two computers running compatible AV supervisors on an isolated network or in an authorised maintenance window. A regular iPerf3 server cannot supervise this test. Restrict both ports to the approved pair. The invitation protects the control session. The separate iPerf3 listener accepts ordinary iPerf3 connections.
+
+1. Choose **Live peer** on one computer and **Live client** on the other. Enter the local and expected remote IPv4 addresses on each. The default ports are TCP 5212 for control and TCP plus UDP 5201 for iPerf3. Use one unambiguous route at each end.
+2. Set **This computer** to its actual location on each machine. Choose the same profile, test, ceiling and direction on both. Forward always sends from the encoder location to the decoder location. The client can sit at either end. **Reverse only** starts a separate diagnostic and cannot recommend a forward setting.
+3. Check the address arrow, load and duration on **both** computers. Confirm the isolation or maintenance window on the peer and choose **Start live peer**. Pass the private invitation to the client operator within two minutes. On the client paste it, review the plan, confirm the window and choose **Start live test**. Each approval covers just this sequence, including its displayed rechecks. A mismatch ends the session before load.
+4. Either operator can press **Stop**. The receiving computer checks every second. Two consecutive seconds of at least 1% loss or no delivery stop the run. Missing feedback, a broken control channel or a changed address also end the test. There is no automatic reconnect.
+5. Compare the highest clean 30-second request with the recommended working bitrate. A clean ceiling leaves the path limit unknown. Copy the report or save JSON privately, as both include endpoint addresses. AV results stay separate from History.
+
+A unicast measurement cannot certify multicast forwarding, switch queues, codec performance, picture quality or resolution. Check the actual AV system separately. See [supervision and scoring](flow/av/v1/README.md#peers) for limits, engine requirements and the Desktop and Beacon contract.
 
 ## Use iPerf3
 

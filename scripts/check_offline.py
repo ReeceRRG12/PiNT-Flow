@@ -1,4 +1,4 @@
-"""Run the offline verification set. Never start a GUI, helper or local listener."""
+"""Run the offline verification set. Use offscreen widgets only, no helper or listener."""
 
 import os
 import platform
@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Only reviewed pure tests belong here. Never pass a free-form test selector to this tool.
 SUITES = {
     "aggregate": "*",
+    "av": "*",
+    "av_live": "*",
+    "av_ui": "*",
     "comparison": "spread_and_deltas missing_zero_and_unmatched_roles incompatible real_windows_and_provenance native_window_includes_draining_the_link roam_is_a_changed_condition an_unknown_adapter_type_is_not_a_change "
     "redacted_copy_still_shows_a_roam",
     "contract": "*",
@@ -68,6 +71,7 @@ def install_guard():
 
 def main():
     os.environ["PINT_FLOW_OFFLINE"] = "1"
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
     attempted = install_guard()
     sys.dont_write_bytecode = True
     os.chdir(ROOT)

@@ -1,0 +1,226 @@
+{
+  "schema": "pint.av.result/1",
+  "catalogue": "pint.av.catalogue/1",
+  "sequence": "pint.av.sequence/1",
+  "source": "simulated",
+  "scenario": "edge",
+  "settings": {
+    "profile": "adaptive-1080p60",
+    "bitrate_mbps": null,
+    "mode": "search",
+    "ceiling_mbps": 940,
+    "local": "encoder",
+    "reverse": false
+  },
+  "direction": "encoder_to_decoder",
+  "iperf_direction": "upload",
+  "target_mbps": 400,
+  "outcome": "completed",
+  "reason": "Sustained confirmation passed.",
+  "trials": [
+    {
+      "phase": "probe",
+      "requested_mbps": 100,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 99.99936,
+      "receiver_mbps": 99.99936,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 99.9936,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    },
+    {
+      "phase": "probe",
+      "requested_mbps": 200,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 199.99872,
+      "receiver_mbps": 199.99872,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 199.9968,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    },
+    {
+      "phase": "probe",
+      "requested_mbps": 300,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 300.0,
+      "receiver_mbps": 300.0,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 300.0,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    },
+    {
+      "phase": "probe",
+      "requested_mbps": 400,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 399.99936,
+      "receiver_mbps": 399.99936,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 399.9936,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    },
+    {
+      "phase": "probe",
+      "requested_mbps": 500,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 499.99872,
+      "receiver_mbps": 499.99872,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 499.9968,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    },
+    {
+      "phase": "probe",
+      "requested_mbps": 600,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 600.0,
+      "receiver_mbps": 600.0,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 600.0,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    },
+    {
+      "phase": "probe",
+      "requested_mbps": 700,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 699.99936,
+      "receiver_mbps": 699.888,
+      "loss_percent": 0.01590858597356432,
+      "lost_packets": 58,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 2,
+        "end_s": 3,
+        "receiver_mbps": 699.4464,
+        "lost_packets": 58,
+        "loss_percent": 0.07954249352002962,
+        "jitter_ms": 0.15
+      },
+      "status": "borderline",
+      "reason": "Packet loss in the receiver evidence."
+    },
+    {
+      "phase": "repeat",
+      "requested_mbps": 700,
+      "duration_s": 5,
+      "observed_s": 5,
+      "sender_mbps": 699.99936,
+      "receiver_mbps": 699.888,
+      "loss_percent": 0.01590858597356432,
+      "lost_packets": 58,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 2,
+        "end_s": 3,
+        "receiver_mbps": 699.4464,
+        "lost_packets": 58,
+        "loss_percent": 0.07954249352002962,
+        "jitter_ms": 0.15
+      },
+      "status": "borderline",
+      "reason": "Packet loss in the receiver evidence."
+    },
+    {
+      "phase": "confirm",
+      "requested_mbps": 600,
+      "duration_s": 30,
+      "observed_s": 30,
+      "sender_mbps": 600.0,
+      "receiver_mbps": 600.0,
+      "loss_percent": 0.0,
+      "lost_packets": 0,
+      "jitter_ms": 0.1,
+      "worst_interval": {
+        "start_s": 0,
+        "end_s": 1,
+        "receiver_mbps": 600.0,
+        "lost_packets": 0,
+        "loss_percent": 0.0,
+        "jitter_ms": 0.1
+      },
+      "status": "clean",
+      "reason": "All receiver checks passed."
+    }
+  ],
+  "load_s": 70,
+  "highest_clean_probe_mbps": 600,
+  "highest_clean_mbps": 600,
+  "confirmed_payload_mbps": 600,
+  "recommended_mbps": 485,
+  "headroom_percent": 30.0,
+  "ceiling_reached_cleanly": false,
+  "profile_verdict": "fits",
+  "fixed_range_mbps": [
+    200,
+    485
+  ],
+  "eligible_profiles": [
+    "adaptive-1080p60"
+  ]
+}

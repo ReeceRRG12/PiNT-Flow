@@ -2,7 +2,7 @@ name: Full test suite on hosted loopback
 # Every test with a freshly built iPerf3, including the managed groups that no other job runs.
 on:
   push:
-    branches: ['release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6']
+    branches: ['release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7']
   workflow_dispatch:
 
 permissions:
@@ -77,3 +77,34 @@ jobs:
         if: failure() && runner.os == 'Windows' && steps.tests.outcome == 'failure'
         shell: pwsh
         run: netsh interface ipv4 show excludedportrange protocol=udp
+      - name: Check supervised AV at 10 Mbps in both placements on an isolated virtual link
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          py=$(command -v python)
+          handoff=$(mktemp -d)
+          sudo ip netns add avpeer
+          trap 'sudo ip netns del avpeer || true; sudo ip netns del avclient || true' EXIT
+          sudo ip netns add avclient
+          sudo ip link add avpeer netns avpeer type veth peer name avclient netns avclient
+          sudo ip -n avpeer addr add 192.0.2.22/30 dev avpeer
+          sudo ip -n avclient addr add 192.0.2.21/30 dev avclient
+          for side in avpeer avclient; do
+            sudo ip -n "$side" link set lo up
+            sudo ip -n "$side" link set "$side" up
+          done
+          check_av_side() {
+            sudo ip netns exec "$1" sudo -u "$(id -un)" env \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              timeout 180 "$py" -I -B scripts/check_av_hosted.py "$1" "$handoff"
+          }
+          check_av_side avpeer &
+          pid=$!
+          status=0
+          check_av_side avclient || status=1
+          wait "$pid" || status=1
+          test "$status" = 0
+          for location in encoder decoder; do
+            cmp "$handoff/avclient-$location.json" "$handoff/avpeer-$location.json"
+          done

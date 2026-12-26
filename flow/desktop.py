@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .av_ui import VideoPath
 from .brand import NAME, VERSION
 from .client_ui import Client
 from .controller_ui import ControllerPage
@@ -115,6 +116,10 @@ class Window(QMainWindow):
         self.add("Controller", self.controller)
         self.history = History(self)
         self.history_button = self.add("History", self.history)
+        self.video = VideoPath(self)
+        video_page = scroll_page(self.video)
+        self.video.reveal.connect(video_page.ensureWidgetVisible, Qt.QueuedConnection)
+        self.add("AV video path", video_page, scroll=False)
         nav.addStretch()
         nav.addWidget(label("SYSTEM", "eyebrow"))
         self.add("Interfaces", self.adapters())
@@ -409,13 +414,18 @@ class Window(QMainWindow):
             self.setEnabled(False)
             self.about.shutdown()
             self.client.cancel.set()
+            self.video.halt()
             self.server.shutdown()
             self.controller.shutdown()
         endpoint = self.controller.endpoint
-        if (endpoint and endpoint.busy) or (
-            self.client.job and self.client.job.thread.is_alive()
+        if (endpoint and endpoint.busy) or any(
+            job and job.thread.is_alive() for job in (self.client.job, self.video.job)
         ):
-            self.notice("Waiting for the test to finish saving…")
+            self.notice(
+                "Stopping the AV test…"
+                if self.video.job
+                else "Waiting for the test to finish saving…"
+            )
             event.ignore()
             QTimer.singleShot(100, self.close)
             return

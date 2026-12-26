@@ -94,6 +94,8 @@ if __name__ == "__main__":
         str(ROOT / "THIRD_PARTY.md") + ":.",
         "--add-data",
         str(notices(ROOT / "build" / "licences")) + ":licences",
+        "--add-data",
+        str(ROOT / "flow" / "av" / "v1") + ":flow/av/v1",
         "--onedir",
         "--name",
         NAME,

@@ -16,10 +16,22 @@ def package():
     name = f"PiNT-Flow-{version}-Linux-headless"
     wheel = ROOT / "dist" / f"pint_flow-{version}-py3-none-any.whl"
     files = {wheel.name: wheel.read_bytes()}
+    kit = ROOT / "flow/av/v1"
+    for pattern in ("*.json", "README.md", "examples/*.json", "examples/*.txt"):
+        for path in kit.glob(pattern):
+            files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     with zipfile.ZipFile(io.BytesIO(files[wheel.name])) as archive:
-        if archive.testzip() or any(
-            archive.read(f"flow/{p.name}") != p.read_bytes()
-            for p in (ROOT / "flow").glob("*.py")
+        if (
+            archive.testzip()
+            or any(
+                archive.read(p.relative_to(ROOT).as_posix()) != p.read_bytes()
+                for p in (ROOT / "flow").rglob("*.py")
+            )
+            or any(
+                archive.read(name) != data
+                for name, data in files.items()
+                if name.startswith("flow/")
+            )
         ):
             raise ValueError("Rebuild the wheel before packaging.")
         entries = archive.read(f"pint_flow-{version}.dist-info/entry_points.txt")

@@ -1,0 +1,58 @@
+{
+  "schema": "pint.av.catalogue/1",
+  "units": "decimal Mbps",
+  "checked": "2026-12-26",
+  "sources": {
+    "spec": "https://docs.crestron.com/en-us/9496/Content/Topics/Specifications/Specifications-363.htm",
+    "modes": "https://docs.crestron.com/en-us/9496/Content/Topics/Overview/Features-363.htm",
+    "adaptive_table": "https://www.crestron.com/getmedia/8142cddd-b441-4751-b6e7-e2d7518a6c8f/mg_pm_dm_nvx_36x%28c%29#page=29",
+    "design": "https://docs.crestron.com/en-us/9496/Content/Topics/AV-over-IP_Network-Design.htm"
+  },
+  "pair": {
+    "encoder": "Crestron DM-NVX-363",
+    "decoder": "Crestron DM-NVX-363",
+    "stream": "Pixel Perfect Processing",
+    "decoder_rate": "Follows the received stream. No separate numeric limit specified.",
+    "max_resolution": "4096x2160p60",
+    "fixed_4k60_min_mbps": 350,
+    "fixed_4k60_note": "Below the documented minimum the picture can go black. A minimum cannot predict quality.",
+    "network": "Design for a full gigabit per endpoint and non-blocking switching."
+  },
+  "profiles": {
+    "adaptive-1080p60": {
+      "label": "Adaptive · 1080p60 · 400 Mbps",
+      "mode": "adaptive", "format": "1920x1080p60", "mbps": 400,
+      "sources": ["spec", "modes", "adaptive_table"]
+    },
+    "adaptive-uhd30": {
+      "label": "Adaptive · UHD30 · 517 Mbps budget",
+      "mode": "adaptive", "format": "3840x2160p30", "mbps": 516.666667,
+      "sources": ["spec", "adaptive_table"]
+    },
+    "adaptive-uhd60": {
+      "label": "Adaptive · UHD60 · 750 Mbps",
+      "mode": "adaptive", "format": "3840x2160p60", "mbps": 750,
+      "sources": ["spec", "adaptive_table"]
+    },
+    "adaptive-dci60": {
+      "label": "Adaptive · DCI 4K60 · 782 Mbps budget",
+      "mode": "adaptive", "format": "4096x2160p60", "mbps": 781.111111,
+      "sources": ["spec", "adaptive_table"]
+    },
+    "fixed": {
+      "label": "Fixed · 200 to 950 Mbps",
+      "mode": "fixed", "min_mbps": 200, "max_mbps": 950,
+      "sources": ["spec", "modes"]
+    },
+    "variable": {
+      "label": "Variable · 750 Mbps peak",
+      "mode": "variable", "mbps": 750,
+      "note": "Content and input resolution set the rate. It can fall below 150 Mbps. Budget for the peak.",
+      "sources": ["spec", "modes"]
+    },
+    "custom": {
+      "label": "Custom bitrate · generic UDP",
+      "mode": "custom", "min_mbps": 1, "max_mbps": 950, "sources": []
+    }
+  }
+}

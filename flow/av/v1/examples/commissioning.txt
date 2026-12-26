@@ -1,0 +1,53 @@
+AV video path | Simulated commissioning report · v1
+Offline example · Loss from 700 Mbps · No network measurement
+encoder → decoder · client at encoder · iPerf3 upload
+Search · 940 Mbps ceiling · 70 s simulated load
+Adaptive · 1080p60 · 400 Mbps · target 400 Mbps
+Completed · 30 s · 600 Mbps sent · 600 Mbps received · 0% loss · 0.1 ms jitter
+
+Highest clean 5 s probe    600 Mbps
+Highest clean 30 s request    600 Mbps
+Confirmed payload floor    600 Mbps
+Recommended working bitrate    485 Mbps
+Headroom at target    30%
+The selected bitrate fits with the required headroom.
+DM-NVX-363 pair · Pixel Perfect Processing · decoder follows incoming stream.
+Fixed budget    200 to 485 Mbps
+Within budget
+  Adaptive · 1080p60 · 400 Mbps
+4K60 fixed minimum 350 Mbps. Below this the picture may go black.
+Adaptive selects a fixed rate by input resolution.
+Variable follows content and input, from below 150 Mbps up to a 750 Mbps peak.
+Sources · Crestron 9496, DM-NVX-363 specifications and features, and 8879D p. 23.
+Crestron specifies non-blocking design and a full gigabit per endpoint.
+
+Trials · requested / sender / receiver · lost packets · loss · jitter
+Probe 5/5 s · clean · 100 / 99.99936 / 99.99936 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 99.9936 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 200 / 199.99872 / 199.99872 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 199.9968 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 300 / 300 / 300 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 300 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 400 / 399.99936 / 399.99936 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 399.9936 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 500 / 499.99872 / 499.99872 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 499.9968 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 600 / 600 / 600 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 600 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · borderline · 700 / 699.99936 / 699.888 Mbps · 58 packets · 0.015909% · 0.1 ms
+  Worst 2 to 3 s · 699.4464 Mbps · 58 packets · 0.079542% · 0.15 ms
+  Packet loss in the receiver evidence.
+Repeat 5/5 s · borderline · 700 / 699.99936 / 699.888 Mbps · 58 packets · 0.015909% · 0.1 ms
+  Worst 2 to 3 s · 699.4464 Mbps · 58 packets · 0.079542% · 0.15 ms
+  Packet loss in the receiver evidence.
+Confirm 30/30 s · clean · 600 / 600 / 600 Mbps · 0 packets · 0% · 0.1 ms
+  Worst 0 to 1 s · 600 Mbps · 0 packets · 0% · 0.1 ms
+
+One paced UDP stream, 1,200 B payload. Estimate 70 B extra on tagged IPv4 Ethernet.
+Pass requires ≥99% sent and received, ≥95% received per interval, zero loss and ≤1 ms jitter.
+A final fragment under 50 ms is included in the last second for throughput. Loss and jitter are always checked separately.
+Budget uses the lowest requested, sent or received rate across clean trials at the confirmed rate.
+Reserve 15% and allow 5% extra for AV. Round the payload floor × 0.85 / 1.05 down to whole Mbps.
+Headroom = 100 × (1 − target × 1.05 / payload floor). Worst interval ranks loss, jitter, then low throughput.
+Unicast cannot certify multicast forwarding, codec performance or switch queue behaviour.
+Throughput alone cannot establish picture quality or resolution.

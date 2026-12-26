@@ -1,0 +1,544 @@
+"""Exercise both supervisors with memory queues and recorded-style iPerf3 events only."""
+
+import json
+import queue
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from flow import safety
+from flow.av import Settings, live, report
+from flow.av.evidence import assess
+from flow.av.fixtures import ENGINE, capture
+from flow.av.iperf import command
+from flow.av.live import Link, preview_live
+from flow.av.plan import FIXTURES
+from flow.av.supervision import Supervisor
+
+LINK = Link("192.0.2.1", "192.0.2.2")
+SCHEMA = Draft202012Validator(
+    json.loads(
+        (Path(__file__).parents[1] / "flow/av/v1/result.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+)
+HELPER = replace(
+    ENGINE,
+    flags=ENGINE.flags
+    | {
+        "-s",
+        "-B",
+        "--bind-dev",
+        "--one-off",
+        "--server-max-duration",
+        "--server-bitrate-limit",
+    },
+)
+
+
+class MemoryChannel:
+    def __init__(self, address, incoming, outgoing):
+        self.address, self.incoming, self.outgoing = address, incoming, outgoing
+
+    def send(self, frame, *, timeout):
+        assert 0 < timeout <= 0.25
+        self.outgoing.put_nowait(json.dumps(frame, allow_nan=False))
+
+    def receive(self, timeout, *, limit):
+        try:
+            raw = self.incoming.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError from None
+        if raw is None:
+            raise ConnectionError("Disconnected")
+        assert len(raw) < limit
+        return json.loads(raw)
+
+
+def events(settings, peer, rate, duration, case):
+    data = capture(settings, rate, duration, FIXTURES["cases"][case])
+    path = LINK.opposite() if peer else LINK
+    start = data["start"] | {
+        "connected": [
+            dict(
+                local_host=path.local_ip,
+                remote_host=path.peer_ip,
+                local_port=LINK.port if peer else 50123,
+                remote_port=50123 if peer else LINK.port,
+            )
+        ]
+    }
+    if peer:
+        start["accepted_connection"] = {"host": LINK.local_ip}
+    if peer == (settings.iperf_direction == "upload"):
+        rows = data.get("server_output_json", data)["intervals"]
+    else:
+        rows = capture(
+            replace(settings, local="encoder", reverse=False),
+            rate,
+            duration,
+            FIXTURES["cases"][case],
+        )["intervals"]
+    return [
+        dict(event="start", data=start),
+        *(dict(event="interval", data=row) for row in rows),
+        dict(event="end", data={} if peer else data["end"]),
+    ]
+
+
+class MemoryEngine:
+    def __init__(self, settings, peer, case, fault):
+        self.settings, self.peer, self.case, self.fault = settings, peer, case, fault
+        self.starts = []
+        self.stops = 0
+        self.active = False
+
+    def check(self):
+        if self.fault == "move" and self.active:
+            raise ValueError("Address moved.")
+
+    def start(self, rate, duration):
+        assert not self.active
+        self.starts.append((rate, duration))
+        self.active = True
+        self.data = events(self.settings, self.peer, rate, duration, self.case)
+        start = self.data[0]["data"]
+        if self.fault == "cookie":
+            start["cookie"] = "other-run"
+        elif self.fault == "address":
+            start["connected"][0]["remote_host"] = "192.0.2.3"
+        elif self.fault == "port":
+            start["connected"][0]["remote_port"] += 1
+        elif self.fault == "short-count":
+            self.data[1]["data"]["sum"]["bytes"] -= 1200
+        elif self.fault == "overrun":
+            self.data[1]["data"]["sum"]["bytes"] *= 2
+        elif self.fault == "early-end":
+            self.data[1:-1] = []
+        elif self.fault == "rate":
+            start["test_start"]["target_bitrate"] += 1
+        elif self.fault == "direction":
+            start["test_start"]["reverse"] = 1
+        elif self.fault == "no-end":
+            self.data.pop()
+        elif self.fault == "legacy":
+            self.data[-1]["data"].pop("sum_received")
+        elif self.fault == "missing-row":
+            self.data.pop(2)
+
+    def ready(self):
+        assert self.peer and self.active
+        if self.fault == "bind":
+            raise ValueError("Port unavailable.")
+        return True
+
+    def poll(self):
+        if self.fault == "disconnect":
+            raise ConnectionError
+        if self.fault == "trickle":
+            return [self.data.pop(0)], not self.data
+        data, self.data = self.data, []
+        return data, True
+
+    def stop(self):
+        if self.active:
+            self.stops += 1
+        self.active = False
+
+
+def pair(
+    settings,
+    case="healthy",
+    client_fault="",
+    peer_fault="",
+    stop_at=None,
+    other=None,
+    during=False,
+):
+    """Execute the actual plan comparison, two trial loops, guards and independent scoring."""
+    queues = [queue.Queue(maxsize=256), queue.Queue(maxsize=256)]
+    ends = [
+        MemoryEngine(settings, False, case, client_fault),
+        MemoryEngine(settings, True, case, peer_fault),
+    ]
+
+    def side(peer):
+        stop = threading.Event()
+        link = LINK.opposite() if peer else LINK
+        plan = (
+            settings
+            if not peer
+            else live._client_settings(
+                other
+                or replace(
+                    settings, local="encoder" if settings.local == "decoder" else "decoder"
+                ),
+                True,
+            )
+        )
+        ch = MemoryChannel(link.peer_ip, queues[peer], queues[not peer])
+
+        def progress(message):
+            if stop_at == peer and ("received" if during else "preparing") in message:
+                stop.set()
+
+        try:
+            return live._paired(plan, link, ch, ends[peer], peer, stop, progress)
+        finally:
+            ch.outgoing.put_nowait(None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(side, peer) for peer in (False, True)]
+        results = [job.result(timeout=6) for job in jobs]
+    for end, result in zip(ends, results):
+        assert not end.active and end.stops == len(end.starts)
+        SCHEMA.validate(result)
+    return results, ends
+
+
+@pytest.mark.parametrize(
+    "local,reverse,receiver",
+    [
+        ("encoder", False, "peer"),
+        ("decoder", False, "client"),
+        ("encoder", True, "client"),
+        ("decoder", True, "peer"),
+    ],
+)
+def test_two_supervisors_agree_on_clean_measurement(local, reverse, receiver):
+    settings = Settings(local=local, reverse=reverse)
+    results, ends = pair(settings)
+    assert ends[0].starts == ends[1].starts == [(500, 5), (500, 30)]
+    assert results[0]["trials"] == results[1]["trials"]
+    for result in results:
+        assert result["source"] == "live" and result["scenario"] is None
+        assert result["measurement"]["supervised_by"] == receiver
+        assert result["highest_clean_mbps"] == 500
+        assert result["recommended_mbps"] == (None if reverse else 404)
+        text = report(result)
+        assert "Live commissioning" in text and "simulated" not in text.lower()
+        assert LINK.local_ip in text and LINK.peer_ip in text
+        assert "cookie" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("local", ["encoder", "decoder"])
+@pytest.mark.parametrize("case", ["sustained", "sender", "burst", "edge", "ceiling"])
+def test_local_and_remote_feedback(local, case):
+    settings = Settings(
+        **(
+            FIXTURES["defaults"]
+            | FIXTURES["cases"][case].get("settings", {})
+            | {"local": local}
+        )
+    )
+    results, ends = pair(settings, case)
+    for result in results:
+        expected = FIXTURES["cases"][case]["expected"]
+        assert {k: result[k] for k in expected} == expected
+        if case == "sustained":
+            assert result["load_s"] == 2
+            assert result["trials"][0]["worst_interval"]["loss_percent"] >= 1
+            assert len(ends[0].starts) == len(ends[1].starts) == 1
+        elif case == "edge":
+            assert ends[0].starts[-3:] == [(700, 5), (700, 5), (600, 30)]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "cookie",
+        "address",
+        "port",
+        "early-end",
+        "rate",
+        "direction",
+        "no-end",
+        "missing-row",
+        "move",
+        "disconnect",
+        "bind",
+        "legacy",
+    ],
+)
+def test_no_retry_or_recommendation_on_peer_or_engine_failure(fault):
+    results, ends = pair(
+        Settings(),
+        client_fault="legacy" if fault == "legacy" else "",
+        peer_fault=fault if fault != "legacy" else "",
+    )
+    for result, end in zip(results, ends):
+        assert result["outcome"] == "inconclusive" and result["recommended_mbps"] is None
+        assert len(end.starts) <= 1
+    if fault == "bind":
+        assert not ends[0].starts
+
+
+@pytest.mark.parametrize("peer", [False, True])
+def test_stop_from_either_operator(peer):
+    results, ends = pair(Settings(), stop_at=peer)
+    assert results[peer]["outcome"] == "cancelled" and not ends[peer].starts
+    assert all(not result["recommended_mbps"] for result in results)
+
+
+def test_exact_plan_agreement_before_arming():
+    with pytest.raises(ValueError, match="plans differ"):
+        pair(Settings(), other=Settings(local="decoder", ceiling_mbps=800))
+    with pytest.raises(ValueError, match="plans differ"):
+        pair(Settings(), other=Settings(local="encoder"))
+    with pytest.raises(ValueError, match="different address"):
+        live._paired(
+            Settings(), LINK, Mock(address="192.0.2.3"), Mock(), False, threading.Event(), print
+        )
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        Link("192.0.2.1", "192.0.2.1"),
+        Link("0.0.0.0", LINK.peer_ip),
+        Link("localhost", LINK.peer_ip),
+        Link("224.0.0.1", LINK.peer_ip),
+        Link("127.0.0.1", LINK.peer_ip),
+        replace(LINK, control_port=5201),
+        replace(LINK, port=0),
+        replace(LINK, port=True),
+    ],
+)
+def test_reject_ambiguous_path(link):
+    with pytest.raises(ValueError):
+        preview_live(Settings(), link, peer=False)
+
+
+def test_mac_hold_blocks_both_public_entry_points_before_io(monkeypatch):
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", safety.NOTICE)
+    blocked = Mock(side_effect=AssertionError("unexpected I/O"))
+    for name in ("Gate", "join", "Iperf"):
+        monkeypatch.setattr(live, name, blocked)
+    options = dict(approved=True, cancel=threading.Event(), progress=blocked)
+    with pytest.raises(ValueError, match="Offline"):
+        live.run_client(Settings(), LINK, HELPER, "a" * 64 + "." + "b" * 43, **options)
+    with pytest.raises(ValueError, match="Offline"):
+        live.run_peer(Settings(), LINK, HELPER, invite=blocked, **options)
+    blocked.assert_not_called()
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_approved_arguments_and_local_caps(platform, monkeypatch):
+    from flow.av import iperf
+
+    monkeypatch.setattr(iperf, "sys", Mock(platform=platform))
+    settings = Settings(local="decoder")
+    client = command(HELPER, settings, LINK, False, "nic", 500, 5)
+    server = command(HELPER, settings, LINK.opposite(), True, "nic", 500, 5)
+    for args, local in [(client, LINK.local_ip), (server, LINK.peer_ip)]:
+        assert args[args.index("-B") + 1] == local
+        assert ("--bind-dev" in args) == (platform == "linux")
+        assert {"--json-stream", "--forceflush", "-4"} <= set(args)
+    assert {"-1", "-s"} <= set(server)
+    assert server[server.index("--server-max-duration") + 1] == "5"
+    assert server[server.index("--server-bitrate-limit") + 1] == "500000000/6"
+    assert (
+        {"-R", "-u"} <= set(client)
+        and "--get-server-output" not in client
+        and "-P" not in client
+    )
+    for rate, duration in [(501, 5), (500, 31)]:
+        with pytest.raises(ValueError):
+            command(HELPER, settings, LINK, True, "nic", rate, duration)
+    with pytest.raises(ValueError, match="server-max-duration"):
+        command(
+            replace(HELPER, flags=HELPER.flags - {"--server-max-duration"}),
+            settings,
+            LINK,
+            True,
+            "nic",
+            500,
+            5,
+        )
+
+
+def test_feedback_timer_is_independent_of_heartbeats():
+    owner = MemoryEngine(Settings(), False, "healthy", "")
+    # Fake monotonic time, no test process, no actual wait.
+    clock = [time.monotonic()]
+
+    def receive(*args, **kwargs):
+        clock[0] += 0.2
+        return next(frames, {"step": 1, "type": "pulse", "data": None})
+
+    frames = iter(
+        [
+            {"step": 1, "type": "ready", "data": ["probe", 500, 5]},
+            {
+                "step": 1,
+                "type": "event",
+                "data": events(Settings(), True, 500, 5, "healthy")[0],
+            },
+        ]
+    )
+    supervisor = Supervisor(
+        Mock(receive=receive),
+        owner,
+        Settings(),
+        LINK,
+        False,
+        threading.Event(),
+        lambda *_: None,
+        lambda: clock[0],
+    )
+    result = supervisor.measure("probe", 500, 5, clock[0] + 50)
+    assert result["status"] == "inconclusive" and "feedback" in result["reason"]
+    assert not owner.active and len(owner.starts) == 1
+
+
+@pytest.mark.parametrize("local", ["encoder", "decoder"])
+@pytest.mark.parametrize("peer", [False, True])
+def test_stop_in_progress_from_either_end(local, peer):
+    results, engines = pair(
+        Settings(local=local),
+        client_fault="trickle",
+        peer_fault="trickle",
+        stop_at=peer,
+        during=True,
+    )
+    assert results[peer]["outcome"] == "cancelled"
+    assert all(len(e.starts) == e.stops == 1 for e in engines)
+    assert all(result["recommended_mbps"] is None for result in results)
+
+
+@pytest.mark.parametrize("local", ["encoder", "decoder"])
+def test_measured_sender_overrun_aborts_both(local):
+    sender = local == "encoder"
+    results, engines = pair(
+        Settings(local=local),
+        client_fault="overrun" if sender else "",
+        peer_fault="" if sender else "overrun",
+    )
+    assert all(result["outcome"] == "stopped" for result in results)
+    assert all(len(e.starts) == 1 for e in engines)
+
+
+@pytest.mark.parametrize(
+    "delta, extra, clean",
+    [(0.002, 101, True), (0.002, 106, False), (0.006, 1, False), (0, 1, False)],
+)
+def test_reverse_sender_shutdown_requires_full_clean_receiver_coverage(delta, extra, clean):
+    raw = capture(Settings(local="decoder"), 500, 5, {})
+    sender = raw["end"]["sum_sent"]
+    sender["packets"] += extra
+    sender["bytes"] += extra * 1200
+    sender["seconds"] += delta
+    result = assess(raw, "download", "probe", 500, 5)
+    assert result["status"] == ("clean" if clean else "inconclusive")
+    if clean:
+        assert "101 extra sender packets" in result["reason"]
+    raw["intervals"][2]["sum"].update(lost_packets=1)
+    del raw["intervals"][2]["sum"]["lost_percent"]
+    assert assess(raw, "download", "probe", 500, 5)["status"] != "clean"
+
+
+def test_denied_or_revoked_approval_cannot_open_a_session():
+    for approved in (1, False, None, True):
+        stop = threading.Event()
+        if approved is True:
+            stop.set()
+        with pytest.raises(ValueError, match="maintenance"):
+            live._prepare(Settings(), LINK, HELPER, True, approved, stop)
+
+
+@pytest.mark.parametrize("stage", ["connect", "tls"])
+def test_cancellable_pairing_uses_one_attempt(monkeypatch, stage):
+    import errno
+    import ssl
+
+    from flow import transport
+
+    cancel = threading.Event()
+    sock = Mock()
+    sock.connect_ex.return_value = errno.EINPROGRESS
+    sock.do_handshake.side_effect = ssl.SSLWantReadError()
+
+    def wait(read, write, errors, timeout):
+        assert timeout <= 0.025 and errors == [sock]
+        cancel.set()
+        return [], [], []
+
+    monkeypatch.setattr(transport, "select", Mock(select=wait))
+    with pytest.raises(ValueError, match="cancelled"):
+        if stage == "connect":
+            transport._bound_connect(
+                sock,
+                LINK.local_ip,
+                (LINK.peer_ip, LINK.control_port),
+                cancel,
+                time.monotonic() + 1,
+            )
+        else:
+            transport._handshake(sock, cancel, time.monotonic() + 1)
+    if stage == "connect":
+        sock.bind.assert_called_once_with((LINK.local_ip, 0))
+        sock.connect_ex.assert_called_once()
+    else:
+        sock.do_handshake.assert_called_once()
+
+
+def test_passive_listener_readiness_and_bounded_output(monkeypatch):
+    from flow.av import iperf
+
+    owner = object.__new__(iperf.Iperf)
+    owner.link = LINK
+    owner.process = Mock(pid=123, error="", truncated=False)
+    owner.process.poll.return_value = None
+    owner.events = queue.Queue(maxsize=1)
+    address = Mock(ip=LINK.local_ip, port=LINK.port)
+    proc = Mock()
+    proc.net_connections.return_value = [Mock(status=iperf.psutil.CONN_LISTEN, laddr=address)]
+    factory = Mock(return_value=proc)
+    monkeypatch.setattr(iperf.psutil, "Process", factory)
+    assert owner.ready()
+    factory.assert_called_once_with(123)
+    proc.net_connections.assert_called_once_with(kind="tcp")
+    address.port += 1
+    assert not owner.ready()
+    owner._line('{"event":"start"}')
+    with pytest.raises(ValueError, match="Overflow"):
+        owner._line('{"event":"end"}')
+    assert owner.poll() == ([{"event": "start"}], False)
+    owner._line("invalid")
+    with pytest.raises(ValueError, match="Invalid"):
+        owner.poll()
+
+
+def test_last_fraction_of_a_second_retains_loss_and_jitter():
+    raw = capture(Settings(), 500, 5, {})
+    rows = raw["server_output_json"]["intervals"]
+    tail = rows[-1]["sum"] | dict(start=5, end=5.001, seconds=0.001, packets=1, bytes=1200)
+    rows.append({"sum": tail})
+    for end in raw["end"].values():
+        end["bytes"] += 1200
+        end["packets"] += 1
+        end["seconds"] += 0.001
+    assert assess(raw, "upload", "probe", 500, 5)["status"] == "clean"
+    tail["jitter_ms"] = 1.1
+    assert assess(raw, "upload", "probe", 500, 5)["status"] == "borderline"
+    tail.update(lost_percent=100, lost_packets=1, bytes=0)
+    raw["end"]["sum_received"]["bytes"] -= 1200
+    assert assess(raw, "upload", "probe", 500, 5)["status"] == "failed"
+
+
+def test_sender_totals_must_match_and_missing_receiver_keeps_sender_evidence():
+    results, _ = pair(Settings(), client_fault="short-count")
+    for result in results:
+        assert result["outcome"] == "inconclusive" and "totals disagree" in result["reason"]
+    results, _ = pair(Settings(), client_fault="legacy")
+    for result in results:
+        trial = result["trials"][0]
+        assert trial["status"] == "inconclusive" and trial["sender_mbps"] > 499
+        assert trial["receiver_mbps"] is None and trial["worst_interval"]

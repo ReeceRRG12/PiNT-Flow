@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PiNT AV video path result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "catalogue", "sequence", "source", "scenario", "settings", "direction",
+    "iperf_direction", "target_mbps", "outcome", "reason", "trials", "load_s",
+    "highest_clean_probe_mbps", "highest_clean_mbps", "confirmed_payload_mbps",
+    "recommended_mbps", "headroom_percent", "ceiling_reached_cleanly", "profile_verdict",
+    "fixed_range_mbps", "eligible_profiles"
+  ],
+  "properties": {
+    "schema": {"const": "pint.av.result/1"},
+    "catalogue": {"const": "pint.av.catalogue/1"},
+    "sequence": {"const": "pint.av.sequence/1"},
+    "source": {"enum": ["simulated", "live"]},
+    "scenario": {"type": ["string", "null"], "minLength": 1},
+    "measurement": {
+      "type": "object", "additionalProperties": false,
+      "required": ["client_ip", "peer_ip", "port", "control_port", "started_utc", "supervised_by"],
+      "properties": {
+        "client_ip": {"type": "string", "format": "ipv4"},
+        "peer_ip": {"type": "string", "format": "ipv4"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "control_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "started_utc": {"type": "string", "format": "date-time"},
+        "supervised_by": {"enum": ["client", "peer"]}
+      }
+    },
+    "settings": {
+      "type": "object", "additionalProperties": false,
+      "required": ["profile", "bitrate_mbps", "mode", "ceiling_mbps", "local", "reverse"],
+      "properties": {
+        "profile": {"enum": ["fixed", "custom", "adaptive-1080p60", "adaptive-uhd30", "adaptive-uhd60", "adaptive-dci60", "variable"]},
+        "bitrate_mbps": {"type": ["integer", "null"], "minimum": 1, "maximum": 950},
+        "mode": {"enum": ["quick", "search"]},
+        "ceiling_mbps": {"$ref": "#/$defs/rate"},
+        "local": {"enum": ["encoder", "decoder"]},
+        "reverse": {"type": "boolean"}
+      },
+      "oneOf": [
+        {"properties": {"profile": {"const": "fixed"}, "bitrate_mbps": {"type": "integer", "minimum": 200}}},
+        {"properties": {"profile": {"const": "custom"}, "bitrate_mbps": {"type": "integer"}}},
+        {"properties": {"profile": {"not": {"enum": ["fixed", "custom"]}}, "bitrate_mbps": {"type": "null"}}}
+      ]
+    },
+    "direction": {"enum": ["encoder_to_decoder", "decoder_to_encoder"]},
+    "iperf_direction": {"enum": ["upload", "download"]},
+    "target_mbps": {"type": "integer", "minimum": 1, "maximum": 950},
+    "outcome": {"enum": ["completed", "stopped", "cancelled", "inconclusive"]},
+    "reason": {"type": "string"},
+    "trials": {"type": "array", "items": {"$ref": "#/$defs/trial"}, "maxItems": 15},
+    "load_s": {"type": "number", "minimum": 0, "maximum": 175},
+    "highest_clean_probe_mbps": {"$ref": "#/$defs/optional_rate"},
+    "highest_clean_mbps": {"$ref": "#/$defs/optional_rate"},
+    "confirmed_payload_mbps": {"$ref": "#/$defs/measurement"},
+    "recommended_mbps": {"$ref": "#/$defs/optional_rate"},
+    "headroom_percent": {"type": ["number", "null"], "maximum": 100},
+    "ceiling_reached_cleanly": {"type": "boolean"},
+    "profile_verdict": {"enum": ["fits", "insufficient_headroom", "failed", "inconclusive", "reverse_only"]},
+    "fixed_range_mbps": {
+      "type": ["array", "null"], "minItems": 2, "maxItems": 2,
+      "prefixItems": [{"const": 200}, {"type": "integer", "minimum": 200, "maximum": 950}]
+    },
+    "eligible_profiles": {"type": "array", "items": {"enum": ["adaptive-1080p60", "adaptive-uhd30", "adaptive-uhd60", "adaptive-dci60", "variable"]}, "uniqueItems": true}
+  },
+  "allOf": [{
+    "if": {"properties": {"source": {"const": "live"}}},
+    "then": {"required": ["measurement"], "properties": {"scenario": {"type": "null"}}},
+    "else": {"not": {"required": ["measurement"]}, "properties": {"scenario": {"type": "string"}}}
+  }, {
+    "if": {"properties": {"iperf_direction": {"const": "upload"}}},
+    "then": {"properties": {"measurement": {"properties": {"supervised_by": {"const": "peer"}}}}},
+    "else": {"properties": {"measurement": {"properties": {"supervised_by": {"const": "client"}}}}}
+  }, {
+    "if": {"properties": {"settings": {"properties": {"reverse": {"const": true}}}}},
+    "then": {"properties": {"direction": {"const": "decoder_to_encoder"}}},
+    "else": {"properties": {"direction": {"const": "encoder_to_decoder"}}}
+  }, {
+    "if": {"properties": {"settings": {"properties": {"profile": {"const": "custom"}}}}},
+    "then": {"properties": {"eligible_profiles": {"maxItems": 0}, "fixed_range_mbps": {"type": "null"}}},
+    "else": {"properties": {"recommended_mbps": {"minimum": 200}}}
+  }, {
+    "if": {"properties": {"highest_clean_mbps": {"type": "integer"}}},
+    "then": {"properties": {
+      "outcome": {"const": "completed"},
+      "confirmed_payload_mbps": {"type": "number", "exclusiveMinimum": 0},
+      "trials": {"contains": {"properties": {
+        "phase": {"const": "confirm"}, "status": {"const": "clean"}, "observed_s": {"const": 30}
+      }}}
+    }}
+  }, {
+    "if": {"anyOf": [
+      {"properties": {"outcome": {"enum": ["inconclusive", "cancelled", "stopped"]}}},
+      {"properties": {"direction": {"const": "decoder_to_encoder"}}},
+      {"properties": {"highest_clean_mbps": {"type": "null"}}}
+    ]},
+    "then": {"properties": {
+      "recommended_mbps": {"type": "null"}, "eligible_profiles": {"maxItems": 0},
+      "fixed_range_mbps": {"type": "null"}, "profile_verdict": {"not": {"const": "fits"}}
+    }}
+  }],
+  "$defs": {
+    "rate": {"type": "integer", "minimum": 1, "maximum": 940},
+    "optional_rate": {"anyOf": [{"$ref": "#/$defs/rate"}, {"type": "null"}]},
+    "measurement": {"type": ["number", "null"], "minimum": 0},
+    "loss": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+    "lost": {"type": ["integer", "null"], "minimum": 0},
+    "trial": {
+      "type": "object", "additionalProperties": false,
+      "if": {"properties": {"status": {"const": "clean"}}},
+      "then": {"properties": {
+        "sender_mbps": {"type": "number", "exclusiveMinimum": 0},
+        "receiver_mbps": {"type": "number", "exclusiveMinimum": 0},
+        "loss_percent": {"const": 0}, "lost_packets": {"const": 0},
+        "jitter_ms": {"type": "number", "maximum": 1},
+        "worst_interval": {"type": "object", "properties": {
+          "lost_packets": {"const": 0}, "loss_percent": {"const": 0}, "jitter_ms": {"type": "number", "maximum": 1}
+        }}
+      }},
+      "required": ["phase", "requested_mbps", "duration_s", "observed_s", "status", "reason", "sender_mbps", "receiver_mbps", "lost_packets", "loss_percent", "jitter_ms", "worst_interval"],
+      "properties": {
+        "phase": {"enum": ["probe", "repeat", "confirm"]},
+        "requested_mbps": {"$ref": "#/$defs/rate"},
+        "duration_s": {"enum": [5, 30]},
+        "observed_s": {"type": "number", "minimum": 0, "maximum": 30},
+        "status": {"enum": ["clean", "borderline", "failed", "inconclusive", "cancelled", "stopped"]},
+        "reason": {"type": "string"},
+        "sender_mbps": {"$ref": "#/$defs/measurement"},
+        "receiver_mbps": {"$ref": "#/$defs/measurement"},
+        "lost_packets": {"$ref": "#/$defs/lost"},
+        "loss_percent": {"$ref": "#/$defs/loss"},
+        "jitter_ms": {"$ref": "#/$defs/measurement"},
+        "worst_interval": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["start_s", "end_s", "receiver_mbps", "lost_packets", "loss_percent", "jitter_ms"],
+          "properties": {
+            "start_s": {"type": "number", "minimum": 0},
+            "end_s": {"type": "number", "exclusiveMinimum": 0},
+            "receiver_mbps": {"$ref": "#/$defs/measurement"},
+            "lost_packets": {"$ref": "#/$defs/lost"},
+            "loss_percent": {"$ref": "#/$defs/loss"},
+            "jitter_ms": {"$ref": "#/$defs/measurement"}
+          }
+        }
+      }
+    }
+  }
+}
