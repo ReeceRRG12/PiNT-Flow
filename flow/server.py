@@ -194,7 +194,7 @@ class Server:
                 self._state = "Failed" if failure else final
                 self._ready.set()
 
-    def start(self) -> None:
+    def start(self, *, expected_device: str | None = None) -> None:
         with self._lock:
             if self._state != "Idle":
                 raise RuntimeError("This listener has already started or stopped.")
@@ -203,7 +203,7 @@ class Server:
             self._start = monotonic()
             try:
                 if not ip_address(self.bind).is_unspecified:
-                    self._device = assigned_device(self.bind)
+                    self._device = assigned_device(self.bind, expected_device=expected_device)
                 # No client connection, even for one-off servers. The child still
                 # owns the authoritative bind, which can fail after this check.
                 info = socket.getaddrinfo(

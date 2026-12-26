@@ -315,6 +315,23 @@ def test_late_start_counts_as_waiting_in_a_limited_test(held):
         receive_at(schedule, held=0.6)
 
 
+def test_limited_slow_finish_does_not_hide_a_delayed_start():
+    # The first 150 ms of frames queue behind S. The last five frames and
+    # the end marker arrive 200 ms late, masking that pause in the total time.
+    times = [i / 100 + (0.2 if i >= 195 else 0) for i in range(200)]
+    report = receive_at(times, held=0.15, end=2.2)
+    assert report.micros == 2_200_000 and report.origin == pytest.approx(0)
+    assert report.counts == (125_000, 125_000)
+    assert report.late == pytest.approx(0)
+
+
+def test_limited_wait_before_sender_started_is_not_measured_as_load():
+    times = [0.35 + i / 100 for i in range(200)]
+    report = receive_at(times, held=0.35, end=2.55)
+    assert report.micros == 2_200_000 and report.origin == pytest.approx(0.35)
+    assert report.late == pytest.approx(0.35)
+
+
 def test_paused_receiver_never_reads_a_speed_test_high():
     # Ten frames a second. This computer pauses for 0.8 s as the test starts, while the
     # network keeps filling its buffer.

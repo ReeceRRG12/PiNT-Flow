@@ -364,6 +364,7 @@ def receive(wire, terms, *, on_start=None):
     allowance, last = 5 * terms.chunk, ready
     ceiling = TICKS // 2 * terms.chunk
     frame_count = 0
+    held = 0
     while True:
         (size,) = _LENGTH.unpack(wire.read(_LENGTH.size, deadline))
         if not size:
@@ -385,12 +386,15 @@ def receive(wire, terms, *, on_start=None):
                     "Receiver observed a burst beyond the pacing limit. Check queueing and host scheduling."
                 )
             last = now
+            # Even if a slow finish hides a delay in S, the sender starts at most
+            # one frame per slot. Frame n proves at least n - 1 slots have elapsed.
+            held = max(held, (frame_count - 1) / TICKS - (now - start))
         received += size
         ticks[min(int((now - start) * TICKS), len(ticks) - 1)] += size
     elapsed = guard.now() - start
     # The sender runs for the full duration, so a shorter time here means that S was held up.
     # Count that wait like any other. Data that queued behind S would read high without it.
-    held = min(max(terms.duration - elapsed, 0), start - ready)
+    held = min(max(terms.duration - elapsed, held), start - ready)
     micros = round((elapsed + held) * 1e6)
     counts = [0] * terms.duration
     for tick, size in enumerate(ticks):

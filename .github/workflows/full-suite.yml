@@ -2,7 +2,7 @@ name: Full test suite on hosted loopback
 # Every test with a freshly built iPerf3, including the managed groups that no other job runs.
 on:
   push:
-    branches: ['release/0.6.3', 'release/0.6.4', 'release/0.6.5']
+    branches: ['release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6']
   workflow_dispatch:
 
 permissions:
@@ -67,8 +67,13 @@ jobs:
           (cd build/older && ./configure --disable-shared --without-openssl > /dev/null && make -C src -j4 iperf3 > /dev/null)
           echo "FLOW_TEST_OLDER_ENGINE=$PWD/build/older/src/iperf3" >> "$GITHUB_ENV"
       - name: Run every test
+        id: tests
         run: |
           export FLOW_HOME="$RUNNER_TEMP/flow-home"
           export FLOW_TEST_ENGINE=$(python -c 'import sys; from pathlib import Path; print(Path("build/engine", "iperf3.exe" if sys.platform == "win32" else "iperf3").resolve())')
           "$FLOW_TEST_ENGINE" --version
           python -m pytest -q -rfEs --durations=8 -p no:cacheprovider tests
+      - name: Record Windows UDP exclusions after a test failure
+        if: failure() && runner.os == 'Windows' && steps.tests.outcome == 'failure'
+        shell: pwsh
+        run: netsh interface ipv4 show excludedportrange protocol=udp

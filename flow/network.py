@@ -266,7 +266,7 @@ def _assigned(name: str, address: str) -> str:
     return address
 
 
-def assigned_device(bind: str) -> str:
+def assigned_device(bind: str, *, expected_device: str | None = None) -> str:
     """Require one current owner. Never substitute the default interface."""
     address = _ip(validate_bind(bind))
     if getattr(address, "ipv4_mapped", None):
@@ -285,17 +285,19 @@ def assigned_device(bind: str) -> str:
     ]
     if len(owners) != 1:
         raise ValueError("Select a source address assigned to exactly one active interface.")
+    if expected_device is not None and owners[0] != expected_device:
+        raise ValueError("The selected address changed interface. Refresh and select it again.")
     return owners[0]
 
 
-def selected_device(bind: str) -> str:
+def selected_device(bind: str, *, expected_device: str | None = None) -> str:
     """Native transfers require an explicitly assigned IPv4 address, even on loopback."""
     if not isinstance(bind, str) or not bind or ":" in bind:
         raise ValueError("Select an explicit local IPv4 address.")
-    return assigned_device(bind)
+    return assigned_device(bind, expected_device=expected_device)
 
 
-def stock_device(bind: str) -> str:
+def stock_device(bind: str, *, expected_device: str | None = None) -> str:
     """Only request stock device binding on platforms with a known implementation."""
     if not bind or _ip(bind).is_loopback:
         return ""
@@ -303,7 +305,7 @@ def stock_device(bind: str) -> str:
         raise ValueError(
             "iPerf3 cannot enforce this interface here. Select Automatic route or use native mode."
         )
-    return assigned_device(bind)
+    return assigned_device(bind, expected_device=expected_device)
 
 
 def verify_device(bind: str, device: str) -> None:
@@ -398,14 +400,14 @@ def _check_endpoints(source: str, destination: str) -> None:
                         )
 
 
-def native_path(host: str, port: int, bind: str) -> dict:
+def native_path(host: str, port: int, bind: str, *, expected_device: str | None = None) -> dict:
     """Offline preview. Never open a socket or resolve a hostname to check a native path."""
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Port must be between 1 and 65535.")
     if not isinstance(host, str) or ":" in host:
         raise ValueError("Enter a numeric IPv4 destination.")
     destination = validate_bind(host)
-    device = selected_device(bind)
+    device = selected_device(bind, expected_device=expected_device)
     _check_endpoints(bind, destination)
     stats = psutil.net_if_stats().get(device)
     if not stats or not stats.isup:
@@ -549,7 +551,9 @@ def _socket_source(candidates, bind, device):
     ) from error
 
 
-def inspect_path(host: str, port: int, bind: str = "") -> dict:
+def inspect_path(
+    host: str, port: int, bind: str = "", *, expected_device: str | None = None
+) -> dict:
     """Choose a destination and source for the stock engine and independent probes."""
     host = validate_host(host)
     if type(port) is not int or not 1 <= port <= 65535:
@@ -560,7 +564,7 @@ def inspect_path(host: str, port: int, bind: str = "") -> dict:
     if bind != "":
         bind = validate_bind(bind)
         family = socket.AF_INET6 if ":" in bind else socket.AF_INET
-        device = assigned_device(bind)
+        device = assigned_device(bind, expected_device=expected_device)
 
     mac = sys.platform == "darwin"
     if mac and (":" in host or re.fullmatch(r"[.0-9]+", host)):

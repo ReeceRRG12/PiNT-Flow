@@ -2,7 +2,6 @@
 
 import json
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +12,6 @@ from flow.engine import discover
 from flow.exchange import load
 from flow.metrics import Stream, parse
 from flow.process import Managed
-from flow.server import Server
 
 FIXTURES = Path(__file__).parent / "fixtures" / "v1"
 
@@ -284,7 +282,7 @@ def test_invalid_metric(key, value):
         (["-u", "-l", "800", "--bidir"], ["upload", "download"]),
     ],
 )
-def test_live_stream(flags, expected, live_io):
+def test_live_stream(flags, expected, loopback_server):
     path = os.environ.get("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Real loopback requires FLOW_TEST_ENGINE")
@@ -297,13 +295,8 @@ def test_live_stream(flags, expected, live_io):
         pytest.skip("This engine lacks the requested flags")
     if os.name == "nt" and {"-u", "--bidir"} <= set(flags):
         pytest.skip("iPerf3 on Windows can only serve one UDP stream at a time")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = Server(engine, port=port, seconds=10)
-    try:
-        server.start()
-        output = subprocess.check_output(
+    with loopback_server(engine) as port:
+        client = subprocess.run(
             [
                 path,
                 "-c",
@@ -320,12 +313,15 @@ def test_live_stream(flags, expected, live_io):
                 *flags,
             ],
             text=True,
+            capture_output=True,
             timeout=7,
         )
-    finally:
-        server.stop()
+        assert client.returncode == 0, (
+            f"iPerf3 on port {port} exited {client.returncode}. "
+            f"stdout: {client.stdout[-2048:]} stderr: {client.stderr[-2048:]}"
+        )
     stream = Stream()
-    for line in output.splitlines():
+    for line in client.stdout.splitlines():
         stream.feed(line)
     result = stream.finish()
     assert [r["direction"] for r in result["summaries"]] == expected

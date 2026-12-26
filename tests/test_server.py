@@ -14,6 +14,7 @@ import pytest
 from flow.cli import _path
 from flow.engine import Engine, discover
 from flow.exchange import load
+from flow.pilot import available_port
 from flow.server import Server
 
 FLAGS = frozenset({"-s", "-B", "-p", "--version4", "--one-off"})
@@ -136,9 +137,7 @@ def test_reports_from_both_ends_open(live_io, tmp_path, engine, options):
         pytest.skip(f"Set {engine} to a trusted absolute path")
     if os.name == "nt" and "-u" in options:
         pytest.skip("iPerf3 on Windows can only serve one UDP stream at a time")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        place = ["-p", str(sock.getsockname()[1]), "-J"]
+    place = ["-p", str(available_port()), "-J"]
     files = {role: tmp_path / f"{role}.json" for role in ("client", "server")}
     with files["server"].open("wb") as sink:
         server = subprocess.Popen([path, "-s", "-1", "-B", "127.0.0.1", *place], stdout=sink)

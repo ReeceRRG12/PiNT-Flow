@@ -62,6 +62,7 @@ def test_offline_mode_covers_low_level_entry_points(monkeypatch):
         lambda: transport.Gate("127.0.0.1", 0, None),
         lambda: transport.join("127.0.0.1", 5210, ""),
         lambda: pilot.free_ports(1),
+        pilot.available_port,
     ):
         with pytest.raises(ValueError) as caught:
             operation()

@@ -1,6 +1,7 @@
 """Bounded software validation. No persistent data, discovery or external addresses."""
 
 import argparse
+import errno
 import json
 import secrets
 import socket
@@ -25,6 +26,33 @@ def wait_for(condition, seconds=5):
         if time.monotonic() > deadline:
             raise TimeoutError("Local test deadline")
         time.sleep(0.025)
+
+
+def available_port():
+    """Choose one loopback port for stock TCP control and UDP data."""
+    require_live()
+    return _choose_port(socket.socket)
+
+
+def _choose_port(open_socket):
+    # Windows can reserve UDP ports independently of TCP. Check both before
+    # starting the server. A transfer is never retried by this check.
+    for _ in range(12):
+        with open_socket() as tcp, open_socket(type=socket.SOCK_DGRAM) as udp:
+            tcp.bind((LOOP, 0))
+            port = tcp.getsockname()[1]
+            try:
+                udp.bind((LOOP, port))
+            except OSError as exc:
+                if exc.errno not in (errno.EADDRINUSE, errno.EACCES) and getattr(
+                    exc, "winerror", None
+                ) not in (10013, 10048):
+                    raise
+                print(f"Skipping unavailable UDP test port {port}: {exc}")
+                continue
+            print(f"Loopback port {port} passed the TCP and UDP bind checks.")
+            return port
+    raise RuntimeError("No loopback port available for both TCP and UDP.")
 
 
 def free_ports(count):

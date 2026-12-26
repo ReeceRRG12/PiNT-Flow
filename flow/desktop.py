@@ -191,7 +191,8 @@ class Window(QMainWindow):
                 )
                 raise ValueError(f"Select {name} in Client before reusing these settings.")
             self.group.button(0).click()
-            self.client.load(p, r.get("profile"))
+            device = r.get("path", {}).get("interface") if p.bind else None
+            self.client.load(p, r.get("profile"), device=device)
             if not use_native:
                 self.client.advance.setChecked(True)
                 self.client.code.setText(r.get("beacon_code", ""))

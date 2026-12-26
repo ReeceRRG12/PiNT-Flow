@@ -1,31 +1,36 @@
+import errno
 import os
 import socket
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 
 from flow.engine import Engine, discover
 from flow.model import Plan
+from flow.pilot import LOOP, _choose_port
 from flow.runner import arguments, run
-from flow.server import Server
 
 
 @pytest.fixture
-def live(live_io):
+def live(loopback_server):
     path = os.getenv("FLOW_TEST_ENGINE")
     if not path:
         pytest.skip("Set FLOW_TEST_ENGINE")
     e = discover(path)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        n = sock.getsockname()[1]
-    server = Server(e, port=n, mode="timed", seconds=40)
-    try:
-        server.start()
+    with loopback_server(e, mode="timed", seconds=40) as n:
         yield e, Plan(port=n, duration=1, rate=5, interval=0.5)
-    finally:
-        server.stop()
+
+
+def transfer(plan, engine):
+    record = run(plan, engine, threading.Event())
+    if record["outcome"] != "completed":
+        print(f"Client on port {plan.port}: {record['warnings']}")
+        for capture in record["raw"]:
+            print(capture["text"][-2048:])
+    return record
 
 
 def test_plan():
@@ -48,6 +53,68 @@ def test_plan():
 
 
 @pytest.mark.parametrize(
+    "code,windows",
+    [(errno.EACCES, None), (errno.EADDRINUSE, None), (None, 10013), (None, 10048)],
+)
+def test_udp_port_selection(code, windows, capsys):
+    occupied = OSError(code, "Unavailable")
+    if windows:
+        occupied.winerror = windows
+    ports = iter([51000, 51001])
+    held, checked = [], []
+
+    @contextmanager
+    def open_socket(type=socket.SOCK_STREAM):
+        sock = Mock()
+        if type == socket.SOCK_STREAM:
+            assert not held
+            port = next(ports)
+            sock.getsockname.return_value = (LOOP, port)
+        else:
+            assert type == socket.SOCK_DGRAM and len(held) == 1
+            port = held[0].getsockname()[1]
+            if port == 51000:
+                sock.bind.side_effect = occupied
+        held.append(sock)
+        try:
+            yield sock
+        finally:
+            if type == socket.SOCK_DGRAM:
+                held[0].bind.assert_called_once_with((LOOP, 0))
+                sock.bind.assert_called_once_with((LOOP, port))
+                checked.append(port)
+            assert held.pop() is sock
+
+    assert _choose_port(open_socket) == 51001
+    assert checked == [51000, 51001] and not held
+    output = capsys.readouterr().out
+    assert "51000" in output and "51001" in output
+
+
+def test_udp_port_exhaustion_and_unexpected_errors():
+    udp = Mock()
+    udp.bind.side_effect = PermissionError(errno.EACCES, "Denied")
+
+    @contextmanager
+    def open_socket(type=socket.SOCK_STREAM):
+        if type == socket.SOCK_DGRAM:
+            yield udp
+        else:
+            tcp = Mock()
+            tcp.getsockname.return_value = (LOOP, 51000)
+            yield tcp
+
+    with pytest.raises(RuntimeError, match="TCP and UDP"):
+        _choose_port(open_socket)
+    assert udp.bind.call_count == 12
+    udp.reset_mock()
+    udp.bind.side_effect = OSError(errno.EINVAL, "Unexpected")
+    with pytest.raises(OSError, match="Unexpected"):
+        _choose_port(open_socket)
+    udp.bind.assert_called_once()
+
+
+@pytest.mark.parametrize(
     "direction,protocol,final",
     [
         ("sequential", "TCP", False),
@@ -63,7 +130,7 @@ def test_traffic(live, direction, protocol, final):
     # iPerf3 on Windows can only serve one UDP stream at a time.
     streams = 1 if protocol == "UDP" and os.name == "nt" else 2
     p = replace(p, direction=direction, protocol=protocol, streams=streams)
-    r = run(p, e, threading.Event())
+    r = transfer(p, e)
     print(direction, protocol, r["summaries"], r["warnings"])
     assert r["outcome"] == "completed", r["warnings"]
     assert len(r["summaries"]) == (2 if direction in ("sequential", "bidir") else 1)
@@ -76,13 +143,13 @@ def test_traffic(live, direction, protocol, final):
 def test_windows_udp_limit_is_explained(live, changes):
     e, p = live
     p = replace(p, protocol="UDP", duration=10)
-    r = run(replace(p, **changes), e, threading.Event())
+    r = transfer(replace(p, **changes), e)
     leg = r["legs"][0]
     # It must not wait for the length of the test as well.
     assert r["outcome"] == "invalid" and leg["end"] - leg["start"] < 12, r["warnings"]
     assert any("one UDP stream at a time" in w for w in r["warnings"]), r["warnings"]
     # The same server must then take the test that Flow suggests instead.
-    r = run(replace(p, duration=1, direction="sequential"), e, threading.Event())
+    r = transfer(replace(p, duration=1, direction="sequential"), e)
     assert r["outcome"] == "completed" and len(r["summaries"]) == 2, r["warnings"]
 
 

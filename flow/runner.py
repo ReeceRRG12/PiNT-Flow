@@ -25,7 +25,7 @@ UDP_LIMIT = (
 )
 
 
-def arguments(plan, engine, destination, direction=None):
+def arguments(plan, engine, destination, direction=None, *, expected_device=None):
     from .network import validate_host
 
     plan.validate()
@@ -51,7 +51,7 @@ def arguments(plan, engine, destination, direction=None):
         add("-O", plan.warmup)
     if plan.bind:
         add("-B", plan.bind)
-        device = stock_device(plan.bind)
+        device = stock_device(plan.bind, expected_device=expected_device)
         if device:
             add("--bind-dev", device)
     if plan.protocol == "UDP":
@@ -123,7 +123,8 @@ def unload(record):
         measured = any(
             row["repetition"] == leg["repetition"]
             and leg["direction"] in (row["direction"], "bidir")
-            for row in record["intervals"]
+            for rows in (record["intervals"], record.get("summaries", ()))
+            for row in rows
         )
         if measured or "end" not in leg:
             continue
@@ -149,6 +150,7 @@ def run(
     endpoint_id=None,
     managed=False,
     group_ports=range(0),
+    expected_device=None,
 ):
     record = new_run(plan, engine)
     # A managed group's wired host never runs Windows.
@@ -163,6 +165,15 @@ def run(
     start = time.monotonic()
     phase_name = "setup"
     probe = None
+    active_engine = None
+
+    def probe_phase():
+        # The output reader and route checks can outlast the traffic. Check at
+        # probe dispatch, even if the runner is still busy inspecting the route.
+        name, process = phase_name, active_engine
+        if name in ("warm-up", "measured") and (process is None or process.poll() is not None):
+            return "finalising"
+        return name
 
     def elapsed():
         return time.monotonic() - start
@@ -190,14 +201,15 @@ def run(
         check()
         # Follow the address in use. Looking the name up again could fail or pick another one.
         host = expected["destination"] if expected else plan.host
+        selection = {"expected_device": expected_device} if expected_device is not None else {}
         try:
-            data = inspect_path(host, plan.port, plan.bind)
+            data = inspect_path(host, plan.port, plan.bind, **selection)
         except ValueError:
             if not expected:
                 raise
             # One slow system command can look like a lost route, so look once more.
             check()
-            data = inspect_path(host, plan.port, plan.bind)
+            data = inspect_path(host, plan.port, plan.bind, **selection)
         data = {**data, "host": plan.host}
         if approved_ip and data["destination"] != approved_ip:
             raise ValueError("Destination no longer matches local approval.")
@@ -215,7 +227,10 @@ def run(
         return data
 
     def leg(direction, rep, path):
-        args = arguments(plan, engine, path["destination"], direction)
+        nonlocal active_engine
+        args = arguments(
+            plan, engine, path["destination"], direction, expected_device=expected_device
+        )
         if "--bind-dev" in args and args[args.index("--bind-dev") + 1] != path["interface"]:
             raise ValueError("The selected device changed before launch.")
         if managed and engine.supports("--get-server-output"):
@@ -281,7 +296,8 @@ def run(
         require_live()
         verify_device(path["source"], path["interface"])
         entry["launch_at"] = elapsed()
-        proc = Managed(args, feed).start()
+        active_engine = Managed(args, feed)
+        proc = active_engine.start()
         next_device = entry["start"] + 0.5
         next_path = entry["start"] + 5
         start_by = entry["start"] + plan.timeout + 4
@@ -313,6 +329,7 @@ def run(
                     route(path)
                 cancel.wait(0.045)
         finally:
+            active_engine = None
             if proc.poll() is None:
                 proc.stop()
             entry["exit"] = proc.wait()
@@ -370,7 +387,7 @@ def run(
         check()
         require_live()
         for direction in plan.legs:
-            arguments(plan, engine, plan.host, direction)
+            arguments(plan, engine, plan.host, direction, expected_device=expected_device)
         path = record["path"] = route()
         emit("path", path)
         if plan.dscp >= 0:
@@ -391,8 +408,9 @@ def run(
                     plan.probe_port,
                     listener=(path["destination"], plan.port),
                     group_ports=group_ports,
+                    expected_device=path["interface"] if plan.bind else None,
                 )
-                p.start(start, lambda: phase_name, lambda d: emit("sample", d))
+                p.start(start, probe_phase, lambda d: emit("sample", d))
                 probe = p
                 if not engine.supports("--json-stream"):
                     record["warnings"].append(

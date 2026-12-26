@@ -22,7 +22,7 @@ from .engine import command
 from .network import interfaces
 from .safety import OFFLINE_NOTICE
 from .server import Server
-from .widgets import button, combo, label, panel, spin
+from .widgets import InterfaceCombo, button, combo, label, panel, spin
 
 
 def _label(text="", kind="muted"):
@@ -76,7 +76,7 @@ class ServerPage(QWidget):
         self.transport.setAccessibleName("Server test")
         self._was_native = False
         setup.addWidget(self.transport)
-        self.bind = QComboBox()
+        self.bind = InterfaceCombo()
         self.bind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.port = spin(1, 65535, native.PORT)
         self.mode = QComboBox()
@@ -246,30 +246,30 @@ class ServerPage(QWidget):
 
     def _populate(self, adapters):
         self.adapters = adapters
-        selected = self.bind.currentData()
+        selected = self.bind.selection()
         self.bind.blockSignals(True)
         self.bind.clear()
-        entries = {"127.0.0.1": "Loopback", "::1": "Loopback"}
+        entries = {"127.0.0.1": ("Loopback", None), "::1": ("Loopback", None)}
         for adapter in adapters:
             if adapter["up"]:
                 name, kind = adapter["name"], adapter.get("kind")
                 if kind and kind not in ("Unknown", name):
                     name = f"{name} ({kind})"
                 for address in adapter["addresses"]:
-                    entries.setdefault(address, name)
+                    entries.setdefault(address, (name, adapter["name"]))
         self.addresses = list(entries)
         if self.is_native:
             self.bind.addItem("Select a LAN interface")
-        for address, name in entries.items():
+        for address, (name, device) in entries.items():
             if self.is_native and (
                 ":" in address or address == "0.0.0.0" or ip_address(address).is_loopback
             ):
                 continue
-            self.bind.addItem(f"{address}   ·   {name}", address)
+            self.bind.add_interface(f"{address}   ·   {name}", address, device)
         if not self.is_native:
             self.bind.addItem("All IPv4 interfaces", "0.0.0.0")
             self.bind.addItem("All IPv6 interfaces", "::")
-        self.bind.setCurrentIndex(max(0, self.bind.findData(selected)))
+        self.bind.restore(*selected)
         self.bind.blockSignals(False)
         self._preview()
 
@@ -291,6 +291,13 @@ class ServerPage(QWidget):
         if self.bind.currentData() is None:
             self.start.setEnabled(False)
             self.exposure.setText("Choose the LAN interface for this server." + notice)
+            return
+        if self.bind.missing:
+            self.start.setEnabled(False)
+            self.exposure.setText(
+                "Selected interface unavailable. Refresh or select a new one."
+            )
+            self._examples([])
             return
         address = ip_address(self.bind.currentData())
         if address.is_unspecified:
@@ -364,6 +371,10 @@ class ServerPage(QWidget):
         if not self.is_native and not engine:
             self.owner.notice("Select a trusted local iPerf3 executable in Settings first.")
             return
+        # A pending address refresh can complete while iPerf3 is being checked.
+        if self.bind.missing:
+            return
+        device = self.bind.selected_device()
         self._capabilities()
         options = {
             "bind": self.bind.currentData(),
@@ -392,15 +403,15 @@ class ServerPage(QWidget):
         self.elapsed.setText("Elapsed  00:00")
         self.detail.hide()
         self.cancel.clear()
-        self.task = self.pool.submit(self._launch, engine, options)
+        self.task = self.pool.submit(self._launch, engine, options, device)
         self.timer.start(200)
 
-    def _launch(self, engine, options):
+    def _launch(self, engine, options, device):
         self.server = (
             native.NativeServer(**options) if engine is None else Server(engine, **options)
         )
         if not self.cancel.is_set():
-            self.server.start()
+            self.server.start(expected_device=device)
 
     def _stop(self):
         self.stop.setEnabled(False)

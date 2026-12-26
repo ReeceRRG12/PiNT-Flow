@@ -27,7 +27,7 @@ from .network import inspect_path, interfaces, native_path
 from .profiles import DEFAULTS, PROBED
 from .runner import arguments, run
 from .safety import OFFLINE_NOTICE
-from .widgets import Task, button, combo, field, label, panel, row, spin
+from .widgets import InterfaceCombo, Task, button, combo, field, label, panel, row, spin
 
 
 def path_text(d, sources=None):
@@ -127,7 +127,7 @@ class Client(QWidget):
         layout.setSpacing(16)
         self.host = QLineEdit()
         self.port = spin(1, 65535, native.PORT)
-        self.bind = combo([])
+        self.bind = InterfaceCombo()
         self.bind.setMinimumWidth(164)
         self.bind.setSizeAdjustPolicy(
             self.bind.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -380,16 +380,8 @@ class Client(QWidget):
             ):
                 continue
             device = f"{name} ({kind})" if kind and kind not in ("Unknown", name) else name
-            self.bind.addItem(f"{device}  ·  {addr}", addr)
+            self.bind.add_interface(f"{device}  ·  {addr}", addr, name)
         self.bind.blockSignals(False)
-
-    def _keep_missing_source(self, address):
-        """Never replace a chosen source with the automatic route."""
-        self.bind.addItem(f"Unavailable · {address}", address)
-        self.bind.setCurrentIndex(self.bind.count() - 1)
-        self.path.setText(
-            "Saved interface unavailable. Select an assigned address before starting."
-        )
 
     def refresh_sources(self):
         if self.scan:
@@ -404,13 +396,10 @@ class Client(QWidget):
                 self.window.notice(f"Cannot refresh local addresses. {error}")
                 return
             self.sources = sources
-            selected = self.bind.currentData()
+            selected = self.bind.selection()
             self._fill_sources()
-            index = self.bind.findData(selected) if selected else 0
-            self.bind.setCurrentIndex(max(index, 0))
+            self.bind.restore(*selected)
             self.changed()
-            if index < 0:
-                self._keep_missing_source(selected)
 
         self.scan = Task(self).start(
             lambda _: local_sources(),
@@ -443,9 +432,9 @@ class Client(QWidget):
         addresses = {key: getattr(plan, key) for key in ("host", "port", "bind", "probe")}
         return replace(profile, **addresses) == plan
 
-    def load(self, plan, name):
+    def load(self, plan, name, *, device=None):
         """Use an earlier test's settings, without showing them as an unrelated profile."""
-        self.apply(plan)
+        self.apply(plan, device=device)
         if self.is_native:
             return
         self.profile.blockSignals(True)
@@ -512,11 +501,12 @@ class Client(QWidget):
 
     def changed(self, *_):
         self.bind.setToolTip(self.bind.currentText())
-        self.path.setText(
-            "Check the selected local source without contacting the server."
-            if self.is_native
-            else "Check the route before testing."
-        )
+        if self.bind.missing:
+            self.path.setText("Selected interface unavailable. Refresh or select a new one.")
+        elif self.is_native:
+            self.path.setText("Check the selected local source without contacting the server.")
+        else:
+            self.path.setText("Check the route before testing.")
         self.preview()
 
     def plan(self):
@@ -553,7 +543,7 @@ class Client(QWidget):
             **settings,
         )
 
-    def apply(self, plan):
+    def apply(self, plan, *, device=None):
         if self.is_native:
             native.validate_plan(plan)
             if plan.timeout != Plan.timeout:
@@ -561,8 +551,8 @@ class Client(QWidget):
             self.transport.setCurrentIndex(0 if plan.rate == 0 else 1)
         self.host.setText(plan.host)
         self.port.setValue(plan.port)
-        index = self.bind.findData(plan.bind) if plan.bind else 0
-        self.bind.setCurrentIndex(max(index, 0))
+        if device or plan.bind != self.bind.currentData():
+            self.bind.restore(plan.bind, device)
         if self.is_native and not self.speed_test:
             self.native_direction.setCurrentIndex(
                 self.native_direction.findData(plan.direction)
@@ -583,16 +573,12 @@ class Client(QWidget):
                     self.probe_follows = bool(v) and v == plan.host
                 else:
                     w.setValue(v)
-        if index < 0:
-            self._keep_missing_source(plan.bind)
         self.preview()
 
     def preview(self, *_):
         p = self.plan()
         self.start.setEnabled(
-            not OFFLINE_NOTICE
-            and self.setup.isEnabled()
-            and not self.bind.currentText().startswith("Unavailable")
+            not OFFLINE_NOTICE and self.setup.isEnabled() and not self.bind.missing
         )
         self.controls["payload"][1].setEnabled(p.protocol == "UDP")
         if self.is_native and not (p.host and p.bind):
@@ -600,6 +586,7 @@ class Client(QWidget):
             self.estimate.setText("Enter the server’s IPv4 address and choose a source.")
             return
         try:
+            device = self.bind.selected_device()
             p.validate()
             if self.is_native:
                 native.validate_plan(p)
@@ -620,7 +607,10 @@ class Client(QWidget):
                 return
             engine = self.window.engine
             self.commands.setPlainText(
-                "\n".join(command(arguments(p, engine, p.host, d)) for d in p.legs)
+                "\n".join(
+                    command(arguments(p, engine, p.host, d, expected_device=device))
+                    for d in p.legs
+                )
                 if engine
                 else "Check iPerf3 in Settings to preview the commands."
             )
@@ -638,12 +628,13 @@ class Client(QWidget):
             return
         p = self.plan()
         use_native = self.is_native
-        if use_native:
-            try:
+        try:
+            device = self.bind.selected_device()
+            if use_native:
                 native.validate_plan(p)
-            except ValueError as exc:
-                self.path.setText(str(exc))
-                return
+        except ValueError as exc:
+            self.path.setText(str(exc))
+            return
         inspect = native_path if use_native else inspect_path
         self.path.setText("Checking local source…" if self.is_native else "Checking route…")
 
@@ -651,12 +642,21 @@ class Client(QWidget):
             # A new address or mode has already replaced this text. Other settings don't matter.
             now = self.plan()
             same = (now.host, now.port, now.bind) == (p.host, p.port, p.bind)
-            if same and self.is_native == use_native:
+            if (
+                same
+                and self.is_native == use_native
+                and not self.bind.missing
+                and self.bind.selected_device() == device
+            ):
                 self.path.setText(text)
 
         sources = self.sources if use_native else None
         self.check = Task(self).start(
-            lambda _: path_text(inspect(p.host, p.port, p.bind), sources), finish, finish
+            lambda _: path_text(
+                inspect(p.host, p.port, p.bind, expected_device=device), sources
+            ),
+            finish,
+            finish,
         )
 
     def _prepare(self, phase, detail):
@@ -712,14 +712,13 @@ class Client(QWidget):
         p = self.plan()
         try:
             p.validate()
-            if self.bind.currentText().startswith("Unavailable"):
-                raise ValueError("Select an available interface")
+            device = self.bind.selected_device()
             if use_native:
                 native.validate_plan(p)
             else:
                 reject_invitations(self.label_input.text(), self.notes.text(), self.code.text())
                 for d in p.legs:
-                    arguments(p, engine, p.host, d)
+                    arguments(p, engine, p.host, d, expected_device=device)
         except ValueError as e:
             self.chart.clear()
             self.fail(str(e))
@@ -758,9 +757,18 @@ class Client(QWidget):
 
         def measure(emit):
             if use_native:
-                record = native.run_ip(p, self.cancel, emit, endpoint_id=store.endpoint)
+                record = native.run_ip(
+                    p, self.cancel, emit, endpoint_id=store.endpoint, expected_device=device
+                )
             else:
-                record = run(p, engine, self.cancel, emit, endpoint_id=store.endpoint)
+                record = run(
+                    p,
+                    engine,
+                    self.cancel,
+                    emit,
+                    endpoint_id=store.endpoint,
+                    expected_device=device,
+                )
             record.update(metadata)
             if metadata["beacon_code"]:
                 record["experiment_id"] = str(

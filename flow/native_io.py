@@ -229,7 +229,7 @@ class NativeServer:
         self._state = "Idle"
         self._error = self._client = ""
 
-    def start(self):
+    def start(self, *, expected_device=None):
         require_live()
         with self._lock:
             if self._state != "Idle":
@@ -239,7 +239,7 @@ class NativeServer:
             self._state = "Starting"
         listener = None
         try:
-            device = network.selected_device(self.bind)
+            device = network.selected_device(self.bind, expected_device=expected_device)
             guard.verify = lambda: network.verify_device(self.bind, device)
             guard.check(guard.expires)
             context, _ = _identity()

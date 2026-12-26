@@ -96,6 +96,20 @@ def test_owner_ambiguity_and_source_loss(adapters):
         network.verify_device(WIFI, "en17")
 
 
+def test_address_moves_to_another_adapter_before_start(adapters):
+    rows, _ = adapters
+    assert network.native_path(PEER, 5202, WIFI, expected_device="en0")["interface"] == "en0"
+    rows["en17"] = rows.pop("en0")
+    # The address is still unique and active. The earlier selection is no longer valid.
+    assert network.native_path(PEER, 5202, WIFI)["interface"] == "en17"
+    for lookup in (network.selected_device, network.assigned_device):
+        with pytest.raises(ValueError, match="changed interface"):
+            lookup(WIFI, expected_device="en0")
+    with pytest.raises(ValueError, match="changed interface"):
+        network.native_path(PEER, 5202, WIFI, expected_device="en0")
+    assert network.native_path(PEER, 5202, WIFI, expected_device="en17")["source"] == WIFI
+
+
 @pytest.mark.parametrize(
     "platform,expected",
     [
@@ -134,7 +148,9 @@ def test_stock_and_latency_hold_precedes_all_io(monkeypatch):
 def test_stock_device_scope_and_no_unsupported_fallback(monkeypatch):
     monkeypatch.setattr(network.sys, "platform", "darwin")
     plan = Plan(host=PEER, bind=WIFI)
-    args = runner.arguments(plan, ENGINE, PEER)
+    with pytest.raises(ValueError, match="changed interface"):
+        runner.arguments(plan, ENGINE, PEER, expected_device="en17")
+    args = runner.arguments(plan, ENGINE, PEER, expected_device="en0")
     index = args.index("-B")
     assert args[index : index + 4] == ["-B", WIFI, "--bind-dev", "en0"]
     unsupported = Engine("fake", "fixture", ENGINE.flags - {"--bind-dev"})
@@ -425,13 +441,114 @@ def test_managed_probe_checks_the_resolved_address(
     plan = Plan(host=PEER, port=5201, bind=WIFI, probe="probe.example", probe_port=port)
     record = runner.run(plan, ENGINE, Event(), managed=True, group_ports=range(5201, 5203))
     assert record["outcome"] == "completed", record["warnings"]
-    lookup.assert_called_once_with(plan.probe, port, WIFI)
+    lookup.assert_called_once_with(plan.probe, port, WIFI, expected_device="en0")
     if blocked:
         tcp.assert_not_called()
         assert not record["latency"]["samples"]
         assert any("listener" in warning for warning in record["warnings"])
     else:
         tcp.assert_called_once_with(target, port, WIFI, "en0")
+
+
+def test_probe_cannot_follow_an_address_to_a_different_adapter(
+    monkeypatch, live_engine, adapters
+):
+    rows, _ = adapters
+
+    def moved(*args, **kw):
+        rows["en17"] = rows.pop("en0")
+        return network.native_path(*args, **kw)
+
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    monkeypatch.setattr(latency, "inspect_path", moved)
+    monkeypatch.setattr(latency.Probe, "start", latency.Probe._work)
+    monkeypatch.setattr(latency, "_tcp", forbidden)
+    plan = Plan(host=PEER, bind=WIFI, probe=PEER, probe_port=5203)
+    record = runner.run(plan, ENGINE, Event(), expected_device="en0")
+    assert record["outcome"] == "invalid" and not record["legs"]
+    assert not record["latency"]["samples"]
+    assert "changed interface" in record["latency"]["warnings"][0]
+
+
+def test_stock_run_refuses_a_reassigned_source(monkeypatch, live_engine):
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    monkeypatch.setattr(runner, "Managed", forbidden)
+    record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event(), expected_device="en17")
+    assert not record["legs"] and record["outcome"] == "invalid"
+    assert "changed interface" in record["warnings"][-1]
+
+
+def test_summary_without_intervals_proves_the_leg_ran():
+    data = report()
+    del data["intervals"]
+    result = runner.parse(data)
+    assert result["summaries"] and not result["intervals"]
+    record = {
+        "legs": [
+            {"direction": "upload", "repetition": n, "start": t, "end": t + 10}
+            for n, t in [(1, 0), (2, 12)]
+        ],
+        "summaries": [dict(s, repetition=1) for s in result["summaries"]],
+        "intervals": [],
+        "phases": [{"name": "measured", "at": t} for t in (0, 12)],
+        "latency": {
+            "samples": [
+                dict(phase="measured", time=t, rtt_ms=rtt, status="ok")
+                for t, rtt in [(1, 30), (2, 32), (13, 4)]
+            ]
+        },
+    }
+    runner.unload(record)
+    assert record["latency"]["stats"]["measured"]["median"] == 31
+    assert [p["name"] for p in record["phases"]] == ["measured", "setup"]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_latency_excludes_output_processing_and_route_checks(monkeypatch, live_engine, stream):
+    probe = Mock()
+    probe.stop.return_value = {"warnings": []}
+    monkeypatch.setattr(runner, "Probe", lambda *a, **kw: probe)
+    poll = Mock(return_value=0)
+    monkeypatch.setattr(Finished, "poll", poll)
+    observed = []
+
+    def sample(stage):
+        phase = probe.start.call_args.args[1]
+        observed.append((stage, phase()))
+
+    def inspect(*args):
+        if probe.start.called:
+            sample("route")
+        return network.native_path(*args)
+
+    def emit(kind, item):
+        if kind == "phase" and item["name"] == "measured":
+            # The probe can see the exit before the runner's next poll.
+            poll.return_value = None
+            sample("traffic")
+            poll.return_value = 0
+            sample("exited")
+        if kind == "summary":
+            sample("summary")
+
+    def wait(self):
+        sample("output drain")
+        return 0
+
+    monkeypatch.setattr(runner, "inspect_path", inspect)
+    monkeypatch.setattr(Finished, "wait", wait)
+    engine = ENGINE
+    if not stream:
+        engine = Engine("fake", "older", ENGINE.flags - {"--json-stream"} | {"-J"})
+        monkeypatch.setattr(
+            runner, "Managed", lambda _, feed: Finished([json.dumps(report())], feed)
+        )
+    plan = Plan(host=PEER, bind=WIFI, probe=PEER, repetitions=2, cooldown=0)
+    record = runner.run(plan, engine, Event(), emit)
+    assert record["outcome"] == "completed", record["warnings"]
+    stages = ["route", "traffic", "exited", "output drain", "summary", "route"]
+    assert [stage for stage, _ in observed] == stages * 2
+    assert [stage for stage, phase in observed if phase == "measured"] == ["traffic"] * 2
 
 
 def test_engine_without_live_output_still_has_a_load_phase(monkeypatch):

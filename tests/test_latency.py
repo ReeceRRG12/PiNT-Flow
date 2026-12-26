@@ -151,7 +151,7 @@ def test_refuses_iperf_alias(monkeypatch):
     with pytest.raises(ValueError):
         l.Probe("localhost", port=5201)
     monkeypatch.setattr(
-        l, "inspect_path", lambda *_: {"source": "127.0.0.1", "destination": "127.0.0.1"}
+        l, "inspect_path", lambda *_, **kw: {"source": "127.0.0.1", "destination": "127.0.0.1"}
     )
     monkeypatch.setattr(l, "_tcp", lambda *_: pytest.fail("Probe reached active listener."))
     probe = l.Probe("localhost", port=5201, listener=("::ffff:127.0.0.1", 5201))
@@ -165,7 +165,7 @@ def test_refuses_iperf_alias(monkeypatch):
 def test_phase_dispatch(monkeypatch):
     monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
     monkeypatch.setattr(
-        l, "inspect_path", lambda *_: {"source": "127.0.0.1", "destination": "127.0.0.1"}
+        l, "inspect_path", lambda *_, **kw: {"source": "127.0.0.1", "destination": "127.0.0.1"}
     )
     monkeypatch.setattr(l, "_command", lambda *_: ["stub"])
     monkeypatch.setattr(l, "_INTERVAL", 0.01)
@@ -189,7 +189,7 @@ def test_phase_dispatch(monkeypatch):
 def test_unanswered_probe_suggests_the_address_and_route(monkeypatch):
     monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
     monkeypatch.setattr(
-        l, "inspect_path", lambda *_: {"source": "192.0.2.5", "destination": "192.0.2.9"}
+        l, "inspect_path", lambda *_, **kw: {"source": "192.0.2.5", "destination": "192.0.2.9"}
     )
     monkeypatch.setattr(l, "_command", lambda *_: ["stub"])
     monkeypatch.setattr(l, "_icmp", lambda _: ("timeout", None))

@@ -1,7 +1,6 @@
 """Check the installed desktop engine through Flow, using loopback traffic only."""
 
 import argparse
-import errno
 import os
 import socket
 import sys
@@ -16,6 +15,7 @@ import psutil
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flow.engine import discover  # noqa: E402
 from flow.model import Plan  # noqa: E402
+from flow.pilot import available_port  # noqa: E402
 from flow.runner import run  # noqa: E402
 from flow.safety import require_live  # noqa: E402
 from flow.server import Server  # noqa: E402
@@ -46,26 +46,6 @@ def transfer(engine, port, protocol, direction):
         if protocol == "UDP" and not row.get("packets"):
             raise RuntimeError(f"No UDP packets: {row}")
         print(f"{protocol} {row['direction']} received {row['bytes']} bytes")
-
-
-def available_port():
-    # Windows can reserve a UDP range independently of TCP. Check both before
-    # starting the one server. Never retry a failed transfer.
-    for _ in range(12):
-        with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
-            tcp.bind((HOST, 0))
-            port = tcp.getsockname()[1]
-            try:
-                udp.bind((HOST, port))
-            except OSError as exc:
-                if exc.errno not in (errno.EADDRINUSE, errno.EACCES) and getattr(
-                    exc, "winerror", None
-                ) not in (10013, 10048):
-                    raise
-                print(f"Skipping unavailable UDP test port {port}: {exc}")
-                continue
-            return port
-    raise RuntimeError("No loopback port available for both TCP and UDP.")
 
 
 def check(path):

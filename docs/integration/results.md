@@ -37,7 +37,7 @@ For a live group, add each endpoint's timing uncertainty to its clock uncertaint
 
 - `upload` runs from client to server. `download` runs from server to client. Sequential and simultaneous tests both report the directions separately.
 - Check `mbps = 8 × bytes / seconds / 1,000,000`. The importer allows relative tolerance 0.000001 or absolute tolerance 0.00000001 Mbps. Only `role = receiver` establishes receiver goodput. Sender intervals and receiver summaries can coexist. Never add them together.
-- For group goodput use matching, non-overlapping receiver intervals across participants. Sum their received bytes and divide eight times that sum by the covered seconds and one million. Count elapsed seconds once. Preserve gaps and excluded time. Whole-run averages cannot establish common coverage.
+- For group goodput, keep intervals disjoint within each receiver. Across receivers, matched intervals must share time even after allowing for timing uncertainty. Two short intervals that merely touch or fall within the boundary tolerance do not qualify. Sum their received bytes and divide eight times that sum by the covered seconds and one million. Count elapsed seconds once. Preserve gaps and excluded time. Whole-run averages cannot establish common coverage.
 - Packet loss is weighted by counts. Sum receiver `lost_packets` and divide by summed `packets` for the same coverage. Reject lost counts greater than totals. A missing or zero denominator gives no percentage. Keep TCP sender retransmissions separate from Wi-Fi retries and UDP receiver jitter.
 - See [latency semantics](../latency.md) for raw sample statuses and percentile calculations. Pool comparable raw RTT samples only. Never average endpoint percentiles.
 

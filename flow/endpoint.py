@@ -40,6 +40,11 @@ def uid(x):
     return x
 
 
+def _check_probe(p, ports):
+    if p.probe and validate_host(p.probe) == p.host and p.probe_port in ports:
+        raise ValueError("The latency probe's port belongs to this group. Choose another port.")
+
+
 def limits(p, slots, *, ceiling=False):
     """Return the settings with their address in its standard form, or refuse them."""
     p.validate(ceiling=ceiling)
@@ -57,8 +62,7 @@ def limits(p, slots, *, ceiling=False):
         raise ValueError(
             "Managed sessions need a finite rate, one repetition and upload, download or simultaneous mode."
         )
-    if p.probe and validate_host(p.probe) == p.host and p.port <= p.probe_port < p.port + slots:
-        raise ValueError("The latency probe's port belongs to this group. Choose another port.")
+    _check_probe(p, range(p.port, p.port + slots))
     return p
 
 
@@ -83,6 +87,7 @@ class Endpoint:
         server=False,
         ttl=3600,
         other_test=lambda: False,
+        expected_device=None,
     ):
         # This is the most a controller may ask for. Each request is checked in full.
         plan = limits(plan, slots, ceiling=True)
@@ -108,6 +113,7 @@ class Endpoint:
         self.lock = threading.RLock()
         self.approved = False
         self.other_test = other_test
+        self.expected_device = expected_device
 
     @property
     def busy(self):
@@ -120,6 +126,11 @@ class Endpoint:
         if self.other_test():
             raise ValueError("This computer is running its own test. Let it finish or stop it.")
 
+    def _client_path(self, plan):
+        return inspect_path(
+            plan.host, plan.port, plan.bind, expected_device=self.expected_device
+        )
+
     def _info(self):
         p = self.allowed
         if self.server:
@@ -128,7 +139,7 @@ class Endpoint:
                 raise ValueError("Choose an assigned server IP.")
             interface = nic["name"]
         else:
-            nic = inspect_path(p.host, p.port, p.bind)
+            nic = self._client_path(p)
             interface = nic["interface"]
         return dict(
             protocol=PROTOCOL,
@@ -281,10 +292,22 @@ class Endpoint:
         ):
             raise ValueError("Requested test exceeds local approval")
         if not self.server:
-            # All clients approve the same base port. The group can use more ports than
-            # this client accepts for its own assignment.
-            limits(a, m["count"], ceiling=True)
-            self.group_ports = range(a.port, a.port + m["count"])
+            # A client's own slot can fit even if it approved the wrong base port.
+            count = m["count"]
+            limits(a, count, ceiling=True)
+            base = m.get("base_port", a.port)
+            if type(base) is not int or base != a.port:
+                raise ValueError("Use the same base port on every device in the group.")
+            self.group_ports = range(base, base + count)
+            if p.port not in self.group_ports:
+                raise ValueError("Assigned port is outside the group.")
+            if "base_port" not in m:
+                # Older controllers only send the assigned port and count. Protect
+                # every possible pool containing that port, including late DNS matches.
+                self.group_ports = range(
+                    max(1024, p.port - count + 1), min(65536, p.port + count)
+                )
+                _check_probe(a, self.group_ports)
         if self.expires - time.monotonic() < p.estimate + 25:
             raise ValueError("Session expires too soon")
         self.clock = m["clock"]
@@ -326,8 +349,8 @@ class Endpoint:
                 self.cancel()
                 raise
         else:
-            arguments(p, self.engine, p.host)
-            if inspect_path(p.host, p.port, p.bind)["destination"] != p.host:
+            arguments(p, self.engine, p.host, expected_device=self.expected_device)
+            if self._client_path(p)["destination"] != p.host:
                 raise ValueError("Unapproved destination")
         self.status = "Prepared"
         return {"ready": True, "ports": [s.port for s in self.listeners]}
@@ -364,6 +387,7 @@ class Endpoint:
                 endpoint_id=self.store.endpoint,
                 managed=True,
                 group_ports=self.group_ports,
+                expected_device=self.expected_device,
             )
             r.update(
                 group_id=self.group,

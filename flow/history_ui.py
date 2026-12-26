@@ -338,6 +338,8 @@ class History(QWidget):
                 if keep and record["id"] == self.wanted:
                     self.page, index = divmod(i, _PAGE)
                     self._list(index)
+                    # The same run may have gained notes or lost its raw captures.
+                    self.current = None
                     self._select(index)
                     return
             self.page = 0
@@ -581,6 +583,7 @@ class History(QWidget):
 
     def _export(self):
         r = self.current
+        rid = r["id"]
         kind = _FORMATS[self.kind.currentText()]
         redact = self.redact.isChecked()
         suffix = {"summary": "csv", "intervals": "csv"}.get(kind, kind)
@@ -598,6 +601,10 @@ class History(QWidget):
         def save():
             from .exchange import export
 
-            export(r, Path(name), kind, redact=redact)
+            # The archive can change while the file dialogue is open.
+            current = self.store.read(rid)
+            if kind == "raw" and not current.get("raw"):
+                raise ValueError("The raw capture is no longer in History.")
+            export(current, Path(name), kind, redact=redact)
 
         self._work(save, lambda _: self.owner.notice(f"Exported to {name}"))

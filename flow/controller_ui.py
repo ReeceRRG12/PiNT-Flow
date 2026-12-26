@@ -317,6 +317,7 @@ class ControllerPage(QWidget):
                 plan,
                 slots=self.slots.value(),
                 other_test=lambda: self.owner.client.testing,
+                expected_device=self.owner.client.bind.selected_device(),
             )
             args = (
                 self.address.text().strip(),

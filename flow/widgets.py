@@ -77,6 +77,44 @@ def combo(items):
     return w
 
 
+class InterfaceCombo(QComboBox):
+    """Keep the adapter selected alongside the address, even if the IP moves."""
+
+    _DEVICE = Qt.UserRole + 1
+    _MISSING = Qt.UserRole + 2
+
+    def add_interface(self, text, address, device):
+        self.addItem(text, address)
+        self.setItemData(self.count() - 1, device, self._DEVICE)
+
+    @property
+    def missing(self):
+        return bool(self.currentData(self._MISSING))
+
+    def selected_device(self):
+        if self.missing:
+            raise ValueError("Select an available interface.")
+        return self.currentData(self._DEVICE)
+
+    def selection(self):
+        return self.currentData(), self.currentData(self._DEVICE)
+
+    def restore(self, address, device=None):
+        if not address:
+            self.setCurrentIndex(0)
+            return
+        for i in range(self.count()):
+            if self.itemData(i) == address and (
+                device is None or self.itemData(i, self._DEVICE) == device
+            ):
+                self.setCurrentIndex(i)
+                return
+        source = f"{device}  ·  {address}" if device else address
+        self.add_interface(f"Unavailable  ·  {source}", address, device)
+        self.setItemData(self.count() - 1, True, self._MISSING)
+        self.setCurrentIndex(self.count() - 1)
+
+
 def spin(low, high, value, unit=""):
     w = QDoubleSpinBox() if isinstance(low, float) else QSpinBox()
     w.setRange(low, high)

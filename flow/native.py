@@ -158,7 +158,7 @@ def _request(wire, endpoints, terms, deadline):
         ) from exc
 
 
-def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
+def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None, expected_device=None):
     validate_plan(plan)
     simulated = simulation is not None
     record = new_run(plan, NAME, simulated=simulated)
@@ -189,7 +189,9 @@ def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None):
             record["warnings"].append("In-memory simulation. No network path was measured.")
         else:
             require_live()
-            path = network.native_path(plan.host, plan.port, plan.bind)
+            path = network.native_path(
+                plan.host, plan.port, plan.bind, expected_device=expected_device
+            )
         record["path"] = path
         emit("path", path)
         if not terms.speed_test:
@@ -258,7 +260,7 @@ def _name_adapter(path):
             path.update(kind=row["kind"], speed_mbps=row["speed_mbps"])
 
 
-def run_ip(plan, cancel, emit=lambda *_: None, *, endpoint_id=None):
+def run_ip(plan, cancel, emit=lambda *_: None, *, endpoint_id=None, expected_device=None):
     """Run one capped test against an explicitly selected, unverified IP peer."""
     require_live()
-    return _client(plan, cancel, emit, endpoint_id=endpoint_id)
+    return _client(plan, cancel, emit, endpoint_id=endpoint_id, expected_device=expected_device)

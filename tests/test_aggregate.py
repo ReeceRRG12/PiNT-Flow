@@ -65,6 +65,38 @@ def test_late_client_and_gap():
     assert group()["mbps"] is None
 
 
+@pytest.mark.parametrize(
+    "offset_ms,uncertainty_ms,overlap",
+    [(18, 0.5, False), (10, 0, False), (8, 1, False), (8, 1.5, False), (4, 0.5, True)],
+)
+def test_short_receiver_intervals_need_common_time(offset_ms, uncertainty_ms, overlap):
+    rows, ids = simulated()
+    origin = datetime.fromisoformat(rows[0]["started"])
+    for r, offset in zip(rows, (0, offset_ms)):
+        # Each final interval lasts only 10 ms. Even disjoint windows can have
+        # both boundaries within the usual 25 ms tolerance.
+        r["clock"].update(offset_ms=0, uncertainty_ms=uncertainty_ms)
+        start = origin + timedelta(seconds=1, milliseconds=offset)
+        r["intervals"] = [
+            dict(
+                r["intervals"][0],
+                seconds=0.01,
+                bytes=100_000,
+                mbps=80,
+                start=1 + offset / 1000,
+                end=1.01 + offset / 1000,
+                start_utc=start.isoformat(),
+                end_utc=(start + timedelta(milliseconds=10)).isoformat(),
+            )
+        ]
+    group = aggregate(rows, ids)["directions"]["upload"]
+    if overlap:
+        assert group["mbps"] == pytest.approx(160, rel=0.0001)
+    else:
+        assert group["mbps"] is None and group["overlap_s"] == 0
+        assert not group["contributors"]
+
+
 def test_skew_and_weighted_loss():
     rows, ids = simulated()
     for i, r in enumerate(rows):

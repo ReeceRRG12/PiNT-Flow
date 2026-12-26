@@ -203,6 +203,11 @@ class Controller:
         self.server = servers[0]
         self.active = [self.server, *clients]
         self.clients = clients
+        # Preparation can fail at the server before we hear from any client.
+        self.server_clock = None
+        for p in self.active:
+            if p.info["state"] != "Missing":
+                p.info.update(state="Ready", progress="", uncertainty_ms=None)
         self.group = str(uuid4())
         self.experiment = (
             str(uuid5(NAMESPACE_URL, "network.experiment/1/" + experiment))
@@ -264,6 +269,8 @@ class Controller:
             for index, p in enumerate(self.active):
                 self._check()
                 p.sync()
+                if not index:
+                    self.server_clock = p.clock
                 config = {**settings, "port": plan.port + max(0, index - 1)}
                 reply = p.call(
                     "prepare",
@@ -271,6 +278,7 @@ class Controller:
                     group=self.group,
                     experiment=self.experiment,
                     count=len(self.clients),
+                    base_port=plan.port,
                     clock=p.clock,
                 )
                 if not reply.get("ready"):
@@ -439,7 +447,7 @@ class Controller:
             notes=self.notes,
             settings={k: getattr(self.plan, k) for k in FIELDS},
             server_id=self.server.id,
-            server_clock=getattr(self.server, "clock", None),
+            server_clock=self.server_clock,
             group_id=self.group,
             experiment_id=self.experiment,
             planned_controller_utc_s=getattr(self, "planned", None),
@@ -453,14 +461,23 @@ class Controller:
     def recover(self, id):
         if not self.report or id not in self.report["expected"]:
             raise ValueError("Select a participant from the last group.")
-        p = self.members[id]
-        if not p.approved:
-            raise ValueError("Approve the new connection first")
-        r = p.call("recover", group=self.group)["record"]
-        self._accept(p, r)
-        self.clients = [p if old.id == id else old for old in self.clients]
+        if id in self.records:
+            # The original client may have gone away. This copy passed every check
+            # when it arrived and needs no further contact or new approval.
+            p = next(old for old in self.clients if old.id == id)
+            if id in self.unsaved:
+                self._save(p, self.records[id])
+            if p.info["state"] == "Ready":
+                p.info["state"] = STATES.get(self.records[id]["outcome"], "Failed")
+        else:
+            p = self.members.get(id)
+            if not p or not p.approved or p.info["role"] != "client":
+                raise ValueError("Approve the new connection first")
+            r = p.call("recover", group=self.group)["record"]
+            self._accept(p, r)
+            self.clients = [p if old.id == id else old for old in self.clients]
         if self._outcome() == "Completed":
-            self.status = "Completed"
+            self._settle("Completed")
         self._report()
 
     def cancel(self):

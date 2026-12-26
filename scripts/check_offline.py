@@ -28,7 +28,7 @@ SUITES = {
     "packaging": "*",
     "path_safety": "*",
     "releases": "*",
-    "runner": "plan",
+    "runner": "plan udp_port_selection udp_port_exhaustion_and_unexpected_errors",
     "server": "bad_settings safe_preview",
     "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names details_can_be_added_to_a_saved_run annotation_respects_history_quota home_folder profiles",
     "update_storage": "*",

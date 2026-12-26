@@ -16,7 +16,7 @@ Run `python -m pytest -q tests/test_aggregate.py` for SIMULATED two- and four-cl
 
 Record experiment, group, repetition, band, channels, workload, direction, AP totals, combined Mbps, missing clients, clock uncertainty, overlap and excluded seconds. Record configured OFDMA and independently observed scheduling separately with evidence. Unknown stays unknown. Traffic counters and broad Wi-Fi mode changes cannot isolate scheduling.
 
-Use receiver intervals only. Correct UTC offsets and require both boundaries to match within 25 ms including both clients’ clock and receiver timing uncertainties. Missing starts, tails and interior gaps must remain visible. Divide total bits by summed matched window durations, using mean endpoint duration per window. Excluded seconds cover the unused span including gaps. Report subsets separately. Keep individual latency distributions and weight loss by packet counts.
+Use receiver intervals only. Correct UTC offsets and require both boundaries to match within 25 ms including both clients’ clock and receiver timing uncertainties. The intervals must still overlap after allowing for those uncertainties. Missing starts, tails and interior gaps must remain visible. Divide total bits by summed matched window durations, using mean endpoint duration per window. Excluded seconds cover the unused span including gaps. Report subsets separately. Keep individual latency distributions and weight loss by packet counts.
 
 Report median and range over matched repeats. Capacity penalty is 100 × (1 − shared / separate) percent. Leave unavailable for missing, partial, roamed, unmatched or zero-baseline comparisons.
 

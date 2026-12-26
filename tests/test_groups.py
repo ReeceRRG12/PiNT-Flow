@@ -146,6 +146,54 @@ def test_group_says_when_neither_end_saved_a_result(controller, monkeypatch):
     assert len([w for w in controller.report["warnings"] if "not saved" in w]) == 2
 
 
+@pytest.mark.parametrize("rejoined", [False, True])
+def test_recover_retains_the_only_copy_after_a_disconnect(controller, monkeypatch, rejoined):
+    (client,) = join_group(controller, names=("Laptop",))
+    add_warning(client, "Local archive unavailable. disk full")
+    with monkeypatch.context() as m:
+        m.setattr(controller.store, "save", Mock(side_effect=ValueError("disk full")))
+        controller.start(PLAN, [client.id], 100, "LAB-1", "Bench")
+        controller.job.join(5)
+        assert client.id in controller.unsaved
+    client.info["state"] = "Missing"
+    client.call = Mock(side_effect=ConnectionError("No longer connected"))
+    if rejoined:
+        # A pending connection cannot supply any details or be approved by Recover.
+        replacement = device("client", "Replacement")
+        replacement.id, replacement.approved = client.id, False
+        replacement.info["state"] = "Pending"
+        replacement.call = Mock()
+        controller.members[client.id] = replacement
+    controller.recover(client.id)
+    client.call.assert_not_called()
+    assert client.info["state"] == "Missing"
+    if rejoined:
+        replacement.call.assert_not_called()
+        assert replacement.info["state"] == "Pending" and not replacement.approved
+        assert controller.report["clients"][client.id]["name"] == "Laptop"
+    assert not controller.unsaved and not controller.report["missing"]
+    (row,) = controller.store.list_runs()
+    assert row["id"] == controller.records[client.id]["id"]
+    assert row["beacon_code"] == "LAB-1" and row["notes"] == "Bench"
+    assert not any("not saved" in w for w in controller.report["warnings"])
+
+
+def test_failed_preparation_drops_the_previous_groups_progress(controller):
+    (client,) = join_group(controller, names=("Laptop",))
+    controller.start(PLAN, [client.id], 100)
+    controller.job.join(5)
+    assert client.info["state"] == "Completed" and client.info["progress"]
+    assert controller.report["server_clock"] == CLOCK
+    controller.server.sync = Mock(side_effect=ConnectionError("No answer"))
+    controller.start(PLAN, [client.id], 100)
+    controller.job.join(5)
+    assert controller.status == "Failed"
+    assert controller.report["missing"] == [client.id]
+    current = controller.report["clients"][client.id]
+    assert current["run_id"] is None and current["state"] == "Ready"
+    assert not client.info["progress"] and controller.report["server_clock"] is None
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_controller_computer_as_a_client(controller, lost):
     clients = join_group(controller)
@@ -292,7 +340,7 @@ def joined(controller, tmp_path, monkeypatch):
     monkeypatch.setattr(
         device_module,
         "inspect_path",
-        lambda host, *_: dict(interface="en0", kind="Wi-Fi", destination=host),
+        lambda host, *_, **kw: dict(interface="en0", kind="Wi-Fi", destination=host),
     )
     monkeypatch.setattr(device_module, "Server", Listener)
     monkeypatch.setattr(device_module, "run", measured)
@@ -592,7 +640,15 @@ def test_recovered_group_is_complete_after_a_finished_client_leaves(controller):
     controller.job.join(5)
     assert controller.status == "Partial" and len(controller.records) == 1
     clients[0].info["state"] = "Missing"
+    controller.revoke(clients[1].id)
+    with pytest.raises(ValueError, match="Approve the new connection"):
+        controller.recover(clients[1].id)
+    controller.members[clients[1].id] = clients[1]
     clients[1].info["state"] = "Ready"
+    clients[1].approved = False
+    with pytest.raises(ValueError, match="Approve the new connection"):
+        controller.recover(clients[1].id)
+    clients[1].approved = True
     controller.recover(clients[1].id)
     assert controller.status == "Completed" and not controller.report["missing"]
     assert {c["state"] for c in controller.report["clients"].values()} == {"Completed"}
@@ -681,6 +737,66 @@ def test_each_client_protects_the_current_groups_ports(controller, joined, monke
     ports.clear()
     run_group(controller, [second])
     assert ports == {5201: (5201,)}
+
+
+def test_client_refuses_a_different_group_base_even_when_its_slot_fits(controller, joined):
+    server = joined("Wired host", server=True)
+    first = joined("Laptop A")
+    # 5202 is the right assignment for B, but its local pool would leave A unprotected.
+    wrong = replace(PLAN, port=5202, probe=PLAN.host, probe_port=5201)
+    second = joined("Laptop B", wrong)
+    run_group(controller, [first, second])
+    assert controller.status == "Failed"
+    assert "Laptop B declined" in controller.warnings[-1]
+    assert "base port" in controller.warnings[-1]
+    assert not server.listeners and not first.result and not second.result
+
+
+def test_old_controller_leaves_the_exact_group_base_unknown(controller, joined):
+    client = joined("Laptop", replace(PLAN, port=5202, probe="probe.example", probe_port=5201))
+    settings = {k: getattr(client.allowed, k) for k in device_module.FIELDS}
+    request = {
+        "plan": settings,
+        "clock": CLOCK,
+        "count": 2,
+        "experiment": str(uuid4()),
+        "group": str(uuid4()),
+    }
+    assert client._prepare(request)["ready"]
+    # Either port beside the assigned one could be the other listener.
+    assert tuple(client.group_ports) == (5201, 5202, 5203)
+    client.cancel()
+    by_ip = joined("Laptop B", replace(client.allowed, probe=PLAN.host))
+    with pytest.raises(ValueError, match="belongs to this group"):
+        by_ip._prepare(request)
+    # Even a port within local approval must be a slot in this group.
+    settings["port"] = 5204
+    with pytest.raises(ValueError, match="group"):
+        client._prepare({**request, "base_port": 5202, "group": str(uuid4())})
+
+
+def test_managed_client_keeps_its_selected_adapter(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    paths, runs = [], []
+
+    def inspect(host, _, bind, *, expected_device):
+        paths.append((bind, expected_device))
+        return dict(interface=expected_device, kind="Wi-Fi", destination=host)
+
+    def capture(plan, *args, **kwargs):
+        runs.append(kwargs["expected_device"])
+        return measured(plan, *args, **kwargs)
+
+    monkeypatch.setattr(device_module, "inspect_path", inspect)
+    monkeypatch.setattr(device_module, "run", capture)
+    stock = Mock(return_value="")
+    monkeypatch.setattr("flow.runner.stock_device", stock)
+    client = joined("Laptop", replace(PLAN, bind="192.0.2.34"), expected_device="en1")
+    run_group(controller, [client])
+    assert controller.status == "Completed", controller.warnings
+    assert paths == [("192.0.2.34", "en1")] * 2
+    stock.assert_called_once_with("192.0.2.34", expected_device="en1")
+    assert runs == ["en1"]
 
 
 def test_controllers_own_probe_never_stops_a_group(controller, joined):

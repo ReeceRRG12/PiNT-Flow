@@ -169,9 +169,13 @@ def _direction(records, expected, direction, tolerance, names):
             earliest = min(queues.values(), key=lambda q: q[0][0])
             earliest.popleft()
             continue
+        # A short final interval can fit the tolerance without overlapping
+        # another client's interval. Require overlap even at the clock limits,
+        # rounding to UTC timestamp precision so touching edges stay separate.
         aligned = all(
             abs(a - c) + u + v <= tolerance / 1000
             and abs(b - d) + u + v <= tolerance / 1000
+            and round(min(d - a, b - c) - u - v, 6) > 0
             and row.get("repetition", 1) == other.get("repetition", 1)
             for i, (a, b, u, row) in enumerate(heads)
             for c, d, v, other in heads[:i]

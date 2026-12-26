@@ -528,7 +528,8 @@ def test_simulation_and_source_preview_are_offline(tmp_path, monkeypatch, outcom
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
     calls = []
 
-    def inspect(host, port, bind):
+    def inspect(host, port, bind, *, expected_device):
+        assert expected_device == "en0"
         calls.append((host, port, bind))
         return dict(
             source=bind,
@@ -675,7 +676,8 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
         def __init__(self, **settings):
             calls.append(settings)
 
-        def start(self):
+        def start(self, *, expected_device):
+            assert expected_device == "en0"
             self.running = True
 
         def status(self):
@@ -699,7 +701,8 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
         def stop(self):
             self.running = False
 
-    def measure(plan, cancel, emit, *, endpoint_id):
+    def measure(plan, cancel, emit, *, endpoint_id, expected_device):
+        assert expected_device == "en0"
         assert (plan.bind, plan.host, plan.port) == ("192.0.2.50", "192.0.2.51", native.PORT)
         assert (plan.rate, plan.duration) == ((0, 10) if speed else (1, 2))
         result = new_run(plan, SimpleNamespace(version=native.NAME))
@@ -835,6 +838,47 @@ def test_client_refresh_finds_new_adapters_and_keeps_the_chosen_source(tmp_path,
         assert c.bind.currentData() == "192.0.2.60"
     finally:
         w.close()
+
+
+@pytest.mark.parametrize("mode", ["LAN speed test", "Limited test", "iPerf3"])
+def test_refresh_never_follows_an_address_to_a_different_adapter(window, monkeypatch, mode):
+    c, s = window.client, window.server
+    c.transport.setCurrentText(mode)
+    s.transport.setCurrentText(mode)
+    c.host.setText("192.0.2.51")
+    for page, module in ((c, client_ui), (s, server_ui)):
+        ip = "192.0.2.50" if page is c else "192.0.2.51"
+        page.bind.setCurrentIndex(page.bind.findData(ip))
+        assert page.bind.selected_device() == "en0"
+        adapters = [dict(name="en17", up=True, kind="Ethernet", addresses=[ip])]
+        monkeypatch.setattr(module, "interfaces", lambda rows=adapters: rows)
+        refresh = c.refresh_button if page is c else s.refresh
+        refresh.click()
+        wait_for(window.app, lambda: page.scan is None)
+        assert page.bind.currentData() == ip and not page.start.isEnabled()
+        assert "en0" in page.bind.currentText() and "Unavailable" in page.bind.currentText()
+        with pytest.raises(ValueError, match="available interface"):
+            page.bind.selected_device()
+        if page is c and not page.is_native:
+            c.profile.setCurrentText("Voice")
+            assert not c.start.isEnabled()  # A profile change cannot choose the new device.
+        page.bind.setCurrentIndex(page.bind.findData(ip))
+        assert page.start.isEnabled() and page.bind.selected_device() == "en17"
+
+
+def test_server_refresh_during_iperf_check_preserves_the_adapter(window, monkeypatch):
+    s = window.server
+    s.transport.setCurrentText("iPerf3")
+    s.bind.setCurrentIndex(s.bind.findData("192.0.2.51"))
+
+    def check_engine():
+        s._populate([dict(name="en17", up=True, addresses=["192.0.2.51"])])
+        return object()
+
+    monkeypatch.setattr(window, "stock_engine", check_engine)
+    monkeypatch.setattr(s, "_launch", lambda *_: pytest.fail("Unexpected launch"))
+    s._start()
+    assert s.setup.isEnabled() and not s.start.isEnabled() and s.task is None
 
 
 def test_invitation_in_notes_stops_before_the_test(tmp_path, monkeypatch):
@@ -1094,6 +1138,24 @@ def test_results_are_saved_under_the_profile_they_used(window, monkeypatch):
         assert c._uses(name, c.plan()), name
 
 
+def test_history_reuse_respects_the_previous_interface(window):
+    c = window.client
+    bind = "192.0.2.50"
+    c.bind.setCurrentIndex(c.bind.findData(bind))
+    assert c.bind.selected_device() == "en0"
+    record = dict(
+        engine=native.NAME,
+        source="live",
+        config=asdict(native.speed_plan(host="192.0.2.51", port=native.PORT, bind=bind)),
+        path=dict(source=bind, interface="en17"),
+    )
+    window.reuse(record)
+    assert c.plan().bind == bind and c.bind.missing and not c.start.isEnabled()
+    assert "en17" in c.bind.currentText()
+    window.reuse({**record, "path": dict(source=bind, interface="en0")})
+    assert c.bind.selected_device() == "en0" and c.start.isEnabled()
+
+
 def test_used_settings_never_replace_a_profile(window):
     c = iperf3(window)
     odd = replace(DEFAULTS["Voice"], host="192.0.2.9", port=5209, rate=7)
@@ -1121,7 +1183,8 @@ def test_used_settings_never_replace_a_profile(window):
 def test_path_check_always_ends(window, monkeypatch):
     c, ready = iperf3(window), threading.Event()
 
-    def look(*_):
+    def look(*_, expected_device):
+        assert expected_device is None
         ready.wait(5)
         raise ValueError("No route to that address.")
 
@@ -1217,6 +1280,47 @@ def test_profile_cannot_take_the_name_for_edited_tests(window, monkeypatch):
     assert "edited settings" in window.statusBar().currentMessage()
     c.save_profile(True)
     assert list(window.store.profiles()) == ["Custom copy"]
+
+
+def test_history_refreshes_notes_and_raw_retention_on_the_selected_run(window):
+    page = window.history
+    window.store.retention(1)
+    archive(window, "First")
+    window.history_button.click()
+    opened(window, "First")
+    page.redact.setChecked(False)
+    page.kind.setCurrentText("Raw iPerf3")
+    rid = page.current["id"]
+    assert page.current["raw"] and page.kind.currentText() == "Raw iPerf3"
+    window.store.annotate(rid, notes="Added by the controller")
+    archive(window, "Second")
+    window.saved()
+    opened(window, "First")
+    assert page.current["id"] == rid and page.table.currentRow() == 1
+    assert "Added by the controller" in page.details.toPlainText()
+    assert not page.current["raw"] and page.kind.currentText() != "Raw iPerf3"
+    assert not page.kind.model().item(page.kind.findText("Raw iPerf3")).isEnabled()
+
+
+def test_history_checks_retention_after_the_export_dialog(window, monkeypatch, tmp_path):
+    page = window.history
+    archive(window, "First")
+    window.history_button.click()
+    opened(window, "First")
+    page.redact.setChecked(False)
+    page.kind.setCurrentText("Raw iPerf3")
+    target = tmp_path / "capture.json"
+    target.write_bytes(b"existing")
+
+    def choose(*_):
+        window.store.retention(0)
+        return str(target), ""
+
+    monkeypatch.setattr(history_ui.QFileDialog, "getSaveFileName", choose)
+    page._export()
+    wait_for(window.app, lambda: not page.job)
+    assert target.read_bytes() == b"existing"
+    assert "raw" in window.statusBar().currentMessage().lower()
 
 
 def test_history_answer_waits_for_a_list_that_is_reloading(window, monkeypatch):

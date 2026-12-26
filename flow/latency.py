@@ -155,6 +155,7 @@ class Probe:
         *,
         listener: tuple[str, int] | None = None,
         group_ports: range = range(0),
+        expected_device: str | None = None,
     ):
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("Use 0 for ICMP or an authorised TCP port from 1 to 65535.")
@@ -163,6 +164,7 @@ class Probe:
         self.port = port
         self.listener = listener
         self.group_ports = group_ports
+        self.expected_device = expected_device
         if self.port and (not listener or not validate_bind(listener[0])):
             raise ValueError(
                 "TCP probing requires the pinned iPerf3 listener to check for a collision."
@@ -190,7 +192,9 @@ class Probe:
         try:
             require_live()
             # The routing query opens no TCP connection and sends no probe payload.
-            path = inspect_path(self.host, self.port or 1, self.bind)
+            path = inspect_path(
+                self.host, self.port or 1, self.bind, expected_device=self.expected_device
+            )
             if self._stop.is_set():
                 return
             self.path = path
