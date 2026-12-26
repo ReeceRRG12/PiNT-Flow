@@ -352,8 +352,14 @@ def _stock(data, text, encoding):
     return {
         "schema": "network.run/1",
         **ids,
+        # The AV v1 probe files predate an explicit source field. Their fixed
+        # simulation marker survives a rename or a change of text encoding.
         "source": "simulated"
-        if data.get("simulated") is True or data.get("source") == "simulated"
+        if (
+            data.get("simulated") is True
+            or data.get("source") == "simulated"
+            or start.get("cookie") == "simulated-session"
+        )
         else "imported",
         "clock": clock,
         "role": "server" if "accepted_connection" in start else "client",

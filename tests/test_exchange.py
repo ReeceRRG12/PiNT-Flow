@@ -316,3 +316,30 @@ def test_generated_invitation_is_refused_before_a_group_starts():
         Controller.start(session, Plan(), ["client"], notes="Joined with " + invitation)
     record = load(FIX.parents[1] / "flow-04-offline-example.json")
     validate({**record, "notes": "SHA-256 " + "0" * 64 + ". Checked."})
+
+
+@pytest.mark.parametrize("sample", ["burst-probe.json", "ceiling-probe.json"])
+def test_av_examples_remain_simulated_on_stock_import(tmp_path, sample):
+    from flow.comparison import compare
+
+    example = Path(__file__).parents[1] / "flow" / "av" / "v1" / "examples" / sample
+    renamed = tmp_path / "capture.json"
+    renamed.write_bytes(example.read_bytes())
+    record = load(renamed)
+    assert record["source"] == "simulated"
+    for redact in (False, True):
+        saved = tmp_path / "saved.json"
+        export(record, saved, "json", redact=redact)
+        shared = load(saved)
+        assert shared["source"] == "simulated"
+        comparison = compare(shared, dict(record, source="live"))
+        assert comparison["rows"][0]["delta"] is None
+        assert any("Simulation" in reason for reason in comparison["reasons"])
+
+    # A recording with similar settings and a different test identity is still unverified.
+    data = json.loads(renamed.read_text())
+    data["start"]["cookie"] = "unrelated"
+    if "server_output_json" in data:
+        data["server_output_json"]["start"]["cookie"] = "unrelated"
+    renamed.write_text(json.dumps(data))
+    assert load(renamed)["source"] == "imported"
