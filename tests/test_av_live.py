@@ -89,7 +89,7 @@ def events(settings, peer, rate, duration, case):
     return [
         dict(event="start", data=start),
         *(dict(event="interval", data=row) for row in rows),
-        dict(event="end", data={} if peer else data["end"]),
+        dict(event="end", data=data["end"]),
     ]
 
 
@@ -115,10 +115,9 @@ class MemoryEngine:
             # and the reverse sender's last write during TEST_END.
             last = self.data[-2]["data"]["sum"]
             last.update(packets=last["packets"] + 1, bytes=last["bytes"] + 1200)
-            if not self.peer:
-                end = self.data[-1]["data"]
-                end["sum_sent"].update(seconds=5.000709, packets=5210, bytes=5210 * 1200)
-                end["sum_received"].update(seconds=5.000647, packets=5209, bytes=5209 * 1200)
+            end = self.data[-1]["data"]
+            end["sum_sent"].update(seconds=5.000709, packets=5210, bytes=5210 * 1200)
+            end["sum_received"].update(seconds=5.000647, packets=5209, bytes=5209 * 1200)
         elif self.fault == "cookie":
             start["cookie"] = "other-run"
         elif self.fault == "address":
@@ -126,7 +125,11 @@ class MemoryEngine:
         elif self.fault == "port":
             start["connected"][0]["remote_port"] += 1
         elif self.fault == "short-count":
-            self.data[1]["data"]["sum"]["bytes"] -= 1200
+            self.data[1]["data"]["sum"]["bytes"] -= 1200 * (duration + 1)
+        elif self.fault == "boundary":
+            self.data[-2]["data"]["sum"]["bytes"] -= 1200
+        elif self.fault == "counter":
+            self.data[-1]["data"]["sum_sent"]["bytes"] -= 1200
         elif self.fault == "overrun":
             self.data[1]["data"]["sum"]["bytes"] *= 2
         elif self.fault == "early-end":
@@ -561,6 +564,21 @@ def test_download_sender_last_write_between_interval_snapshot_and_exchange():
         assert probe["status"] == "clean" and "0.062 ms longer" in probe["reason"]
         assert probe["receiver_mbps"] == pytest.approx(9.999986)
         assert result["highest_clean_mbps"] == 10 and result["recommended_mbps"] == 8
-    # A sender interval shortfall with no corresponding shutdown tail is still inconclusive.
+    # More than one whole datagram per boundary remains unexplained.
     results, _ = pair(settings, peer_fault="short-count")
     assert all(r["outcome"] == "inconclusive" and not r["recommended_mbps"] for r in results)
+
+
+def test_sender_interval_snapshot_during_write_requires_verified_final_counters():
+    settings = Settings(local="decoder", profile="custom", bitrate_mbps=8, ceiling_mbps=10)
+    results, _ = pair(settings, peer_fault="boundary")
+    for result in results:
+        probe = result["trials"][0]
+        assert probe["sender_mbps"] == probe["receiver_mbps"]
+        assert "1200 B less" in report(result)
+        assert result["highest_clean_mbps"] == 10
+    for fault in ("counter", "missing-row"):
+        results, _ = pair(settings, peer_fault=fault)
+        assert all(
+            r["outcome"] == "inconclusive" and not r["recommended_mbps"] for r in results
+        )

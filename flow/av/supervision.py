@@ -19,6 +19,7 @@ class Evidence:
     def __init__(self, settings, client_link, phase, rate, duration):
         self.direction = settings.iperf_direction
         self.receiver_is_peer = self.direction == "upload"
+        self.peer_sum = "sum_received" if self.receiver_is_peer else "sum_sent"
         self.link = client_link
         self.phase, self.rate, self.duration = phase, rate, duration
         self.feeds = {False: Stream(self.direction), True: Stream(self.direction)}
@@ -105,12 +106,10 @@ class Evidence:
                 not stream.intervals or stream.intervals[-1]["end"] < self.duration - 0.05
             ):
                 raise ValueError("Sender ended without full pacing evidence.")
-            # The client alone receives both complete end summaries.
-            data = (
-                {}
-                if peer
-                else {key: data[key] for key in ("sum_sent", "sum_received") if key in data}
-            )
+            # The server knows only its own side. Compare that local counter
+            # with the one transferred to the client during result exchange.
+            fields = (self.peer_sum,) if peer else ("sum_sent", "sum_received")
+            data = {key: data[key] for key in fields if key in data}
         else:
             raise ValueError("iPerf3 reported an error or an unexpected event.")
         event = {"event": name, "data": data}
@@ -163,23 +162,40 @@ class Evidence:
         trial = assess(raw, self.direction, self.phase, self.rate, self.duration)
         if trial["sender_mbps"] is None or trial["status"] == "inconclusive":
             return trial
+        local = self.feeds[True].end.get(self.peer_sum)
+        exchanged = client.end[self.peer_sum]
+        if not isinstance(local, dict) or any(
+            local.get(key) != exchanged[key] for key in ("bytes", "packets", "sender")
+        ):
+            return trial | dict(
+                status="inconclusive", reason="The peer's final counters disagree."
+            )
+
+        # In iPerf3 3.22.2 the stats callback reads and then resets interval
+        # bytes while the UDP thread can still finish a write. The cumulative
+        # byte count is never reset. Keep the receiver coverage checks exact.
         sender = self.feeds[not self.receiver_is_peer]
         sampled = sum(row["bytes"] for row in sender.intervals)
         sent = client.end["sum_sent"]["bytes"]
-        received = client.end["sum_received"]["bytes"]
-        # In -R the server snapshots its last interval before exchanging
-        # totals. A final send can complete between them. Only the previously
-        # verified, time-bounded shutdown tail may be absent from that sample.
-        if sampled != sent and not (
-            self.direction == "download"
-            and trial["status"] == "clean"
-            and received <= sampled < sent
-            and (sent - sampled) % TRANSPORT["payload_bytes"] == 0
+        if sampled == sent:
+            return trial
+        size = TRANSPORT["payload_bytes"]
+        gap = sent - sampled
+        minimum = self.rate * 1_000_000 * self.duration * CRITERIA["min_sender_percent"] / 800
+        if (
+            sampled < minimum
+            or gap < 0
+            or gap % size
+            or gap > size * len(sender.intervals)
+            or any(r["bytes"] % size for r in sender.intervals)
         ):
-            trial.update(
+            return trial | dict(
                 status="inconclusive",
-                reason=f"Sender totals disagree. Intervals {sampled} B, final {sent} B, received {received} B.",
+                reason=f"Sender totals disagree. Intervals {sampled} B, final {sent} B.",
             )
+        trial["reason"] += (
+            f" Sender interval samples total {gap} B less than the verified final counter."
+        )
         return trial
 
 
