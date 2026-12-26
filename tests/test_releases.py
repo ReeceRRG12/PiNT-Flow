@@ -53,19 +53,19 @@ def test_stable_release_for_running_build(system, cpu, index):
 
 
 @pytest.mark.parametrize(
-    "version", ["0.5.99", "0.6", "0.6.0", "0.6.1", "0.6.2", "0.6.3", VERSION]
+    "version", ["0.5.99", "0.6", "0.6.0", "0.6.1", "0.6.2", "0.6.3", "0.6.4", VERSION]
 )
 def test_do_not_offer_repeat_or_downgrade(version):
     assert parse(metadata(version)) is None
 
 
-@pytest.mark.parametrize("version", ["0.6.5", "0.6.10", "0.7", "0.10", "1.0.0"])
+@pytest.mark.parametrize("version", ["0.6.6", "0.6.10", "0.7", "0.10", "1.0.0"])
 def test_numeric_version_comparison(version):
     assert parse(metadata(version)).version == version
 
 
 def test_two_part_release_is_offered_its_fix_but_not_its_equal():
-    assert parse(metadata(VERSION), installed="0.6.3").version == VERSION
+    assert parse(metadata(VERSION), installed="0.6.4").version == VERSION
     assert parse(metadata("0.6.0"), installed="0.6") is None
 
 

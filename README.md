@@ -1,4 +1,4 @@
-# PiNT Flow 0.6.4
+# PiNT Flow 0.6.5
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
@@ -31,7 +31,7 @@ Choose **Open Downloads**, finish any tests and quit Flow before installing. Flo
 Use matching builds of Flow and the client with **LAN speed test**. The older **IP test** build supports limited transfers only. Use a trusted LAN. A full-speed test can briefly slow other traffic.
 
 1. In Flow, open **Server → LAN speed test**. Select the interface by its LAN IPv4 address and choose **Start server**.
-2. In Desktop, open **Diagnose → PiNT Flow**. In Beacon, open **Lab → Test a PiNT Flow server**. Enter the server IPv4 address, select the local interface and choose **Start speed test**. Flow's own **Client** tab works too. If you connect an adapter or change its address while Flow is open, choose **Refresh** on that tab to update the source list.
+2. In Desktop, open **Speed & AV → PiNT Flow → Speed test**. In Beacon, open **Lab → Test a PiNT Flow server**. Enter the server IPv4 address, select the local interface and choose **Start speed test**. Flow's own **Client** tab works too. If you connect an adapter or change its address while Flow is open, choose **Refresh** on that tab to update the source list.
 3. Check the measured upload and download in Mbps. Each direction runs for 10 seconds. **Stop** ends the test early.
 
 **Advertise via mDNS** is on by default. While a native LAN server waits for a client, it publishes its name, selected IPv4 address, TCP port and test settings on that interface. Clients with discovery support can browse [`_pint-flow._tcp.local.`](docs/integration/README.md#mdns-discovery) and select the server. You can still enter its IPv4 address if discovery is unavailable. Clear the checkbox before starting to keep the server out of discovery.

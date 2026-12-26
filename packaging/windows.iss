@@ -2,8 +2,8 @@
 [Setup]
 AppId={{60B23DED-83CB-457B-AE4F-E8BE6B2B9BE5}
 AppName=PiNT Flow
-AppVersion=0.6.4
-VersionInfoVersion=0.6.4.0
+AppVersion=0.6.5
+VersionInfoVersion=0.6.5.0
 AppPublisher=Pi Network Tools
 DefaultDirName={localappdata}\Programs\PiNT Flow
 DefaultGroupName=PiNT Flow
@@ -14,7 +14,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=PiNT-Flow-0.6.4-Windows-x64
+OutputBaseFilename=PiNT-Flow-0.6.5-Windows-x64
 SetupIconFile=..\build\app.ico
 UninstallDisplayIcon={app}\PiNT Flow.exe
 LicenseFile=..\LICENSE
