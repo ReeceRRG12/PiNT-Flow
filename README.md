@@ -60,7 +60,7 @@ With the base dependencies, run `python -m flow.av edge` for the same example wi
 
 ### Supervised test on two computers
 
-**Live beta, checked with offline doubles only.** Use two computers running compatible AV supervisors on an isolated network or in an authorised maintenance window. A regular iPerf3 server cannot supervise this test. Restrict both ports to the approved pair. The invitation protects the control session. The separate iPerf3 listener accepts ordinary iPerf3 connections.
+**Live beta.** Checks use offline fixtures and a 10 Mbps virtual link on a GitHub-hosted Linux runner. Physical AV paths still need field verification. Use two computers running compatible AV supervisors on an isolated network or in an authorised maintenance window. A regular iPerf3 server cannot supervise this test. Restrict both ports to the approved pair. The invitation protects the control session. The separate iPerf3 listener accepts ordinary iPerf3 connections.
 
 1. Choose **Live peer** on one computer and **Live client** on the other. Enter the local and expected remote IPv4 addresses on each. The default ports are TCP 5212 for control and TCP plus UDP 5201 for iPerf3. Use one unambiguous route at each end.
 2. Set **This computer** to its actual location on each machine. Choose the same profile, test, ceiling and direction on both. Forward always sends from the encoder location to the decoder location. The client can sit at either end. **Reverse only** starts a separate diagnostic and cannot recommend a forward setting.
