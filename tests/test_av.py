@@ -410,3 +410,26 @@ def test_v1_rejects_unsupported_settings_and_false_clean_claims():
     assert not VALIDATOR.is_valid(result | {"trials": result["trials"][:-1]})
     result["trials"][-1]["loss_percent"] = 1
     assert not VALIDATOR.is_valid(result)
+
+
+@pytest.mark.parametrize("local", ["encoder", "decoder"])
+def test_no_delivery_is_not_hidden_by_an_earlier_clean_interval(monkeypatch, local):
+    def stopped(*args):
+        data = capture(*args)
+        receiver = data.get("server_output_json", data)
+        for interval in receiver["intervals"][1:3]:
+            interval["sum"].update(
+                bytes=0, packets=0, lost_packets=0, lost_percent=0, jitter_ms=0
+            )
+        return data
+
+    monkeypatch.setattr(session, "capture", stopped)
+    result = play(local=local)
+    assert result["outcome"] == "stopped" and result["load_s"] == 3
+    (trial,) = result["trials"]
+    worst = trial["worst_interval"]
+    assert worst["start_s"] == 1 and worst["receiver_mbps"] == 0
+    assert worst["loss_percent"] is None
+    assert "Worst 1 to 2 s · 0 Mbps" in report(result)
+    assert "No delivery." in report(result)
+    assert result["recommended_mbps"] is None

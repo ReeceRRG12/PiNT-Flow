@@ -26,8 +26,16 @@ def blank(phase, rate, duration):
 def _worst(rows):
     if not rows:
         return None
+    # An empty receiver interval has no denominator for percentage loss.
+    # It must still outrank a delivered interval in a stopped test.
     row = max(
-        rows, key=lambda r: (r.get("loss_percent", -1), r.get("jitter_ms", -1), -r["mbps"])
+        rows,
+        key=lambda r: (
+            not r["bytes"],
+            r.get("loss_percent", -1),
+            r.get("jitter_ms", -1),
+            -r["mbps"],
+        ),
     )
     return dict(
         start_s=row["start"],

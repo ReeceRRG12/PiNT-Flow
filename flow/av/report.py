@@ -97,6 +97,8 @@ def report(result):
                 f"{_value(row['lost_packets'], ' packets')} · {_value(row['loss_percent'], '%')} · "
                 f"{_value(row['jitter_ms'], ' ms')}"
             )
+            if row["receiver_mbps"] == 0 and row["loss_percent"] is None:
+                lines.append("  No delivery. This interval takes priority over measured loss.")
         else:
             lines.append("  Receiver intervals unavailable.")
         if t["status"] != "clean" or t["reason"] != "All receiver checks passed.":
