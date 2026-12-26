@@ -2,7 +2,7 @@
 
 Validate the JSON document on disk. The Python loader adds an empty local `raw` collection to imported native records. This in-memory field is excluded from the exchange schema.
 
-Use [network.run/1](run-v1.schema.json) to transfer one endpoint’s evidence as one UTF-8 JSON object. This is the proposed file interface for future Beacon v0.5 correlation and PiNT Hardware on a Raspberry Pi 4B. Neither product is required to produce or inspect a file. No consumer integration or hardware compatibility is implied.
+Use [network.run/1](run-v1.schema.json) to transfer one endpoint’s evidence as one UTF-8 JSON object. Flow can produce and inspect these files independently. Use the [offline compatibility check](README.md#check-flow-desktop-and-beacon-offline) to verify specific Desktop and Beacon readers. A successful file check cannot establish live protocol or hardware compatibility.
 
 ## Reading a record
 
