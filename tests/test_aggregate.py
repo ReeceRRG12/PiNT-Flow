@@ -233,3 +233,38 @@ def test_engine_bracket_and_clock_both_count():
             for i in r["intervals"]:
                 i.update(timing_source="receiver-window", timing_uncertainty_ms=uncertainty)
         assert result() == (170 if uncertainty == 1 else None)
+
+
+@pytest.mark.parametrize("gap_ms", [21, 23, 24, 25])
+def test_group_at_timing_limit_is_independent_of_start_time(gap_ms):
+    rows, ids = simulated()
+    origin = datetime.fromisoformat(rows[0]["started"])
+    # The gap plus the two clock uncertainties is exactly the default 25 ms.
+    for phase_ms in range(4):
+        for extra_us in (0, 1):
+            for index, record in enumerate(rows):
+                record["clock"].update(offset_ms=0, uncertainty_ms=(25 - gap_ms) / 2)
+                start = origin + timedelta(
+                    milliseconds=phase_ms + index * gap_ms, microseconds=index * extra_us
+                )
+                for interval in record["intervals"]:
+                    for key in ("start", "end"):
+                        boundary = start + timedelta(seconds=interval[key])
+                        interval[key + "_utc"] = boundary.isoformat()
+            group = aggregate(rows, ids)["directions"]["upload"]
+            if extra_us:
+                assert group["mbps"] is None
+            else:
+                assert group["mbps"] == 170
+                assert not group["partial"]
+                assert group["excluded_s"] == pytest.approx(gap_ms / 1000, abs=1e-9)
+
+
+def test_group_preserves_fractional_clock_bounds_and_serialises():
+    rows, ids = simulated()
+    rows[0]["clock"]["uncertainty_ms"] = 0.1
+    rows[1]["clock"]["uncertainty_ms"] = 0
+    group = aggregate(rows, ids, tolerance_ms=0.1)
+    assert json.loads(json.dumps(group))["directions"]["upload"]["mbps"] == 170
+    rows[1]["clock"]["offset_ms"] += 0.0001
+    assert aggregate(rows, ids, tolerance_ms=0.1)["directions"]["upload"]["mbps"] is None

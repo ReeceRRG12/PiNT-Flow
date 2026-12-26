@@ -1,12 +1,21 @@
 """Only synchronised receiver counters contribute to group goodput."""
 
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from .exchange import validate
 from .network import ROAMED
 
 USABLE = ("completed", "partial")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND = timedelta(microseconds=1)
+
+
+def _seconds(utc):
+    # Floating-point epoch seconds can move an exact 25 ms gap over the limit.
+    # Keep UTC microseconds and clock offsets exact while matching intervals.
+    return Decimal((datetime.fromisoformat(utc) - _EPOCH) // _MICROSECOND) / 1_000_000
 
 
 def penalty(shared, separate) -> float | None:
@@ -51,13 +60,10 @@ def _rows(r, direction, tolerance):
     uncertainty = clock["uncertainty_ms"]
     if r["outcome"] not in USABLE or r["source"] not in ("live", "simulated"):
         return []
-    if (
-        uncertainty is None
-        or uncertainty > tolerance
-        or clock["offset_ms"] is None
-        or not clock["samples"]
-    ):
+    if uncertainty is None or clock["offset_ms"] is None or not clock["samples"]:
         return []
+    offset = Decimal(str(clock["offset_ms"])) / 1000
+    uncertainty = Decimal(str(uncertainty))
     rows = []
     for row in r["intervals"]:
         if (
@@ -74,18 +80,15 @@ def _rows(r, direction, tolerance):
             or row.get("timing_source") not in ("client-start", "receiver-window")
         ):
             continue
-        combined = uncertainty + (timing or 0)
+        combined = uncertainty + Decimal(str(timing or 0))
         if combined > tolerance:
             continue
-        a, b = (
-            datetime.fromisoformat(row[k]).timestamp() - clock["offset_ms"] / 1000
-            for k in ("start_utc", "end_utc")
-        )
-        if b <= a or abs(b - a - row["seconds"]) > 0.0011:
+        a, b = (_seconds(row[k]) - offset for k in ("start_utc", "end_utc"))
+        if b <= a or abs(float(b - a) - row["seconds"]) > 0.0011:
             raise ValueError("Inconsistent UTC duration.")
         rows.append((a, b, combined / 1000, row))
     rows.sort(key=lambda x: x[0])
-    if any(left[1] - right[0] > 0.00001 for left, right in zip(rows, rows[1:])):
+    if any(left[1] - right[0] > Decimal("0.00001") for left, right in zip(rows, rows[1:])):
         raise ValueError("Overlapping receiver counters.")
     return rows
 
@@ -116,6 +119,7 @@ def _timing(records, direction, tolerance, names):
 
 
 def _direction(records, expected, direction, tolerance, names):
+    tolerance = Decimal(str(tolerance))
     queues = {
         k: deque(rows) for k, r in records.items() if (rows := _rows(r, direction, tolerance))
     }
@@ -158,14 +162,15 @@ def _direction(records, expected, direction, tolerance, names):
         )
         for k in queues
     )
-    span = max(span, expected_seconds)
+    span = max(span, Decimal(str(expected_seconds)))
+    limit = tolerance / 1000
     totals = defaultdict(int)
     elapsed = packets = lost = matched = 0
     counts = True
     while all(queues.values()):
         heads = [q[0] for q in queues.values()]
         # Include both endpoints' clock error in the pairwise budget.
-        if max(a for a, _, _, _ in heads) - min(a for a, _, _, _ in heads) > tolerance / 1000:
+        if max(a for a, _, _, _ in heads) - min(a for a, _, _, _ in heads) > limit:
             earliest = min(queues.values(), key=lambda q: q[0][0])
             earliest.popleft()
             continue
@@ -173,8 +178,8 @@ def _direction(records, expected, direction, tolerance, names):
         # another client's interval. Require overlap even at the clock limits,
         # rounding to UTC timestamp precision so touching edges stay separate.
         aligned = all(
-            abs(a - c) + u + v <= tolerance / 1000
-            and abs(b - d) + u + v <= tolerance / 1000
+            abs(a - c) + u + v <= limit
+            and abs(b - d) + u + v <= limit
             and round(min(d - a, b - c) - u - v, 6) > 0
             and row.get("repetition", 1) == other.get("repetition", 1)
             for i, (a, b, u, row) in enumerate(heads)
@@ -193,19 +198,21 @@ def _direction(records, expected, direction, tolerance, names):
             else:
                 packets += row["packets"]
                 lost += row["lost_packets"]
-    result["excluded_s"] = max(0, span - elapsed)
+    excluded_seconds = max(0, span - elapsed)
+    result["excluded_s"] = float(excluded_seconds)
     if not matched:
         result["reason"] = (
             "No receiver readings line up closely enough to combine." + ended + timing
         )
         return result
+    elapsed = float(elapsed)
     rates = {k: 8 * n / elapsed / 1e6 for k, n in totals.items()}
     groups = defaultdict(float)
     for k, rate in rates.items():
         groups[records[k].get("label") or "Unassigned"] += rate
     partial = bool(
         excluded
-        or result["excluded_s"] > tolerance / 1000
+        or excluded_seconds > limit
         or any(r["outcome"] != "completed" for r in records.values())
     )
     result.update(
@@ -229,7 +236,11 @@ def aggregate(
     names: dict[str, str] | None = None,
 ) -> dict:
     """Combine receiver goodput. Optional names by participant ID make the reasons readable."""
-    if len(set(expected)) != len(expected) or not 0 <= tolerance_ms <= 100:
+    if (
+        len(set(expected)) != len(expected)
+        or type(tolerance_ms) not in (int, float)
+        or not 0 <= tolerance_ms <= 100
+    ):
         raise ValueError("Check participant IDs and clock tolerance (0 to 100 ms).")
     unique = {}
     groups = set()
