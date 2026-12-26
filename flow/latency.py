@@ -154,6 +154,7 @@ class Probe:
         port: int = 0,
         *,
         listener: tuple[str, int] | None = None,
+        group_ports: range = range(0),
     ):
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("Use 0 for ICMP or an authorised TCP port from 1 to 65535.")
@@ -161,6 +162,7 @@ class Probe:
         self.bind = validate_bind(bind) if bind else ""
         self.port = port
         self.listener = listener
+        self.group_ports = group_ports
         if self.port and (not listener or not validate_bind(listener[0])):
             raise ValueError(
                 "TCP probing requires the pinned iPerf3 listener to check for a collision."
@@ -199,9 +201,11 @@ class Probe:
             if self.bind and not _same(source, self.bind):
                 raise ValueError("Latency source differs from the selected address.")
             if self.port:
-                if self.port == self.listener[1] and _same(dest, self.listener[0]):
+                # Only the pinned address tells us whether a hostname points at the server.
+                reserved = self.port == self.listener[1] or self.port in self.group_ports
+                if reserved and _same(dest, self.listener[0]):
                     raise ValueError(
-                        "Choose a separate TCP endpoint. The iPerf3 listener cannot be used for latency."
+                        "Choose a separate TCP endpoint. An iPerf3 listener cannot be used for latency."
                     )
             else:
                 bind = self.bind if sys.platform == "win32" and ":" not in dest else source

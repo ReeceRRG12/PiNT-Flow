@@ -144,6 +144,34 @@ def test_details_can_be_added_to_a_saved_run(tmp_path):
     assert not store.list_runs()
 
 
+def test_annotation_respects_history_quota(tmp_path):
+    store = Store(tmp_path)
+    store.save(record())
+    r = record()
+    store.save(r)
+    before = store.list_runs()
+    with store.db() as db:
+        used = sum(
+            len(text.encode())
+            for row in db.execute("SELECT body,summary FROM runs")
+            for text in row
+        )
+    # The notes and code grow in both the record and its searchable summary.
+    details = dict(notes="Café", beacon_code="LAB-1")
+    exact = used + 2 * sum(len(value.encode()) for value in details.values())
+    store.LIMIT = exact - 1
+    with pytest.raises(ValueError, match="History limit"):
+        store.annotate(r["id"], **details)
+    assert store.read(r["id"]) == r
+    assert store.list_runs() == before
+
+    # Retrying at the exact limit replaces the old entry and preserves its raw capture.
+    store.LIMIT = exact
+    store.annotate(r["id"], **details)
+    assert store.read(r["id"]) == {**r, **details}
+    assert store.list_runs() == [{**before[0], **details}, before[1]]
+
+
 def test_home_folder(monkeypatch, tmp_path):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path))

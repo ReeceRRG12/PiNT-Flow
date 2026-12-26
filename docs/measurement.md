@@ -25,7 +25,7 @@ Stock rates are pacing requests. At short durations the TCP write size can notic
 
 The local monotonic clock sets elapsed time and phase boundaries. UTC anchors allow later correlation. A leg has a connection deadline, optional omitted warm-up and a measured window. A repetition includes any idle and recovery probes. Cooldown separates repetitions. The estimate excludes connection and scheduling overhead.
 
-Use one direction’s SUM once. The engine’s receiver summary takes priority. Sender-only reports are labelled. Upload intervals normally describe the client sender. A final average cannot reconstruct missing intervals. Streaming JSON provides observations during a test. Final-only engines report when the process exits. Capture sizes are bounded. See [probe methods and statistics](latency.md).
+Use one direction’s SUM once. The engine’s receiver summary takes priority. Sender-only reports are labelled. Upload intervals normally describe the client sender. A final average cannot reconstruct missing intervals. Flow counts an identical repeated interval once. If two intervals for the same direction and time window disagree, Flow reports a conflict. Streaming JSON provides observations during a test. Final-only engines report when the process exits. Capture sizes are bounded. See [probe methods and statistics](latency.md).
 
 ## Comparing results
 

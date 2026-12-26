@@ -2,7 +2,7 @@ name: Full test suite on hosted loopback
 # Every test with a freshly built iPerf3, including the managed groups that no other job runs.
 on:
   push:
-    branches: ['release/0.6.3']
+    branches: ['release/0.6.3', 'release/0.6.4']
   workflow_dispatch:
 
 permissions:

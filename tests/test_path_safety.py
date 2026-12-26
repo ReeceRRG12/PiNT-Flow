@@ -402,6 +402,38 @@ def test_roam_only_warns_and_the_name_is_looked_up_once(monkeypatch, live_engine
     assert {leg["path"]["host"] for leg in record["legs"]} == {"server.example"}
 
 
+@pytest.mark.parametrize(
+    "target,port,blocked",
+    [
+        (PEER, 5202, True),
+        ("::ffff:" + PEER, 5202, True),
+        (PEER, 5203, False),
+        ("192.0.2.99", 5202, False),
+    ],
+)
+def test_managed_probe_checks_the_resolved_address(
+    monkeypatch, live_engine, target, port, blocked
+):
+    # Deliver a single synthetic lookup and a single probe result, without a timer or socket.
+    path = network.native_path(PEER, 5201, WIFI)
+    lookup = Mock(return_value={**path, "destination": target})
+    tcp = Mock(return_value=("error", None))
+    monkeypatch.setattr(runner, "inspect_path", network.native_path)
+    monkeypatch.setattr(latency, "inspect_path", lookup)
+    monkeypatch.setattr(latency, "_tcp", tcp)
+    monkeypatch.setattr(latency.Probe, "start", latency.Probe._work)
+    plan = Plan(host=PEER, port=5201, bind=WIFI, probe="probe.example", probe_port=port)
+    record = runner.run(plan, ENGINE, Event(), managed=True, group_ports=range(5201, 5203))
+    assert record["outcome"] == "completed", record["warnings"]
+    lookup.assert_called_once_with(plan.probe, port, WIFI)
+    if blocked:
+        tcp.assert_not_called()
+        assert not record["latency"]["samples"]
+        assert any("listener" in warning for warning in record["warnings"])
+    else:
+        tcp.assert_called_once_with(target, port, WIFI, "en0")
+
+
 def test_engine_without_live_output_still_has_a_load_phase(monkeypatch):
     monkeypatch.setattr(safety, "OFFLINE_NOTICE", "")
     monkeypatch.setattr(network.sys, "platform", "darwin")

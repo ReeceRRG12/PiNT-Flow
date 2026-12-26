@@ -145,6 +145,16 @@ class Store:
                 raise ValueError("Run is unavailable")
             return {**json.loads(row[0]), "raw": json.loads(row[1]) if row[1] else []}
 
+    def _check_limit(self, db, body, summary, *, replacing=None):
+        """Count the incoming record once, under the same write lock as the change."""
+        usage = db.execute(
+            "SELECT coalesce(sum(length(cast(body as blob))+length(cast(summary as blob))),0) "
+            "FROM runs WHERE id IS NOT ?",
+            (replacing,),
+        ).fetchone()[0]
+        if usage + len(body.encode()) + len(summary.encode()) > self.LIMIT:
+            raise ValueError("History limit reached. Export and remove older runs.")
+
     def save(self, r):
         from .exchange import validate
 
@@ -153,11 +163,7 @@ class Store:
         raw = encode(r["raw"]) if r.get("raw") else None
         summary = self.summary(r)
         with self.db(write=True) as db:
-            usage = db.execute(
-                "SELECT coalesce(sum(length(cast(body as blob))+length(cast(summary as blob))),0) FROM runs"
-            ).fetchone()[0]
-            if usage + len(body.encode()) + len(summary.encode()) > self.LIMIT:
-                raise ValueError("History limit reached. Export and remove older runs.")
+            self._check_limit(db, body, summary)
             db.execute("INSERT INTO runs VALUES (?,?,?,?)", (r["id"], body, raw, summary))
             self._prune(db)
         return r["id"]
@@ -171,9 +177,11 @@ class Store:
             if row:
                 r = {**json.loads(row[0]), **details}
                 validate(r)
+                body, summary = encode(r), self.summary(r)
+                self._check_limit(db, body, summary, replacing=id)
                 db.execute(
                     "UPDATE runs SET body=?,summary=? WHERE id=?",
-                    (encode(r), self.summary(r), id),
+                    (body, summary, id),
                 )
 
     def delete(self, id):

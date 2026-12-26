@@ -148,6 +148,7 @@ def run(
     before_load=None,
     endpoint_id=None,
     managed=False,
+    group_ports=range(0),
 ):
     record = new_run(plan, engine)
     # A managed group's wired host never runs Windows.
@@ -389,6 +390,7 @@ def run(
                     plan.bind,
                     plan.probe_port,
                     listener=(path["destination"], plan.port),
+                    group_ports=group_ports,
                 )
                 p.start(start, lambda: phase_name, lambda d: emit("sample", d))
                 probe = p

@@ -437,8 +437,8 @@ class Client(QWidget):
         """
         saved = self.saved.get(name)
         profile = saved or DEFAULTS.get(name)
-        probed = saved.probe if saved else name == PROBED
-        if not profile or (probed and not plan.probe):
+        probed = bool(saved.probe) if saved else name == PROBED
+        if not profile or probed != bool(plan.probe):
             return False
         addresses = {key: getattr(plan, key) for key in ("host", "port", "bind", "probe")}
         return replace(profile, **addresses) == plan

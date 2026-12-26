@@ -48,6 +48,7 @@ def limits(p, slots, *, ceiling=False):
     if (
         ip.is_unspecified
         or ip.is_multicast
+        or type(slots) is not int
         or not 1 <= slots <= 4
         or not 1024 <= p.port <= 65536 - slots
     ):
@@ -225,23 +226,26 @@ class Endpoint:
             raise ValueError("Invalid group")
         if action == "poll":
             return {"state": self.status, "progress": self.progress, "record": self.result}
-        if action == "arm" and self.status == "Prepared":
-            delay = m["at"] + self.clock["offset_ms"] / 1000 - time.time()
-            if not self.plan.idle + 0.1 <= delay <= self.plan.idle + 15:
-                raise ValueError("Start deadline missed")
-            self.start_at = time.monotonic() + delay
-            self.planned = m["at"]
-            self.status = "Armed"
-            return {"ok": True}
-        if action == "go" and self.status == "Armed" and not self.server:
-            if self.start_at - time.monotonic() <= self.plan.idle:
-                raise ValueError("Barrier deadline missed")
-            self._alone()
-            with self.lock:
+        # Closing the window must not miss a worker that is just about to start.
+        with self.lock:
+            if self.closed.is_set():
+                raise ValueError("Session closed")
+            if action == "arm" and self.status == "Prepared":
+                delay = m["at"] + self.clock["offset_ms"] / 1000 - time.time()
+                if not self.plan.idle + 0.1 <= delay <= self.plan.idle + 15:
+                    raise ValueError("Start deadline missed")
+                self.start_at = time.monotonic() + delay
+                self.planned = m["at"]
+                self.status = "Armed"
+                return {"ok": True}
+            if action == "go" and self.status == "Armed" and not self.server:
+                if self.start_at - time.monotonic() <= self.plan.idle:
+                    raise ValueError("Barrier deadline missed")
+                self._alone()
                 self.thread = threading.Thread(target=self._measure, daemon=True)
                 self.status = "Running"
                 self.thread.start()
-            return {"ok": True}
+                return {"ok": True}
         raise ValueError("Unknown or out-of-order test action")
 
     def _prepare(self, m):
@@ -277,8 +281,10 @@ class Endpoint:
         ):
             raise ValueError("Requested test exceeds local approval")
         if not self.server:
-            # The group can use more ports than this client was set up for.
+            # All clients approve the same base port. The group can use more ports than
+            # this client accepts for its own assignment.
             limits(a, m["count"], ceiling=True)
+            self.group_ports = range(a.port, a.port + m["count"])
         if self.expires - time.monotonic() < p.estimate + 25:
             raise ValueError("Session expires too soon")
         self.clock = m["clock"]
@@ -357,6 +363,7 @@ class Endpoint:
                 before_load=barrier,
                 endpoint_id=self.store.endpoint,
                 managed=True,
+                group_ports=self.group_ports,
             )
             r.update(
                 group_id=self.group,
@@ -396,10 +403,11 @@ class Endpoint:
                 # The controller keeps asking until the run has handed over its partial result.
                 self.status = "Stopping"
 
-    def close(self):
+    def close(self, *, wait=True):
+        """Desktop callers keep the endpoint until it is no longer busy."""
         self.closed.set()
         self.cancel()
         if self.channel:
             self.channel.close()
-        if self.thread:
+        if wait and self.thread:
             self.thread.join(3)

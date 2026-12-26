@@ -32,6 +32,7 @@ class ControllerPage(QWidget):
         self.keys = []
         self.peers = []
         self.used = self.testing = False
+        self.disconnecting = False
         self.expiry = 0
         self.approved = ""
         layout = QVBoxLayout(self)
@@ -344,8 +345,8 @@ class ControllerPage(QWidget):
 
     def _disconnect(self):
         if self.endpoint:
-            self.endpoint.close()
-            self.endpoint = None
+            self.disconnecting = True
+            self.endpoint.close(wait=False)
         self._update()
 
     def _participants(self, peers):
@@ -476,12 +477,15 @@ class ControllerPage(QWidget):
             self.report.show()
         ep = self.endpoint
         busy = bool(ep and ep.busy)
+        if self.disconnecting and not busy:
+            self.disconnecting = False
+            ep = self.endpoint = None
         if self.testing and not busy:
             self.owner.saved()
         self.testing = busy
         self.connect_button.setEnabled(eligible and not ep and not self.job)
-        self.cancel.setEnabled(bool(ep))
-        self.disconnect.setEnabled(bool(ep))
+        self.cancel.setEnabled(bool(ep) and not self.disconnecting)
+        self.disconnect.setEnabled(bool(ep) and not self.disconnecting)
         for w in (
             self.address,
             self.remote_port,
@@ -491,7 +495,13 @@ class ControllerPage(QWidget):
             self.slots,
         ):
             w.setEnabled(not ep and not OFFLINE_NOTICE)
-        self.identity.setText(self._link(ep) if ep else "Disconnected")
+        self.identity.setText(
+            "Stopping test and saving the result…"
+            if self.disconnecting
+            else self._link(ep)
+            if ep
+            else "Disconnected"
+        )
         self.plan_info.setText(
             self.approved
             if ep and joining
@@ -520,6 +530,6 @@ class ControllerPage(QWidget):
     def shutdown(self):
         self.timer.stop()
         if self.endpoint:
-            self.endpoint.close()
+            self.endpoint.close(wait=False)
         if self.controller:
             self.controller.close()

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from flow.engine import discover
+from flow.exchange import load
 from flow.metrics import Stream, parse
 from flow.process import Managed
 from flow.server import Server
@@ -112,6 +113,47 @@ def test_repeated_last_interval_keeps_iperf3s_own_reason():
         changed = {"sum": {**last["sum"], "start": start, "end": end, "seconds": end - start}}
         with pytest.raises(ValueError, match="Overlapping"):
             feed("interval", changed)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"bytes": 120_000_000}, {"sender": False}, {"retransmits": 1}, {"bits_per_second": 0}],
+)
+def test_conflicting_interval_import(tmp_path, change):
+    data = fixture("tcp-forward")
+    (first,) = data["intervals"]
+    other = {**first, "sum": {**first["sum"], **change}}
+    path = tmp_path / "stock.json"
+    for rows in ([first, other], [other, first]):
+        path.write_text(json.dumps({**data, "intervals": rows}))
+        with pytest.raises(ValueError, match="Conflicting iPerf3 intervals"):
+            load(path)
+
+
+@pytest.mark.parametrize(
+    "loss,error", [(2, "Conflicting iPerf3 intervals"), (True, "Invalid iPerf3 lost packets")]
+)
+def test_repeated_udp_interval(loss, error):
+    stream = Stream("bidir")
+    data = fixture("udp")
+    data["start"]["test_start"]["bidir"] = 1
+    interval = data["intervals"][0]
+    reverse = {**interval["sum"], "sender": False, "lost_packets": 1}
+    interval["sum_bidir_reverse"] = reverse
+
+    def feed(event, value):
+        return stream.feed(json.dumps({"event": event, "data": value}))
+
+    feed("start", data["start"])
+    assert len(feed("interval", interval)) == 2
+    assert feed("interval", interval) == []
+    # True compares equal to 1, but is not a valid packet count.
+    reverse["lost_packets"] = loss
+    with pytest.raises(ValueError, match=error):
+        feed("interval", interval)
+    assert len(stream.intervals) == 2
+    with pytest.raises(ValueError, match=error):
+        stream.finish()
 
 
 def test_two_way_file_without_iperf3s_flag():

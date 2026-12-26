@@ -469,6 +469,31 @@ def test_managed_run_counts_as_busy_until_it_has_ended(controller, joined, monke
     assert len(client.store.list_runs()) == 1
 
 
+def test_disconnect_while_the_client_is_saving(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    saving, release = threading.Event(), threading.Event()
+    save = client.store.save
+
+    def delayed(record):
+        saving.set()
+        assert release.wait(5)
+        return save(record)
+
+    monkeypatch.setattr(client.store, "save", delayed)
+    controller.start(PLAN, [client.store.endpoint], 100)
+    try:
+        assert saving.wait(5)
+        client.close(wait=False)
+        client.worker.join(2)
+        assert not client.worker.is_alive() and client.closed.is_set()
+        assert client.busy and client.result is None
+    finally:
+        release.set()
+    settled(lambda: not client.busy)
+    assert client.store.read(client.result["id"])["group_id"] == controller.group
+
+
 def test_stop_before_the_test_begins_ends_at_once(controller, joined):
     client = joined("Laptop")
     client.status = "Armed"
@@ -636,6 +661,26 @@ def test_client_probe_is_checked_against_the_whole_group(controller, joined):
     assert "Laptop A declined. The latency probe's port" in controller.warnings[-1]
     run_group(controller, [first])
     assert controller.status == "Completed", controller.warnings
+
+
+def test_each_client_protects_the_current_groups_ports(controller, joined, monkeypatch):
+    joined("Wired host", server=True)
+    probe = replace(PLAN, probe="probe.example", probe_port=5203)
+    # The first client only needs one local slot. The second accepts up to four.
+    first = joined("Laptop A", probe, slots=1)
+    second = joined("Laptop B", probe, slots=4)
+    ports = {}
+
+    def capture(plan, *args, **kwargs):
+        ports[plan.port] = tuple(kwargs["group_ports"])
+        return measured(plan, *args, **kwargs)
+
+    monkeypatch.setattr(device_module, "run", capture)
+    run_group(controller, [first, second])
+    assert ports == {5201: (5201, 5202), 5202: (5201, 5202)}
+    ports.clear()
+    run_group(controller, [second])
+    assert ports == {5201: (5201,)}
 
 
 def test_controllers_own_probe_never_stops_a_group(controller, joined):

@@ -1,4 +1,4 @@
-# PiNT Flow 0.6.3
+# PiNT Flow 0.6.4
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 

@@ -19,7 +19,7 @@ SUITES = {
     "exchange": "*",
     "groups": "*",
     "latency": "distribution_and_loss invalid_port platform_arguments ping_formats one_failed_windows_ping_is_one_lost_attempt unavailable_vs_timeout refuses_iperf_alias phase_dispatch",
-    "metrics": "sum_only_once server_evidence_overrides_sender_intervals final_only_reverse repeated_last_interval_keeps_iperf3s_own_reason two_way_file_without_iperf3s_flag mixed_boundary_stays_a_gap udp_loss_receiver_only late_packet_leaves_loss_unavailable partial_and_error invalid_metric",
+    "metrics": "sum_only_once server_evidence_overrides_sender_intervals final_only_reverse repeated_last_interval_keeps_iperf3s_own_reason conflicting_interval_import repeated_udp_interval two_way_file_without_iperf3s_flag mixed_boundary_stays_a_gap udp_loss_receiver_only late_packet_leaves_loss_unavailable partial_and_error invalid_metric",
     "native": "*",
     "native_cli": "*",
     "native_protocol": "*",
@@ -30,7 +30,7 @@ SUITES = {
     "releases": "*",
     "runner": "plan",
     "server": "bad_settings safe_preview",
-    "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names home_folder profiles",
+    "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names details_can_be_added_to_a_saved_run annotation_respects_history_quota home_folder profiles",
     "update_storage": "*",
     "windows_package": "*",
 }

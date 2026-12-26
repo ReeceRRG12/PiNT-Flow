@@ -473,7 +473,7 @@ def test_failed_join_shows_its_reason(managed, monkeypatch):
         def connect(self, *_):
             raise ConnectionError("No answer from 192.0.2.20 on port 5210.")
 
-        def close(self):
+        def close(self, *, wait=True):
             self.closed.set()
 
     monkeypatch.setattr("flow.control.Endpoint", Refused)
@@ -915,6 +915,43 @@ def test_closing_finishes_even_if_a_server_is_slow_to_stop(tmp_path, monkeypatch
     assert w.close() and closed == [True]
 
 
+@pytest.mark.parametrize("disconnect_first", [False, True])
+def test_close_waits_for_a_managed_save(tmp_path, monkeypatch, disconnect_first):
+    from flow.endpoint import Endpoint
+
+    offline_ui(monkeypatch)
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.show()
+    wait_for(app, lambda: w.server.scan is None)
+    page = w.controller
+    ep = page.endpoint = Endpoint(object(), w.store, "Laptop", "", Plan())
+    ep.status = "Running"
+    release = threading.Event()
+    record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+
+    def save():
+        if release.wait(5):
+            w.store.save(record)
+        ep._finish("Stopped")
+
+    ep.thread = threading.Thread(target=save, daemon=True)
+    ep.thread.start()
+    try:
+        if disconnect_first:
+            page._disconnect()
+            assert page.endpoint is ep and not page.disconnect.isEnabled()
+        assert not w.close()
+        assert ep.cancelled.is_set() and ep.closed.is_set()
+        assert w.isVisible() and not w.store.list_runs()
+    finally:
+        release.set()
+        ep.thread.join(2)
+    wait_for(app, lambda: not w.isVisible())
+    assert w.store.read(record["id"]) == record
+
+
 def test_server_page_gives_the_udp_limit_on_windows_only(tmp_path, monkeypatch):
     offline_ui(monkeypatch)
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
@@ -1043,6 +1080,10 @@ def test_results_are_saved_under_the_profile_they_used(window, monkeypatch):
 
     c.host.setText("192.0.2.9")
     assert start() == "Quick Test"
+    c.probe.setText("192.0.2.10")
+    assert c.plan().probe_port == 0 and start() == "Custom"
+    c.probe.clear()
+    assert start() == "Quick Test"
     c.controls["rate"][1].setValue(50)
     assert start() == "Custom"
     c.profile.showPopup()
@@ -1153,6 +1194,7 @@ def test_latency_profile_probes_a_destination_typed_afterwards(window):
     assert not c._uses(name, replace(c.saved[name], probe=""))
     c.saved[name] = DEFAULTS[name]
     assert c._uses(name, DEFAULTS[name])
+    assert not c._uses(name, replace(c.saved[name], probe="192.0.2.15"))
 
 
 def test_latency_profile_waits_for_a_destination(window):

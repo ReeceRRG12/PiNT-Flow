@@ -1,6 +1,6 @@
 # Headless host
 
-PiNT Flow 0.6.3 provides a native TCP client and single-session server by IPv4 address. It retains the test protocol of the final 0.4 build. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
+PiNT Flow 0.6.4 provides a native TCP client and single-session server by IPv4 address. It retains the test protocol of the final 0.4 build. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
 
 ## Offline installation from source
 

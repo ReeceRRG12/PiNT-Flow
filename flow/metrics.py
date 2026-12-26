@@ -99,7 +99,7 @@ class Stream:
         self.end: dict | None = None
         self._server = False
         self._omit = 0
-        self._last: dict[tuple[str, bool], tuple[float, float]] = {}
+        self._last: dict[tuple[str, bool], dict] = {}
         self._peer: dict | None = None
         self._error = ""
 
@@ -127,7 +127,8 @@ class Stream:
     def _interval(self, event: dict) -> list[dict]:
         rows = []
         for side, suffix in _sides(self.direction):
-            raw = _object(event.get("sum" + suffix), "interval SUM")
+            field = "sum" + suffix
+            raw = _object(event.get(field), "interval SUM")
             omitted = _flag(raw, "omitted")
             start = _number(raw.get("start"), "interval start")
             end = _number(raw.get("end"), "interval end")
@@ -141,17 +142,22 @@ class Stream:
                         self.warnings.append(warning)
                     continue
                 raise ValueError("Inconsistent iPerf3 interval boundaries.")
-            key = (side, omitted)
-            last = self._last.get(key)
-            if last and max(abs(last[0] - start), abs(last[1] - end)) <= 0.00001:
-                continue  # iPerf3 prints its last interval again if the server stops.
-            if last and last[1] - start > 0.00001:
-                raise ValueError("Overlapping iPerf3 intervals.")
-            self._last[key] = start, end
             sender = _flag(raw, "sender", (side == "upload") != self._server)
             row = _metric(raw, side, "sender" if sender else "receiver", self.protocol)
             if sender and self.protocol == "TCP":
                 _retransmits(row, raw)
+            key = (side, omitted)
+            last = self._last.get(key)
+            if last:
+                previous = last[field]
+                if start == previous["start"] and end == previous["end"]:
+                    # A stopped iPerf3 server can repeat the entire last interval.
+                    if event != last:
+                        raise ValueError("Conflicting iPerf3 intervals with the same times.")
+                    continue
+                if previous["end"] - start > 0.00001:
+                    raise ValueError("Overlapping iPerf3 intervals.")
+            self._last[key] = event
             offset = self._omit if omitted else 0
             row.update(start=start - offset, end=end - offset, omitted=omitted)
             rows.append(row)

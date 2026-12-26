@@ -73,6 +73,7 @@ class Window(QMainWindow):
         self.store = store or Store()
         self.config = QSettings(str(home() / "preferences.ini"), QSettings.IniFormat)
         self.engine = None
+        self.closing = False
         self.pages = QStackedWidget()
         self.group = QButtonGroup(self)
         self.group.idClicked.connect(self.navigate)
@@ -402,11 +403,18 @@ class Window(QMainWindow):
         self.client.preview()
 
     def closeEvent(self, event):
-        self.about.shutdown()
-        self.client.cancel.set()
-        self.server.shutdown()
-        self.controller.shutdown()
-        if self.client.job and self.client.job.thread.is_alive():
+        if not self.closing:
+            self.closing = True
+            self.setEnabled(False)
+            self.about.shutdown()
+            self.client.cancel.set()
+            self.server.shutdown()
+            self.controller.shutdown()
+        endpoint = self.controller.endpoint
+        if (endpoint and endpoint.busy) or (
+            self.client.job and self.client.job.thread.is_alive()
+        ):
+            self.notice("Waiting for the test to finish saving…")
             event.ignore()
             QTimer.singleShot(100, self.close)
             return
