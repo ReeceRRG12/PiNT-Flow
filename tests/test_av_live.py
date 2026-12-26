@@ -110,7 +110,16 @@ class MemoryEngine:
         self.active = True
         self.data = events(self.settings, self.peer, rate, duration, self.case)
         start = self.data[0]["data"]
-        if self.fault == "cookie":
+        if self.fault == "final-send" and duration == 5:
+            # Reproduce 5,209 datagrams in the full local receiver window
+            # and the reverse sender's last write during TEST_END.
+            last = self.data[-2]["data"]["sum"]
+            last.update(packets=last["packets"] + 1, bytes=last["bytes"] + 1200)
+            if not self.peer:
+                end = self.data[-1]["data"]
+                end["sum_sent"].update(seconds=5.000709, packets=5210, bytes=5210 * 1200)
+                end["sum_received"].update(seconds=5.000647, packets=5209, bytes=5209 * 1200)
+        elif self.fault == "cookie":
             start["cookie"] = "other-run"
         elif self.fault == "address":
             start["connected"][0]["remote_host"] = "192.0.2.3"
@@ -542,3 +551,16 @@ def test_sender_totals_must_match_and_missing_receiver_keeps_sender_evidence():
         trial = result["trials"][0]
         assert trial["status"] == "inconclusive" and trial["sender_mbps"] > 499
         assert trial["receiver_mbps"] is None and trial["worst_interval"]
+
+
+def test_download_sender_last_write_between_interval_snapshot_and_exchange():
+    settings = Settings(local="decoder", profile="custom", bitrate_mbps=8, ceiling_mbps=10)
+    results, _ = pair(settings, client_fault="final-send", peer_fault="final-send")
+    for result in results:
+        probe = result["trials"][0]
+        assert probe["status"] == "clean" and "0.062 ms longer" in probe["reason"]
+        assert probe["receiver_mbps"] == pytest.approx(9.999986)
+        assert result["highest_clean_mbps"] == 10 and result["recommended_mbps"] == 8
+    # A sender interval shortfall with no corresponding shutdown tail is still inconclusive.
+    results, _ = pair(settings, peer_fault="short-count")
+    assert all(r["outcome"] == "inconclusive" and not r["recommended_mbps"] for r in results)

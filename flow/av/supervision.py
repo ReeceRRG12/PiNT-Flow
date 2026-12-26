@@ -161,12 +161,24 @@ class Evidence:
         else:
             raw["intervals"] = self.intervals
         trial = assess(raw, self.direction, self.phase, self.rate, self.duration)
+        if trial["sender_mbps"] is None or trial["status"] == "inconclusive":
+            return trial
         sender = self.feeds[not self.receiver_is_peer]
-        if trial["sender_mbps"] is not None and (
-            sum(row["bytes"] for row in sender.intervals) != client.end["sum_sent"]["bytes"]
+        sampled = sum(row["bytes"] for row in sender.intervals)
+        sent = client.end["sum_sent"]["bytes"]
+        received = client.end["sum_received"]["bytes"]
+        # In -R the server snapshots its last interval before exchanging
+        # totals. A final send can complete between them. Only the previously
+        # verified, time-bounded shutdown tail may be absent from that sample.
+        if sampled != sent and not (
+            self.direction == "download"
+            and trial["status"] == "clean"
+            and received <= sampled < sent
+            and (sent - sampled) % TRANSPORT["payload_bytes"] == 0
         ):
             trial.update(
-                status="inconclusive", reason="Sender interval and final totals disagree."
+                status="inconclusive",
+                reason=f"Sender totals disagree. Intervals {sampled} B, final {sent} B, received {received} B.",
             )
         return trial
 
