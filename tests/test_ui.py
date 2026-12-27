@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -1183,6 +1184,38 @@ def test_used_settings_never_replace_a_profile(window):
     assert c.plan() == odd and c.profile.currentText() == ""
     c.profile.setCurrentText("Quick Test")
     assert c.plan().rate == DEFAULTS["Quick Test"].rate
+
+
+@pytest.mark.parametrize("mode", ["Limited test", "iPerf3"])
+def test_mac_path_check_blocks_start_before_helper_or_connection(window, monkeypatch, mode):
+    c = window.client
+    monkeypatch.setattr(client_ui.sys, "platform", "darwin")
+    c.transport.setCurrentText(mode)
+    c.host.setText("192.0.2.9")
+    if c.is_native:
+        c.bind.setCurrentIndex(1)
+    check = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(c, "check", check)
+    engine = Mock(return_value=None)
+    monkeypatch.setattr(window, "stock_engine", engine)
+    job = Mock()
+    monkeypatch.setattr(client_ui, "Task", job)
+    c.begin()
+    engine.assert_not_called()
+    job.assert_not_called()
+    assert "check" in window.statusBar().currentMessage().lower()
+
+
+def test_mac_automatic_preview_never_copies_an_unbound_ipv4_command(window, monkeypatch):
+    monkeypatch.setattr(client_ui.sys, "platform", "darwin")
+    c = iperf3(window)
+    copy = next(b for b in c.findChildren(QPushButton) if b.text() == "Copy commands")
+    for host in ("192.0.2.9", "peer.local"):
+        c.host.setText(host)
+        assert "Automatic route" in c.commands.toPlainText()
+        assert not copy.isEnabled()
+    c.host.setText("127.0.0.1")
+    assert " -c 127.0.0.1 " in c.commands.toPlainText() and copy.isEnabled()
 
 
 def test_path_check_always_ends(window, monkeypatch):

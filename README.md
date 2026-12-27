@@ -1,4 +1,4 @@
-# PiNT Flow 0.6.8
+# PiNT Flow 0.6.9
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
@@ -77,6 +77,8 @@ Select **iPerf3** separately on Client and Server. Check the approved executable
 Choose **Timed** on the server for both Quick Test directions. **One test** accepts a single leg. Review the destination, source and load before starting, especially with saved profiles. Uncapped TCP can occupy the available link. Controller invitations apply only to managed control traffic. Restrict access to stock measurement ports separately.
 
 For a stock client on Windows, use **Automatic route**. On macOS and Linux, an explicit physical source requires an iPerf3 build with device binding support. Choose native mode on both ends if you need to select an adapter on Windows.
+
+On macOS, **Automatic route** also requires `-B` and `--bind-dev` for non-loopback IPv4 tests. Flow asks iPerf3 to use the address and device selected at start. It stops if it cannot request both. Select a source to preview the binding before starting. A route check cannot establish Local Network permission or prove which physical link a packet will take.
 
 An iPerf3 server on Windows can take only one UDP stream at a time. Use one parallel stream and test one direction at a time, or run the server on macOS or Linux. TCP tests are not affected.
 

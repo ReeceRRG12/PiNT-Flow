@@ -165,9 +165,15 @@ def _wire(sock, guard):
 @contextmanager
 def connect(plan, path, guard, deadline):
     require_live()
+    mac_lan = network.mac_lan_ipv4(plan.host)
+    if mac_lan:
+        network.mac_route(plan.host, path["interface"])
+        guard.check(deadline, force=True)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         network.bind_device(sock, path["interface"], plan.bind)
         sock.bind((plan.bind, 0))
+        if mac_lan:
+            network.verify_mac_binding(sock, path["interface"], plan.bind)
         sock.setblocking(False)
         try:
             _connect(sock, (plan.host, plan.port), guard, deadline)

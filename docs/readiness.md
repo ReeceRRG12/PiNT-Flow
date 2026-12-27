@@ -1,6 +1,6 @@
 # PiNT Flow readiness
 
-## 0.6.8 measurement modes
+## 0.6.9 measurement modes
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 
@@ -24,7 +24,7 @@ The guarded suite checks version selection and staged files. The desktop tests i
 
 ## macOS and physical network checks
 
-A connection problem on a Mac using Wi-Fi and Ethernet on the same subnet coincided with a loss of web access before measurement payload was transferred. The wider cause remains unconfirmed. The source and permission checks in 0.4 do not establish that the incident is resolved.
+A connection problem on a Mac using Wi-Fi and Ethernet on the same subnet coincided with a loss of web access before measurement payload was transferred. The wider cause remains unconfirmed. The macOS route and binding safeguards in 0.6.9 have offline regression coverage. They cannot establish that the incident is resolved.
 
 * Check **System Settings → Privacy & Security → Local Network** for the intended app. Check the selected client address, server address, port, listener lifetime and network policy. A timeout alone cannot identify which check failed.
 * When two adapters share a subnet, verify that the selected device and source match the intended path. Keep the original network configuration. Stop testing if unrelated connectivity changes.

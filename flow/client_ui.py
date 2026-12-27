@@ -49,16 +49,22 @@ def local_sources():
     }
 
 
-def permission_hint(host):
+def mac_network_target(host):
     if sys.platform != "darwin" or host.rstrip(".").casefold() == "localhost":
-        return ""
+        return False
     try:
         address = ip_address(host)
     except ValueError:
         pass  # Keep hostnames unresolved during setup.
     else:
         if (getattr(address, "ipv4_mapped", None) or address).is_loopback:
-            return ""
+            return False
+    return True
+
+
+def permission_hint(host):
+    if not mac_network_target(host):
+        return ""
     return "\nmacOS may require Local Network access. Check System Settings → Privacy & Security → Local Network."
 
 
@@ -259,14 +265,11 @@ class Client(QWidget):
             3,
         )
         grid.addWidget(self.commands, 7, 0, 1, 3)
-        grid.addWidget(
-            button(
-                "Copy commands",
-                lambda: QApplication.clipboard().setText(self.commands.toPlainText()),
-            ),
-            8,
-            2,
+        self.copy_commands = button(
+            "Copy commands",
+            lambda: QApplication.clipboard().setText(self.commands.toPlainText()),
         )
+        grid.addWidget(self.copy_commands, 8, 2)
         self.label_input = QLineEdit()
         self.code = QLineEdit()
         self.notes = QLineEdit()
@@ -577,6 +580,7 @@ class Client(QWidget):
 
     def preview(self, *_):
         p = self.plan()
+        self.copy_commands.setEnabled(False)
         self.start.setEnabled(
             not OFFLINE_NOTICE and self.setup.isEnabled() and not self.bind.missing
         )
@@ -606,6 +610,12 @@ class Client(QWidget):
             if self.is_native:
                 return
             engine = self.window.engine
+            if not p.bind and ":" not in p.host and mac_network_target(p.host):
+                self.commands.setPlainText(
+                    "Automatic route chooses the IPv4 source and device at start. "
+                    "Select a source to preview the exact binding."
+                )
+                return
             self.commands.setPlainText(
                 "\n".join(
                     command(arguments(p, engine, p.host, d, expected_device=device))
@@ -614,6 +624,7 @@ class Client(QWidget):
                 if engine
                 else "Check iPerf3 in Settings to preview the commands."
             )
+            self.copy_commands.setEnabled(bool(engine))
         except ValueError as e:
             if self.is_native:
                 self.start.setEnabled(False)
@@ -703,6 +714,9 @@ class Client(QWidget):
     def begin(self):
         if OFFLINE_NOTICE:
             self.window.notice(OFFLINE_NOTICE)
+            return
+        if sys.platform == "darwin" and self.check and self.check.thread.is_alive():
+            self.window.notice("Wait for the current path check to finish before starting.")
             return
         if self._other_test():
             return

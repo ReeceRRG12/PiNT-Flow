@@ -22,7 +22,7 @@ SUITES = {
     "engine": "bundled_location bundled_discovery only_an_endless_line_is_refused two_way_tests_need_named_directions",
     "exchange": "*",
     "groups": "*",
-    "latency": "distribution_and_loss invalid_port platform_arguments ping_formats one_failed_windows_ping_is_one_lost_attempt unavailable_vs_timeout refuses_iperf_alias phase_dispatch",
+    "latency": "distribution_and_loss invalid_port platform_arguments ping_formats one_failed_windows_ping_is_one_lost_attempt unavailable_vs_timeout refuses_iperf_alias phase_dispatch unanswered_probe_suggests_the_address_and_route",
     "metrics": "sum_only_once server_evidence_overrides_sender_intervals final_only_reverse repeated_last_interval_keeps_iperf3s_own_reason conflicting_interval_import repeated_udp_interval two_way_file_without_iperf3s_flag mixed_boundary_stays_a_gap udp_loss_receiver_only late_packet_leaves_loss_unavailable partial_and_error invalid_metric",
     "native": "*",
     "native_cli": "*",
@@ -39,7 +39,11 @@ SUITES = {
     "windows_package": "*",
 }
 if find_spec("PySide6") is not None:
-    SUITES["ui"] = "live_av_blocks_client_and_server failed_join_shows_its_reason"
+    SUITES["ui"] = (
+        "live_av_blocks_client_and_server failed_join_shows_its_reason "
+        "mac_path_check_blocks_start_before_helper_or_connection "
+        "mac_automatic_preview_never_copies_an_unbound_ipv4_command"
+    )
 
 
 def install_guard():

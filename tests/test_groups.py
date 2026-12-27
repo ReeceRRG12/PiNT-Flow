@@ -775,6 +775,23 @@ def test_old_controller_leaves_the_exact_group_base_unknown(controller, joined):
         client._prepare({**request, "base_port": 5202, "group": str(uuid4())})
 
 
+def test_mac_automatic_client_needs_binding_support_before_ready(joined, monkeypatch):
+    client = joined("Laptop")
+    monkeypatch.setattr("sys.platform", "darwin")
+    flags = frozenset("-c -p -t -i -b -J -B".split())
+    client.engine = engine_module.Engine("fake", "fixture", flags)
+    request = {
+        "plan": {k: getattr(client.allowed, k) for k in device_module.FIELDS},
+        "clock": CLOCK,
+        "count": 1,
+        "experiment": str(uuid4()),
+        "group": str(uuid4()),
+    }
+    with pytest.raises(ValueError, match="--bind-dev"):
+        client._prepare(request)
+    assert client.status != "Prepared"
+
+
 def test_managed_client_keeps_its_selected_adapter(controller, joined, monkeypatch):
     joined("Wired host", server=True)
     paths, runs = [], []

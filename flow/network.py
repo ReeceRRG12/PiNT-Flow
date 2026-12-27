@@ -344,7 +344,7 @@ def bind_device(sock: socket.socket, device: str, bind: str) -> None:
 
 
 def verify_native_scope(sock: socket.socket, device: str, bind: str) -> None:
-    """Read back the IPv4 interface selection on the connected or accepted socket."""
+    """Read back the IPv4 interface selection on this socket."""
     verify_device(bind, device)
     if _ip(bind).is_loopback:
         return
@@ -365,6 +365,23 @@ def verify_native_scope(sock: socket.socket, device: str, bind: str) -> None:
         matches = False
     if not matches:
         raise ValueError("The socket did not retain the selected network interface.")
+
+
+def mac_lan_ipv4(address: str) -> bool:
+    """Only numeric non-loopback IPv4 targets. Never resolve a name here."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        return not ipaddress.IPv4Address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def verify_mac_binding(sock: socket.socket, device: str, source: str) -> None:
+    """A post-connect check alone is too late to protect the first SYN."""
+    verify_native_scope(sock, device, source)
+    if sock.getsockname()[0] != source:
+        raise ValueError("The bound socket differs from the selected source address.")
 
 
 def _check_endpoints(source: str, destination: str) -> None:
@@ -487,19 +504,23 @@ def restore_scope(reported: str, expected: str) -> str:
     return reported
 
 
+def mac_route(destination: str, device: str) -> str:
+    """Check the local routing table for a live client. No probe or permission inference."""
+    require_live()
+    if _ip(destination).is_loopback:
+        return device
+    route = _route_interface(destination, device) if device else _route_interface(destination)
+    if not route or (device and route != device):
+        raise ValueError("Cannot verify the route through the selected interface.")
+    return route
+
+
 def _mac_source(
     destination: str, bind: str, device: str, adapters: list[dict]
 ) -> tuple[str, str]:
     """Use the local route table and current addresses. Never connect a probe socket."""
     peer = _ip(destination)
-    if peer.is_loopback:
-        route = device
-    else:
-        route = (
-            _route_interface(destination, device) if device else _route_interface(destination)
-        )
-        if not route or (device and route != device):
-            raise ValueError("Cannot verify the route through the selected interface.")
+    route = mac_route(destination, device)
     matches = []
     for adapter in adapters:
         if not adapter.get("up") or (route and adapter["name"] != route):

@@ -2,6 +2,7 @@
 
 import json
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from .latency import Probe, statistics
@@ -10,6 +11,7 @@ from .model import new_run, utc
 from .network import (
     ROAMED,
     inspect_path,
+    mac_lan_ipv4,
     path_warnings,
     restore_scope,
     stock_device,
@@ -229,7 +231,7 @@ def run(
     def leg(direction, rep, path):
         nonlocal active_engine
         args = arguments(
-            plan, engine, path["destination"], direction, expected_device=expected_device
+            launch_plan, engine, path["destination"], direction, expected_device=expected_device
         )
         if "--bind-dev" in args and args[args.index("--bind-dev") + 1] != path["interface"]:
             raise ValueError("The selected device changed before launch.")
@@ -390,6 +392,14 @@ def run(
             arguments(plan, engine, plan.host, direction, expected_device=expected_device)
         path = record["path"] = route()
         emit("path", path)
+        launch_plan = plan
+        if not plan.bind and mac_lan_ipv4(path["source"]):
+            # Keep checking the automatic route, but don't let the helper choose
+            # another one between the last check and its control connection.
+            launch_plan = replace(plan, bind=path["source"])
+            arguments(
+                launch_plan, engine, path["destination"], expected_device=path["interface"]
+            )
         if plan.dscp >= 0:
             record["warnings"].append(
                 "DSCP requested only. Reverse marking and network treatment are unverified."

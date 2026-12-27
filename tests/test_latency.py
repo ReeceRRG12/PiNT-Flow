@@ -189,8 +189,15 @@ def test_phase_dispatch(monkeypatch):
 def test_unanswered_probe_suggests_the_address_and_route(monkeypatch):
     monkeypatch.setattr("flow.safety.OFFLINE_NOTICE", "")
     monkeypatch.setattr(
-        l, "inspect_path", lambda *_, **kw: {"source": "192.0.2.5", "destination": "192.0.2.9"}
+        l,
+        "inspect_path",
+        lambda *_, **kw: {
+            "source": "192.0.2.5",
+            "destination": "192.0.2.9",
+            "interface": "en0",
+        },
     )
+    monkeypatch.setattr(l, "verify_device", lambda *_: None)
     monkeypatch.setattr(l, "_command", lambda *_: ["stub"])
     monkeypatch.setattr(l, "_icmp", lambda _: ("timeout", None))
     probe, observed = l.Probe("192.0.2.9"), threading.Event()

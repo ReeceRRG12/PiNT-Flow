@@ -20,9 +20,11 @@ from .network import (
     _system_dir,
     bind_device,
     inspect_path,
+    mac_lan_ipv4,
     validate_bind,
     validate_host,
     verify_device,
+    verify_mac_binding,
 )
 from .safety import require_live
 
@@ -136,6 +138,8 @@ def _tcp(
         if device:
             bind_device(connection, device, source)
         connection.bind((source, 0))
+        if device and mac_lan_ipv4(source):
+            verify_mac_binding(connection, device, source)
         began = time.monotonic()
         try:
             connection.connect((destination, port))
@@ -199,9 +203,8 @@ class Probe:
                 return
             self.path = path
             dest, source = path["destination"], path["source"]
-            device = (
-                path["interface"] if self.bind and not ip_address(source).is_loopback else ""
-            )
+            pin = self.bind or mac_lan_ipv4(source)
+            device = path["interface"] if pin and not ip_address(source).is_loopback else ""
             if self.bind and not _same(source, self.bind):
                 raise ValueError("Latency source differs from the selected address.")
             if self.port:

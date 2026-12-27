@@ -5,7 +5,7 @@ import platform
 import socket
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -206,6 +206,89 @@ def test_mac_automatic_route_is_passive_and_requires_unique_source(monkeypatch):
     record = runner.run(Plan(host=PEER), ENGINE, Event())
     assert not record["legs"] and record["outcome"] == "invalid"
     assert network.inspect_path(PEER, 5201, WIRED)["source"] == WIRED
+
+
+def test_mac_automatic_stock_pins_the_checked_path_on_each_launch(monkeypatch, live_engine):
+    path = network.native_path(PEER, 5201, WIFI)
+    inspect = Mock(return_value=path)
+    monkeypatch.setattr(runner, "inspect_path", inspect)
+    launches = Mock(wraps=runner.Managed)
+    monkeypatch.setattr(runner, "Managed", launches)
+    plan = Plan(host=PEER, repetitions=2, cooldown=0)
+    record = runner.run(plan, ENGINE, Event())
+    assert record["outcome"] == "completed", record["warnings"]
+    assert record["config"]["bind"] == "" and launches.call_count == 2
+    assert all(call.args[2] == "" for call in inspect.call_args_list)
+    for call in launches.call_args_list:
+        args = call.args[0]
+        assert "-B" in args and "--bind-dev" in args
+        assert args[args.index("-B") + 1] == WIFI
+        assert args[args.index("--bind-dev") + 1] == "en0"
+
+
+def test_mac_automatic_refuses_unpinnable_helper_before_probe(monkeypatch, live_engine):
+    path = network.native_path(PEER, 5201, WIFI)
+    monkeypatch.setattr(runner, "inspect_path", Mock(return_value=path))
+    probe = Mock()
+    probe.return_value.stop.return_value = {"warnings": []}
+    monkeypatch.setattr(runner, "Probe", probe)
+    launches = Mock(wraps=runner.Managed)
+    monkeypatch.setattr(runner, "Managed", launches)
+    engine = Engine("fake", "fixture", ENGINE.flags - {"--bind-dev"})
+    record = runner.run(Plan(host=PEER, probe=PEER), engine, Event())
+    probe.assert_not_called()
+    launches.assert_not_called()
+    assert record["outcome"] == "invalid" and not record["legs"]
+    assert "--bind-dev" in record["warnings"][-1]
+    # The generic argument builder is also used for offline AV fixtures.
+    assert "-c" in runner.arguments(Plan(host=PEER), engine, PEER)
+
+
+@pytest.mark.parametrize(
+    "source,peer,device", [(LOCAL, LOCAL, "lo0"), ("2001:db8::2", "2001:db8::1", "en0")]
+)
+def test_mac_automatic_preserves_loopback_and_ipv6(
+    monkeypatch, live_engine, source, peer, device
+):
+    path = dict(source=source, destination=peer, interface=device, wifi={})
+    monkeypatch.setattr(runner, "inspect_path", Mock(return_value=path))
+    monkeypatch.setattr(runner, "verify_device", Mock())
+    launches = Mock(
+        side_effect=lambda _, feed: Finished([json.dumps(report(source, peer))], feed)
+    )
+    monkeypatch.setattr(runner, "Managed", launches)
+    flags = ENGINE.flags - {"-B", "--bind-dev", "--json-stream"} | {"-J"}
+    record = runner.run(Plan(host=peer), Engine("fake", "fixture", flags), Event())
+    assert record["outcome"] == "completed", record["warnings"]
+    launches.assert_called_once()
+    assert "-B" not in launches.call_args.args[0]
+
+
+@pytest.mark.parametrize("fault", ["scope", "source"])
+def test_mac_tcp_probe_stops_before_connect_on_bad_binding(monkeypatch, live_engine, fault):
+    sock = MagicMock()
+    sock.__enter__.return_value = sock
+    sock.getsockopt.return_value = 0 if fault == "scope" else 3
+    sock.getsockname.return_value = (WIRED if fault == "source" else WIFI, 49152)
+    monkeypatch.setattr(socket, "socket", Mock(return_value=sock))
+    with pytest.raises(ValueError):
+        latency._tcp(PEER, 5203, WIFI, "en0")
+    sock.connect.assert_not_called()
+    sock.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("port", [0, 5203])
+def test_mac_automatic_probe_uses_its_own_checked_device(monkeypatch, live_engine, port):
+    path = network.native_path(PEER, 5201, WIRED)
+    monkeypatch.setattr(latency, "inspect_path", Mock(return_value=path))
+    sample = Mock(return_value=("error", None))
+    monkeypatch.setattr(latency, "_tcp" if port else "_icmp", sample)
+    probe = latency.Probe(PEER, port=port, listener=(PEER, 5201))
+    probe._work(0, lambda: "idle", lambda _: None)
+    if port:
+        sample.assert_called_once_with(PEER, port, WIRED, "en17")
+    else:
+        assert sample.call_args.args[0][-5:] == ["-b", "en17", "-S", WIRED, PEER]
 
 
 def test_mac_automatic_loopback_requires_unique_family(monkeypatch):

@@ -27,6 +27,8 @@ Limited mode has a payload budget of floor(rate in bits per second × duration �
 
 The connection layer uses the selected source address and interface. It checks the actual socket addresses, server port and retained interface selection. Loopback is accepted only at both ends. A local LAN address cannot be its own destination. Endpoint translation or a different peer address fails approval. A source preview only inspects local state. It cannot prove reachability, macOS permission or which physical path a packet took.
 
+On macOS, **Check source** stays local. Starting a native LAN test reads the scoped route with `/sbin/route -n get` before opening TCP. If that lookup fails or disagrees with the selected device, Flow stops. It also reads back the bound source and interface before connecting and checks them again after connection. No extra connection is made to test permission. Wait for an active path check to finish before pressing Start.
+
 ### Wire sequence
 
 The IP test uses fixed-size binary control records in network byte order.
@@ -44,7 +46,7 @@ The session has a hard lifetime and shorter connection, handshake, transfer and 
 ## Compatibility and host safeguards
 
 * Native tests run inside Flow without invoking iPerf3. The optional iPerf3 mode uses standard unauthenticated listeners, supports UDP and parallel streams, and retains its own pacing behaviour.
-* On macOS, check **System Settings → Privacy & Security → Local Network** if authorisation is unclear. A timeout can also follow a route or listener failure. Native preview uses local information without a UDP probe. The macOS stock preview checks the route table and rejects ambiguous sources. A stock client with an explicit physical source also requires device binding support. Neither preview opens a test connection to the server.
+* On macOS, check **System Settings → Privacy & Security → Local Network** if authorisation is unclear. The first connection may fail while the prompt is open. A timeout can also follow a route or listener failure. Native preview uses local information without a UDP probe. The stock preview checks the route table and rejects ambiguous sources. Stock clients require device binding support for an explicit physical source and for Automatic route on non-loopback IPv4. Neither preview opens a test connection to the server. Resolving a hostname may still use the network.
 * No test changes service order, routes, DNS, proxy, VPN or firewall settings. A listener bound to a fixed address stops if the address disappears. A deliberately wildcard stock listener has no single selected interface.
 * Native evidence preserves the [v1 result schema](integration/run-v1.schema.json). Comparisons suppress deltas across native and stock engines. Simulated and redacted records cannot supply live settings. A shared evidence format does not establish native network compatibility with another application.
 

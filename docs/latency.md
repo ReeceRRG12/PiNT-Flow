@@ -10,6 +10,8 @@ Leave **Authorised probe target** blank for throughput alone. The Latency Under 
 
 The probe resolves its own address once and records the expected source and interface. Each sample records the phase at dispatch, monotonic seconds since run start and actual seconds since the previous attempt. The first interval is null. The probe allows 900 ms per attempt including tool startup, with an 800 ms Windows echo timeout. It never overlaps attempts. Address binding alone cannot prove the physical route.
 
+On macOS, non-loopback IPv4 probes request the source and device from the probe's own route, including with Automatic route. TCP probes check both on the bound socket before connecting. A probe can trigger Local Network permission before iPerf3 starts.
+
 Idle, measured and recovery statistics use raw observations for the selected endpoint within one run. Warm-up, setup, cooldown and finalisation samples remain on the timeline and are excluded from these summaries. Engines older than iPerf3 3.17 report only at the end, so their loaded samples are timed from launch and the record carries a warning. A final summary counts as evidence of load even without interval reports. If the engine provides neither, the samples count as setup. Samples dispatched after the engine exits are excluded from loaded latency, even while Flow is reading the output or checking the route. Repeated measured windows share one loaded summary. Use a single direction per run for direction-specific comparisons.
 
 - Median is the midpoint of sorted numeric RTTs in milliseconds, averaging the two middle values for even counts. The p95 and p99 use nearest rank, taking the value at one-based position `ceil(p × count)`.

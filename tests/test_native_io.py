@@ -33,6 +33,7 @@ def transport(monkeypatch):
     fake.connect_ex.return_value = 0
     fake.getsockopt.return_value = 3
     monkeypatch.setattr(network, "_index", lambda _: 3)
+    monkeypatch.setattr(network, "_output", Mock(return_value="interface: en0"))
     context = MagicMock()
     tls = context.wrap_socket.return_value.__enter__.return_value
     tls.getpeercert.return_value = b"server"
@@ -88,12 +89,53 @@ def test_mac_permission_or_route_failure_does_not_retry(transport, response):
     socket.socket.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
 
 
+@pytest.mark.parametrize(
+    "route",
+    [
+        "",
+        "interface: en1",
+        "interface: en0\nflags: <REJECT>",
+        "interface: en0\nflags: <BLACKHOLE>",
+    ],
+)
+def test_mac_native_requires_a_scoped_route_before_opening_tcp(transport, route):
+    sock, context, _ = transport
+    network._output.return_value = route
+    sock.connect_ex.return_value = errno.EHOSTUNREACH
+    result = native.run_ip(PLAN, threading.Event())
+    check_failure(result)
+    socket.socket.assert_not_called()
+    network._output.assert_called_once_with(
+        "/sbin/route", "-n", "get", "-inet", "-ifscope", "en0", HOST
+    )
+    assert "route" in result["warnings"][-1]
+    context.wrap_socket.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["scope", "cleared", "read error", "source"])
+def test_mac_native_checks_the_bound_socket_before_connect(transport, fault):
+    sock, context, _ = transport
+    sock.connect_ex.return_value = errno.EHOSTUNREACH
+    if fault == "source":
+        sock.getsockname.return_value = ("192.0.2.49", 54321)
+    elif fault == "read error":
+        sock.getsockopt.side_effect = OSError("scope unavailable")
+    else:
+        sock.getsockopt.return_value = 0 if fault == "cleared" else 5
+    result = native.run_ip(PLAN, threading.Event())
+    check_failure(result)
+    sock.bind.assert_called_once_with((SOURCE, 0))
+    sock.connect_ex.assert_not_called()
+    sock.__exit__.assert_called_once()
+    context.wrap_socket.assert_not_called()
+
+
 @pytest.mark.parametrize("reason", ["cancel", "delay", "link", "denied", "mismatch"])
 def test_pending_connection_never_moves_to_measurement(transport, monkeypatch, reason):
     sock, context, _ = transport
     sock.connect_ex.return_value = errno.EINPROGRESS
-    sock.getsockopt.return_value = errno.EPERM if reason == "denied" else 0
-    sock.getsockname.return_value = ("192.0.2.49", 54321)
+    sock.getsockopt.side_effect = [3, errno.EPERM if reason == "denied" else 0]
+    sock.getsockname.side_effect = [(SOURCE, 54321), ("192.0.2.49", 54321)]
     cancel = threading.Event()
     now = [1.0]
     clock = Mock()
@@ -403,9 +445,10 @@ def test_no_socket_for_invalid_plans(transport, change):
 
 def test_connected_socket_loses_device_scope(transport):
     sock, context, _ = transport
-    sock.getsockopt.return_value = 5
+    sock.getsockopt.side_effect = [3, 5]
     result = native.run_ip(PLAN, threading.Event())
     check_failure(result)
+    sock.connect_ex.assert_called_once_with((HOST, 5202))
     context.wrap_socket.assert_not_called()
     assert "did not retain" in result["warnings"][-1]
 

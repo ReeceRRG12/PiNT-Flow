@@ -9,7 +9,7 @@ from ipaddress import ip_address
 from uuid import UUID
 
 from .brand import VERSION
-from .network import inspect_path, interfaces, validate_host
+from .network import inspect_path, interfaces, mac_lan_ipv4, validate_host
 from .runner import arguments, run
 from .server import Server
 from .transport import join
@@ -350,6 +350,8 @@ class Endpoint:
                 raise
         else:
             arguments(p, self.engine, p.host, expected_device=self.expected_device)
+            if not p.bind and mac_lan_ipv4(p.host):
+                self.engine.require("-B", "--bind-dev")
             if self._client_path(p)["destination"] != p.host:
                 raise ValueError("Unapproved destination")
         self.status = "Prepared"
