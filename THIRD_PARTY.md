@@ -29,7 +29,7 @@ PiNT Flow uses [python-zeroconf](https://github.com/python-zeroconf/python-zeroc
 
 ## Included desktop measurement engine
 
-The Windows x64 and Apple Silicon desktop packages include [ESnet iPerf3 3.22.2](https://downloads.es.net/pub/iperf/iperf-3.22.2.tar.gz) as a separate executable. The [published SHA-256](https://software.es.net/iperf/news.html) is `b9c1cc6c7e16152e0fff7921bd3a88d9d242c4670edf4df6ef815e89d9b260a4`. The build uses the unmodified source with `--disable-shared --without-openssl`. Stock iPerf authentication is unavailable in the included executable. Flow’s managed TLS is independent. The installed `IPERF3-LICENSE.txt` includes upstream copyright, conditions, disclaimers and component notices. Find it in `_internal/engine` on Windows or `Contents/Resources/engine` inside the Mac app.
+The Windows x64 and Apple Silicon desktop packages include [ESnet iPerf3 3.22.2](https://downloads.es.net/pub/iperf/iperf-3.22.2.tar.gz) as a separate executable. The [published SHA-256](https://software.es.net/iperf/news.html) is `b9c1cc6c7e16152e0fff7921bd3a88d9d242c4670edf4df6ef815e89d9b260a4`. Flow verifies that archive and applies a [UDP interval accounting fix](scripts/build_iperf.py) to its temporary build copy. It reads and clears each UDP byte counter in one atomic operation. The archive stays unchanged. The build uses `--disable-shared --without-openssl`. Stock iPerf authentication is unavailable in the included executable. Flow’s managed TLS is independent. The installed `IPERF3-LICENSE.txt` includes upstream copyright, conditions, disclaimers and component notices. Find it in `_internal/engine` on Windows or `Contents/Resources/engine` inside the Mac app.
 
 ## Windows runtime
 

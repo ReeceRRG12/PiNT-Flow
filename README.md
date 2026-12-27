@@ -72,7 +72,15 @@ A unicast measurement cannot certify multicast forwarding, switch queues, codec 
 
 ## Use iPerf3
 
-Select **iPerf3** separately on Client and Server. Check the approved executable under **Settings** if needed. Desktop packages include iPerf3 3.22.2. A saved custom path takes precedence until you choose **Use bundled iPerf3**. Checking a custom executable runs its version and help commands. Use only a trusted installation.
+Select **iPerf3** separately on Client and Server. Check the approved executable under **Settings** if needed. Desktop packages include iPerf3 3.22.2 with a fix for UDP datagrams arriving while the helper records an interval. A saved custom path takes precedence until you choose **Use bundled iPerf3**. Checking a custom executable runs its version and help commands. Use only a trusted installation.
+
+Linux and source installations use an external helper. An unpatched helper can miss bytes in the interval samples even when the receiver reports no loss. Flow keeps inconsistent AV results inconclusive and reports the interval and final counts. To build the same corrected helper on Linux, use a clean source checkout with Python, a C11 compiler, Make and the usual build tools. From the repository root run the following, then select `build/iperf-3.22.2/src/iperf3` under **Settings** on each endpoint.
+
+```sh
+mkdir -p build
+python3 -c 'from scripts.build_iperf import prepare_source; prepare_source("build")'
+(cd build/iperf-3.22.2 && ./configure --disable-shared --without-openssl && make -C src iperf3)
+```
 
 Choose **Timed** on the server for both Quick Test directions. **One test** accepts a single leg. Review the destination, source and load before starting, especially with saved profiles. Uncapped TCP can occupy the available link. Controller invitations apply only to managed control traffic. Restrict access to stock measurement ports separately.
 

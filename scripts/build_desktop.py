@@ -58,7 +58,7 @@ def notices(folder):
         f"Python {platform.python_version()}",
         f"{ssl.OPENSSL_VERSION} (in Python)",
         f"{openssl.openssl_version_text()} (in cryptography)",
-        build_iperf.IPERF.replace("iperf-", "iPerf3 "),
+        build_iperf.IPERF.replace("iperf-", "iPerf3 ") + " (Flow UDP interval fix)",
     ]
     if sys.platform == "darwin":
         python = Path(sysconfig.get_path("stdlib"))

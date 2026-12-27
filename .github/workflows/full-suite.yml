@@ -49,14 +49,29 @@ jobs:
       - name: Build the pinned iPerf3
         run: |
           if test "$RUNNER_OS" = Linux; then
-            # build() checks for a Mac or Windows binary, so use its download and checksum only.
-            python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf as b; print(b.archive(f"https://downloads.es.net/pub/iperf/{b.IPERF}.tar.gz", b.IPERF_SHA256))'
             mkdir -p build/engine
-            tar xzf .local/engine-cache/iperf-*.tar.gz -C build
-            (cd build/iperf-* && ./configure --disable-shared --without-openssl > /dev/null && make -C src -j4 iperf3 > /dev/null && cp src/iperf3 ../engine/)
+            python -c 'from scripts.build_iperf import prepare_source; prepare_source("build")'
+            (cd build/iperf-*/ && ./configure --disable-shared --without-openssl > /dev/null && make -C src -j4 iperf3 > /dev/null && cp src/iperf3 ../engine/)
           else
             python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf; build_iperf.build()'
           fi
+      - name: Compare upstream and fixed UDP counters at an interval boundary
+        if: runner.os == 'Linux'
+        run: |
+          cd build/iperf-*/src
+          tar -xOf ../../iperf-*.tar.gz --wildcards 'iperf-*/src/iperf_api.c' > ../upstream.c
+          libs=(-lm -pthread)
+          if grep -q '^#define HAVE_SCTP_H 1' iperf_config.h; then libs+=(-lsctp); fi
+          compare() {
+            local variant=$1
+            shift
+            cc -I. -Wl,--wrap=iperf_time_now "$GITHUB_WORKSPACE/tests/iperf_intervals.c" \
+              "$@" .libs/libiperf.a "${libs[@]}" -o "../check-$variant"
+            echo "$variant"
+            timeout 5 "../check-$variant" "$variant"
+          }
+          compare upstream ../upstream.c
+          compare fixed
       - name: Build the iPerf3 that Debian 12 ships
         # Its reports are laid out differently, and Flow opens them too.
         if: runner.os == 'Linux'

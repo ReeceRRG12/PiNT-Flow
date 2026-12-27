@@ -107,8 +107,13 @@ def _verdict(rate, duration, sender, receiver, rows):
         cursor = row["end"]
     if abs(cursor - duration) > 0.05:
         return "inconclusive", "Receiver intervals do not cover the test."
-    if sum(row["bytes"] for row in rows) != receiver["bytes"]:
-        return "inconclusive", "Receiver byte totals disagree."
+    sampled = sum(row["bytes"] for row in rows)
+    packets = sum(row["packets"] for row in rows)
+    if sampled != receiver["bytes"]:
+        return "inconclusive", (
+            f"Receiver byte totals disagree. Intervals {sampled} B, final {receiver['bytes']} B. "
+            f"Receiver packets {packets} in intervals, {receiver['packets']} final."
+        )
     if (
         not sender.get("packets")
         or sender["bytes"] != sender["packets"] * TRANSPORT["payload_bytes"]
@@ -151,10 +156,7 @@ def _verdict(rate, duration, sender, receiver, rows):
     if jitter > CRITERIA["max_jitter_ms"]:
         return "borderline", "Receiver jitter exceeded 1 ms."
     size = TRANSPORT["payload_bytes"]
-    if (
-        receiver["bytes"] != receiver["packets"] * size
-        or sum(r["packets"] for r in rows) != receiver["packets"]
-    ):
+    if receiver["bytes"] != receiver["packets"] * size or packets != receiver["packets"]:
         return "inconclusive", "Inconsistent receiver counters despite zero reported loss."
     extra = sender["packets"] - receiver["packets"]
     if extra:

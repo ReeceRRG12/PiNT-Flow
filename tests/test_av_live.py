@@ -582,3 +582,19 @@ def test_sender_interval_snapshot_during_write_requires_verified_final_counters(
         assert all(
             r["outcome"] == "inconclusive" and not r["recommended_mbps"] for r in results
         )
+
+
+@pytest.mark.parametrize("local", ["encoder", "decoder"])
+def test_receiver_interval_reset_stays_inconclusive_with_exact_counts(local):
+    settings = Settings(local=local, profile="custom", bitrate_mbps=8, ceiling_mbps=10)
+    fault = "peer_fault" if local == "encoder" else "client_fault"
+    results, ends = pair(settings, **{fault: "boundary"})
+    for result, engine in zip(results, ends, strict=True):
+        assert engine.starts == [(10, 5)]
+        assert result["outcome"] == "inconclusive"
+        assert result["recommended_mbps"] is None
+        assert result["trials"][0]["lost_packets"] == 0
+        assert result["reason"] == (
+            "Receiver byte totals disagree. Intervals 6248400 B, final 6249600 B. "
+            "Receiver packets 5208 in intervals, 5208 final."
+        )

@@ -107,3 +107,11 @@ def test_sample_service_waits_for_its_address_and_tries_again():
 def test_hosted_checks_run_for_this_version(name):
     workflow = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
     assert f"'release/{VERSION}'" in workflow
+
+
+def test_udp_counter_fix_refuses_unreviewed_source(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import build_iperf
+
+    with pytest.raises(ValueError, match="Review the UDP interval fix"):
+        build_iperf.udp_interval_fix(b"unreviewed upstream revision")

@@ -87,8 +87,51 @@ def check_target(binary):
         raise ValueError(f"Expected macOS {MACOS} or earlier as the minimum. {shown}")
 
 
-def build():
+def prepare_source(directory, shell="/bin/sh", prefix=""):
+    """Use the same verified, UDP-corrected source for CI and both desktop packages."""
     source = archive(f"https://downloads.es.net/pub/iperf/{IPERF}.tar.gz", IPERF_SHA256)
+    directory = Path(directory)
+    shutil.copyfile(source, directory / source.name)
+    subprocess.run([shell, "-ec", prefix + f"tar xzf {source.name}"], cwd=directory, check=True)
+    src = directory / IPERF
+    api = src / "src" / "iperf_api.c"
+    api.write_bytes(udp_interval_fix(api.read_bytes()))
+    return src
+
+
+def udp_interval_fix(source):
+    """A concurrent UDP increment must land in this sample or the next one."""
+    if hashlib.sha256(source).hexdigest() != (
+        "ff390ff870052f1799ce53059d5123846f3ad2c260377316954c6d1f41e48f44"
+    ):
+        raise ValueError("Review the UDP interval fix against the new iPerf3 source.")
+    # In 3.22.2 iperf_stats_callback reads bytes, collects other stats, then
+    # clears the interval. A datagram received in between disappears from the
+    # samples. Use the same atomic snapshots for reporting and the rate limit.
+    start = source.index(b"\ttemp.bytes_transferred = sp->sender ?")
+    end = source.index(b"\tirp = TAILQ_LAST", start)
+    reset = source.index(b"        rp->bytes_sent_this_interval =", end)
+    return (
+        source[:start]
+        + b"""        if (test->protocol->id == Pudp) {
+#ifndef HAVE_STDATOMIC_H
+#error PiNT Flow requires C11 atomics for UDP interval accounting
+#endif
+            iperf_size_t sent = atomic_exchange(&rp->bytes_sent_this_interval, 0);
+            iperf_size_t received = atomic_exchange(&rp->bytes_received_this_interval, 0);
+            temp.bytes_transferred = sp->sender ? sent : received;
+            total_interval_bytes_transferred += sent + received;
+        } else {
+"""
+        + source[start:end]
+        + b"        }\n"
+        + source[end:reset]
+        + b"        if (test->protocol->id != Pudp)\n    "
+        + source[reset:]
+    )
+
+
+def build():
     folder = ROOT / "build" / "engine"
     folder.mkdir(parents=True, exist_ok=True)
     windows = sys.platform == "win32"
@@ -101,12 +144,12 @@ def build():
         windows_runtime(folder)
     # Autotools needs a directory without spaces. Keep the original archive untouched.
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copyfile(source, Path(tmp) / source.name)
+        src = prepare_source(tmp, shell, prefix)
         subprocess.run(
             [
                 shell,
                 "-ec",
-                prefix + f"tar xzf {source.name}; cd {IPERF}; "
+                prefix + f"cd {IPERF}; "
                 "./configure --disable-shared --without-openssl; "
                 f"make -C src -j2 {binary}",
             ],
@@ -115,7 +158,6 @@ def build():
             env=os.environ | {"MACOSX_DEPLOYMENT_TARGET": MACOS},
             check=True,
         )
-        src = Path(tmp) / IPERF
         shutil.copy2(src / "LICENSE", folder / "IPERF3-LICENSE.txt")
         shutil.copy2(src / "src" / binary, folder / binary)
     engine = folder / binary
