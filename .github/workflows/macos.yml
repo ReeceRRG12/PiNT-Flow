@@ -94,3 +94,80 @@ jobs:
           hdiutil detach mounted
           python scripts/check_macos_startup.py
           python scripts/check_bundled_engine.py 'dist/PiNT Flow.app/Contents/Frameworks/engine/iperf3'
+
+  first-connection:
+    # Compare exactly these two versions, without rebuilding the released package.
+    if: github.ref == 'refs/heads/release/0.6.9'
+    needs: macos
+    name: First connection / ${{ matrix.version }} / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        version: ['0.6.8', '0.6.9']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_VERSION: ${{ matrix.version }}
+      QT_QPA_PLATFORM: offscreen
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Install the exact source under test
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          sw_vers
+          revision="$GITHUB_SHA"
+          if [[ "$EXPECTED_VERSION" == 0.6.8 ]]; then
+            revision=adcca27d24ee36b551e173f24d413132ac58e298
+            test "$(git rev-parse 'v0.6.8^{commit}')" = "$revision"
+          fi
+          echo "Testing $revision"
+          mkdir "$RUNNER_TEMP/subject"
+          git archive "$revision" | tar -x -C "$RUNNER_TEMP/subject"
+          cd "$RUNNER_TEMP/subject"
+          python -m pip install '.[desktop,test]'
+          python -m pip check
+          echo "FLOW_HOME=$RUNNER_TEMP/first-connection" >> "$GITHUB_ENV"
+      - name: Verify the published Apple Silicon disk image
+        if: matrix.version == '0.6.8'
+        run: |
+          mkdir dist
+          cd dist
+          dmg=PiNT-Flow-0.6.8-macOS-arm64.dmg
+          curl --fail --silent --show-error --location --max-time 90 --proto '=https' \
+            -o "$dmg" "https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.6.8/$dmg"
+          echo "df2367d172f7da37f1e5705f9a627a222aa30c509edbb2639b84eba9f3d794c7  $dmg" | shasum -a 256 -c -
+      - uses: actions/download-artifact@v4
+        if: matrix.version == '0.6.9'
+        with:
+          name: macos-arm64
+          path: dist
+      - name: Verify the package identity and signature
+        run: |
+          shasum -a 256 dist/*.dmg
+          mkdir mounted
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint mounted dist/*.dmg
+          ditto 'mounted/PiNT Flow.app' 'dist/PiNT Flow.app'
+          hdiutil detach mounted
+          cd 'dist/PiNT Flow.app'
+          codesign --verify --deep --strict .
+          test "$(plutil -extract CFBundleShortVersionString raw Contents/Info.plist)" = "$EXPECTED_VERSION"
+          plutil -extract NSLocalNetworkUsageDescription raw Contents/Info.plist
+      - name: Check passive packaged startup, then one isolated Qt refusal alongside HTTPS
+        run: python -I -B -u scripts/check_macos_connection.py
+      - name: Verify successful native transfers separately on loopback
+        run: |
+          cd "$RUNNER_TEMP/subject"
+          python -m pytest -q tests/test_ui.py::test_live_native_desktop_on_hosted_runner
