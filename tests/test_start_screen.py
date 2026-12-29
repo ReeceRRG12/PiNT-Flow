@@ -1,6 +1,7 @@
-"""Offscreen walkthroughs. Every device, result and active operation is synthetic."""
+"""Qt walkthroughs. Every device, result and active operation is synthetic."""
 
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -31,7 +32,7 @@ def desk(tmp_path, monkeypatch):
     w = desktop.Window()
     w.show()
     w.activateWindow()
-    wait_for(app, lambda: w.server.scan is None)
+    wait_for(app, lambda: w.server.scan is None and w.isActiveWindow())
     monkeypatch.setattr(w, "stock_engine", Mock(side_effect=AssertionError("Engine lookup")))
     try:
         yield w
@@ -60,9 +61,17 @@ def press(control, key=Qt.Key_Space, modifiers=Qt.NoModifier):
     settle()
 
 
+@pytest.fixture
+def layout_fonts(desk):
+    # As in test_ui.real_fonts, the Windows offscreen plugin has no system fonts.
+    # Both hosted Windows runners execute these cases with the native plugin.
+    if sys.platform == "win32" and QApplication.platformName() == "offscreen":
+        pytest.skip("The native Windows walkthrough step measures the layout with real fonts.")
+
+
 @pytest.mark.parametrize("light", [True, False])
 @pytest.mark.parametrize("size", [(800, 540), (1140, 810)])
-def test_keyboard_routes_and_compact_review(desk, light, size):
+def test_keyboard_routes_and_compact_review(desk, light, size, layout_fonts):
     w = desk
     w.resize(*size)
     w.setStyleSheet(theme(light))
@@ -123,7 +132,9 @@ def test_keyboard_routes_and_compact_review(desk, light, size):
 
 
 @pytest.mark.parametrize("light", [True, False])
-def test_keyboard_history_walkthroughs_and_no_traffic(desk, light, monkeypatch, tmp_path):
+def test_keyboard_history_walkthroughs_and_no_traffic(
+    desk, light, monkeypatch, tmp_path, layout_fonts
+):
     w, app = desk, QApplication.instance()
     w.setStyleSheet(theme(light))
     w.resize(800, 540)

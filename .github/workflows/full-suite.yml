@@ -42,6 +42,15 @@ jobs:
       - name: Check adapter selection on real Windows sockets
         if: runner.os == 'Windows'
         run: python -I -B scripts/check_windows_scope.py
+      - name: Check Start and History with native Windows fonts
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: windows
+          PINT_FLOW_OFFLINE: '1'
+        run: |
+          python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_start_screen.py::test_keyboard_routes_and_compact_review \
+            tests/test_start_screen.py::test_keyboard_history_walkthroughs_and_no_traffic
       - name: Install the Cygwin build tools
         if: runner.os == 'Windows'
         shell: pwsh
