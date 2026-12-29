@@ -328,16 +328,22 @@ def test_reject_ambiguous_path(link):
         preview_live(Settings(), link, peer=False)
 
 
-def test_mac_hold_blocks_both_public_entry_points_before_io(monkeypatch):
+@pytest.mark.parametrize("selection", [{}, {"expected_device": "Link A"}])
+def test_mac_hold_blocks_both_public_entry_points_before_io(monkeypatch, selection):
     monkeypatch.setattr(safety, "OFFLINE_NOTICE", safety.NOTICE)
+    prepare = Mock(wraps=live._prepare)
+    monkeypatch.setattr(live, "_prepare", prepare)
     blocked = Mock(side_effect=AssertionError("unexpected I/O"))
     for name in ("Gate", "join", "Iperf"):
         monkeypatch.setattr(live, name, blocked)
-    options = dict(approved=True, cancel=threading.Event(), progress=blocked)
+    options = dict(approved=True, cancel=threading.Event(), progress=blocked, **selection)
     with pytest.raises(ValueError, match="Offline"):
         live.run_client(Settings(), LINK, HELPER, "a" * 64 + "." + "b" * 43, **options)
     with pytest.raises(ValueError, match="Offline"):
         live.run_peer(Settings(), LINK, HELPER, invite=blocked, **options)
+    assert [call.kwargs["expected_device"] for call in prepare.call_args_list] == [
+        selection.get("expected_device")
+    ] * 2
     blocked.assert_not_called()
 
 

@@ -1,0 +1,259 @@
+"""Offscreen walkthroughs. Every device, result and active operation is synthetic."""
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+import shiboken6
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog
+
+from flow import desktop, safety
+from flow.widgets import theme
+from tests.test_av_history import EXAMPLE, sample
+from tests.test_ui import offline_ui, wait_for
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLOW_HOME", str(tmp_path))
+    monkeypatch.setattr("socket.gethostname", lambda: "Test desk")
+    monkeypatch.setattr(safety, "OFFLINE_NOTICE", safety.NOTICE)
+    offline_ui(monkeypatch, safety.NOTICE)
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    w = desktop.Window()
+    w.show()
+    w.activateWindow()
+    wait_for(app, lambda: w.server.scan is None)
+    monkeypatch.setattr(w, "stock_engine", Mock(side_effect=AssertionError("Engine lookup")))
+    try:
+        yield w
+        w.stock_engine.assert_not_called()
+        assert w.engine is None and w.about.client.network is None
+    finally:
+        wait_for(app, lambda: not w.history.job)
+        w.close()
+        shiboken6.delete(w)
+
+
+def settle():
+    for _ in range(6):
+        QApplication.processEvents()
+
+
+def inside(w, control):
+    viewport = w.pages.currentWidget().viewport()
+    area = control.rect().translated(control.mapTo(viewport, QPoint()))
+    return control.isVisible() and viewport.rect().contains(area)
+
+
+def press(control, key=Qt.Key_Space, modifiers=Qt.NoModifier):
+    assert control.hasFocus(), control.accessibleName()
+    QTest.keyClick(control, key, modifiers)
+    settle()
+
+
+@pytest.mark.parametrize("light", [True, False])
+@pytest.mark.parametrize("size", [(800, 540), (1140, 810)])
+def test_keyboard_routes_and_compact_review(desk, light, size):
+    w = desk
+    w.resize(*size)
+    w.setStyleSheet(theme(light))
+    settle()
+    start = w.start
+    assert start.isVisible() and w.start_button.isChecked()
+    assert w.size().toTuple() == size
+    routes = [
+        (start.link, "Test a link", w.client.transport),
+        (start.host, "Host a test", w.server.transport),
+        (start.av, "Check an AV path", w.video.role),
+        (start.compare, "Compare results", w.history.tabs),
+    ]
+    for i, (tile, name, destination) in enumerate(routes):
+        assert tile.accessibleName() == name and inside(w, tile)
+        assert start.link.hasFocus() and inside(w, start.advanced)
+        for j in range(i):
+            press(routes[j][0], Qt.Key_Tab)
+        press(tile)
+        assert inside(w, destination) and destination.hasFocus()
+        assert not w.pages.currentWidget().horizontalScrollBar().maximum()
+        press(destination, Qt.Key_Home, Qt.AltModifier)
+    assert w.client.check is None and not w.client.job and not w.server.task and not w.video.job
+    assert not w.video.approve.isChecked() and not w.activity.isVisible()
+    start.advanced.setFocus()
+    press(start.advanced)
+    assert w.client.choices.isVisible() and w.client.is_native
+    assert w.client.advance.hasFocus()
+    w.client.choose_stock()
+    assert not w.client.is_native and w.client.advanced.isVisible()
+    w.show_start()
+    press(start.link)
+    assert not w.client.is_native and w.client.advanced.isVisible()
+    assert w.client.check is None
+    # Resize the already open advanced form, then review all three modes.
+    w.resize(800, 540)
+    settle()
+    assert not w.pages.currentWidget().horizontalScrollBar().maximum()
+    w.client.transport.setCurrentIndex(0)
+    w.client.host.setText("192.0.2.51")
+    for page in (w.client, w.server):
+        page.bind.setCurrentIndex(1)
+    w.resize(*size)
+    for route, summary, action in (
+        (start.link, w.client.estimate, w.client.demo),
+        (start.host, w.server.review, w.server.start),
+        (start.av, w.video.review, w.video.start),
+    ):
+        w.show_start()
+        route.click()
+        settle()
+        area = w.pages.currentWidget()
+        area.ensureWidgetVisible(action)
+        settle()
+        assert not area.horizontalScrollBar().maximum()
+        assert inside(w, summary) and inside(w, action)
+        assert summary.heightForWidth(summary.width()) <= summary.height()
+
+
+@pytest.mark.parametrize("light", [True, False])
+def test_keyboard_history_walkthroughs_and_no_traffic(desk, light, monkeypatch, tmp_path):
+    w, app = desk, QApplication.instance()
+    w.setStyleSheet(theme(light))
+    w.resize(800, 540)
+    h = w.history
+    press(w.start.link, Qt.Key_Tab)
+    press(w.start.host, Qt.Key_Tab)
+    press(w.start.av, Qt.Key_Tab)
+    press(w.start.compare)
+    wait_for(app, lambda: not h.job)
+    examples = Path(__file__).parents[1] / "docs/integration/examples"
+    for suffix in ("a", "b"):
+        path = examples / f"simulated-client-{suffix}.json"
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+        h.import_button.setFocus()
+        press(h.import_button)
+        wait_for(app, lambda: h.current and not h.job)
+    assert h.current["label"] == "SIMULATED AP-B"
+    h.table.setFocus()
+    press(h.table, Qt.Key_Down)
+    wait_for(app, lambda: not h.job)
+    h.pin.setFocus()
+    press(h.pin)
+    h.table.setFocus()
+    press(h.table, Qt.Key_Up)
+    wait_for(app, lambda: not h.job)
+    assert h.baseline["label"] == "SIMULATED AP-A" and h.current["label"] == "SIMULATED AP-B"
+    assert h.delta.isVisible()
+    assert "+10 Mbps" in h.delta.item(0, 3).text() and "port" in h.conditions.text()
+    h.replay.setFocus()
+    press(h.replay)
+    assert h.playback.isActive()
+    h.tabs.setFocus()
+    press(h.tabs, Qt.Key_Right)
+    assert not h.playback.isActive()
+    v = h.av
+    assert v.isVisible() and not h.runs.isVisible()
+    press(h.tabs, Qt.Key_Tab)
+    other = tmp_path / "second.json"
+    other.write_bytes(EXAMPLE.read_bytes())
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileNames", lambda *_: ([str(EXAMPLE), str(other)], "")
+    )
+    press(v.open)
+    assert "Identical" in v.summary.text() and inside(w, v.summary)
+    assert v.baseline.result["highest_clean_mbps"] == 600
+    assert (
+        v.current.result["recommended_mbps"] == 485
+        and v.current.result["headroom_percent"] == 30
+    )
+    assert v.details.hasFocus()
+    assert v.details.mapTo(w.pages.currentWidget().viewport(), QPoint()).y() < 180
+    press(v.details, Qt.Key_End, Qt.ControlModifier)
+    assert v.details.currentRow() == v.details.rowCount() - 1
+    assert not w.store.list_av()[1] and len(w.store.list_runs()) == 2
+    for size in ((1140, 810), (800, 540)):
+        w.resize(*size)
+        settle()
+        assert not w.pages.currentWidget().horizontalScrollBar().maximum()
+        assert not v.details.horizontalScrollBar().maximum()
+        assert inside(w, v.details) and inside(w, v.summary)
+        assert v.details.rowHeight(v.details.currentRow()) >= v.details.sizeHintForRow(
+            v.details.currentRow()
+        )
+    w.video_button.click()
+    w.video.finish(sample("ceiling"))
+    assert not w.store.list_av()[1]
+    w.video.keep.setFocus()
+    press(w.video.keep)
+    assert w.store.list_av()[1] == 1
+    w.history_button.click()
+    assert (
+        v.current.result["ceiling_reached_cleanly"]
+        and v.current.result["highest_clean_mbps"] == 735
+    )
+    assert "withheld" in v.summary.text() and "ceilings" in v.summary.text()
+    assert h.baseline["label"] == "SIMULATED AP-A" and len(w.store.list_runs()) == 2
+    assert w.client.check is None and w.video.job is w.client.job is w.server.task is None
+    assert not w.video.approve.isChecked() and not w.video.token.text()
+
+
+@pytest.mark.parametrize("kind", ["link", "host", "av"])
+def test_navigation_keeps_stop_in_view_until_teardown(desk, kind):
+    w = desk
+    w.resize(800, 540)
+    page = dict(link=w.client, host=w.server, av=w.video)[kind]
+    # Leave the original Stop slots in place. No workers are launched.
+    if kind == "link":
+        page.testing = True
+    elif kind == "host":
+        page.task = object()
+    else:
+        page.starting = True
+    page.stop.setEnabled(True)
+    try:
+        w.history_button.click()
+        settle()
+        stop = getattr(w.activity, kind)
+        assert stop.isVisible() and stop.isEnabled()
+        assert w.rect().contains(stop.mapTo(w, stop.rect().bottomRight()))
+        w.show_start()
+        stop.setFocus()
+        press(stop)
+        assert page.cancel.is_set()
+        w.settings_button.click()
+        assert stop.isVisible() and "Stopping" in stop.text() and not stop.isEnabled()
+    finally:
+        w.client.testing = w.video.starting = False
+        w.server.task = None
+    w.show_start()
+    assert not w.activity.isVisible()
+
+
+def test_navigation_keeps_path_work_visible(desk):
+    thread = SimpleNamespace(is_alive=lambda: True)
+    desk.client.check = SimpleNamespace(thread=thread)
+    desk.server_button.click()
+    assert desk.activity.path.isVisible()
+    desk.activity.path.click()
+    assert desk.client.isVisible()
+    desk.client.check = None
+    desk.show_start()
+    assert not desk.activity.isVisible()
+
+
+def test_editing_engine_revokes_pending_av_approval(desk, monkeypatch):
+    # Fake the role only. All live controls and checks remain held.
+    monkeypatch.setattr(desk.video.role, "currentData", lambda: "client")
+    desk.video.approve.setChecked(True)
+    desk.file.setText("different engine")
+    assert not desk.video.approve.isChecked()
+    desk.video.approve.setChecked(True)
+    desk.load_engine(save=True)
+    assert not desk.video.approve.isChecked()

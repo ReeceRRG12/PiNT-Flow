@@ -1,8 +1,21 @@
-# PiNT Flow 0.6.9
+# PiNT Flow 0.7.0
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
 [Desktop and Linux packages](https://github.com/ReeceRRG12/PiNT-Flow/releases) · [Headless setup](docs/headless.md) · [Test evidence and limits](docs/readiness.md)
+
+## Start on site
+
+| Choose | What opens |
+| --- | --- |
+| **Test a link** | Client setup. Enter the other computer's address and choose the local adapter. |
+| **Host a test** | Server setup. Choose the address to share, listening time and limits. |
+| **Check an AV path** | AV video path. Review the two locations, UDP load and approval, or try an offline simulation. |
+| **Compare results** | History. Choose **Runs** or **AV results** and set a baseline. |
+
+Use **Tab** and **Space** to choose a task. **Alt+Home** returns to Start. The sidebar keeps Controller, Interfaces, Settings and the individual tools available. **Advanced** opens the current client options. Choose **Limited test** or **iPerf3 settings** explicitly to change mode. Opening a page preserves the chosen engine and starts no test. Stop controls stay visible above the page while a test runs.
+
+Read the review beside Start before proceeding. Check the adapter and address, other endpoint, traffic direction, engine, load and duration. The host learns the other address when a client connects. Its listening lifetime is separate from any per-test limit. A server rate threshold stops excessive traffic without pacing the sender. **Automatic route** is selected at start. An explicit **Check path** gives a preview only.
 
 | | PiNT Flow TCP/1 | iPerf3 compatibility |
 | --- | --- | --- |
@@ -30,7 +43,7 @@ Choose **Open Downloads**, finish any tests and quit Flow before installing. Flo
 
 Use matching builds of Flow and the client with **LAN speed test**. The older **IP test** build supports limited transfers only. Use a trusted LAN. A full-speed test can briefly slow other traffic.
 
-1. In Flow, open **Server → LAN speed test**. Select the interface by its LAN IPv4 address and choose **Start server**.
+1. In Flow, choose **Host a test → LAN speed test**. Select the interface by its LAN IPv4 address and choose **Start server**.
 2. In Desktop, open **Speed & AV → PiNT Flow → Speed test**. In Beacon, open **Lab → Test a PiNT Flow server**. Enter the server IPv4 address, select the local interface and choose **Start speed test**. Flow's own **Client** tab works too. If you connect an adapter or change its address while Flow is open, choose **Refresh** on that tab to update the source list. If the address moves to another adapter, select the new adapter explicitly before starting.
 3. Check the measured upload and download in Mbps. Each direction runs for 10 seconds. **Stop** ends the test early.
 
@@ -54,7 +67,7 @@ In **Client**, choose **Run simulation**. The example runs both ends in memory a
 
 Open **AV video path**, leave **Simulation** selected and load **Loss from 700 Mbps** to see a stepped search. Or choose **Quick profile check** and select a DM-NVX-363 setting or custom bitrate. Set the UDP ceiling and choose which end runs the client. **Reverse only** checks decoder to encoder separately.
 
-Review the projected load, direction and duration. Confirm an isolated network or maintenance window, then choose **Start simulation**. **Stop** interrupts the replay. Copy the report or save its JSON. The simulator runs in memory without a listener, iPerf3 process or History entry. It cannot measure a real network.
+Review the projected load, direction and duration. Confirm an isolated network or maintenance window, then choose **Start simulation**. **Stop** interrupts the replay. Copy the report, save its JSON or choose **Keep in History** to retain a labelled simulation locally. The simulator runs in memory without a listener or iPerf3 process. It cannot measure a real network.
 
 With the base dependencies, run `python -m flow.av edge` for the same example without a GUI. In the [simulated commissioning report](flow/av/v1/examples/commissioning.txt), 700 Mbps loses packets, 600 Mbps stays clean for 30 seconds, and the working budget is 485 Mbps after allowances. See the [v1 kit](flow/av/v1/README.md) for the model sources, pass criteria, peer requirements and portable data.
 
@@ -62,11 +75,11 @@ With the base dependencies, run `python -m flow.av edge` for the same example wi
 
 **Live beta.** Checks use offline fixtures and a 10 Mbps virtual link on a GitHub-hosted Linux runner. Physical AV paths still need field verification. Use two computers running compatible AV supervisors on an isolated network or in an authorised maintenance window. A regular iPerf3 server cannot supervise this test. Finish other tests and stop the Server listener in this Flow window before starting a live AV run. Flow keeps Client, Server and local managed measurements on hold until the AV run finishes. Restrict both ports to the approved pair. The invitation protects the control session. The separate iPerf3 listener accepts ordinary iPerf3 connections.
 
-1. Choose **Live peer** on one computer and **Live client** on the other. Enter the local and expected remote IPv4 addresses on each. The default ports are TCP 5212 for control and TCP plus UDP 5201 for iPerf3. Use one unambiguous route at each end.
+1. Choose **Live peer** on one computer and **Live client** on the other. On each, select **Local adapter and IPv4** and enter **Expected remote IPv4**. Use **Refresh** if an address changes. Select the new adapter explicitly if an address moves. The default ports are TCP 5212 for control and TCP plus UDP 5201 for iPerf3. Use one unambiguous route at each end.
 2. Set **This computer** to its actual location on each machine. Choose the same profile, test, ceiling and direction on both. Forward always sends from the encoder location to the decoder location. The client can sit at either end. **Reverse only** starts a separate diagnostic and cannot recommend a forward setting.
 3. Check the address arrow, load and duration on **both** computers. Confirm the isolation or maintenance window on the peer and choose **Start live peer**. Pass the private invitation to the client operator within two minutes. On the client paste it, review the plan, confirm the window and choose **Start live test**. Each approval covers just this sequence, including its displayed rechecks. A mismatch ends the session before load.
 4. Either operator can press **Stop**. The receiving computer checks every second. Two consecutive seconds of at least 1% loss or no delivery stop the run. Missing feedback, a broken control channel or a changed address also end the test. There is no automatic reconnect.
-5. Compare the highest clean 30-second request with the recommended working bitrate. A clean ceiling leaves the path limit unknown. Copy the report or save JSON privately, as both include endpoint addresses. AV results stay separate from History.
+5. Compare the highest clean 30-second request with the recommended working bitrate. A clean ceiling leaves the path limit unknown. **Keep in History** saves a local copy under **AV results**. Copy the report or save JSON privately, as both include endpoint addresses. Each finished result needs an explicit save.
 
 A unicast measurement cannot certify multicast forwarding, switch queues, codec performance, picture quality or resolution. Check the actual AV system separately. See [supervision and scoring](flow/av/v1/README.md#peers) for limits, engine requirements and the Desktop and Beacon contract.
 
@@ -91,6 +104,8 @@ On macOS, **Automatic route** also requires `-B` and `--bind-dev` for non-loopba
 An iPerf3 server on Windows can take only one UDP stream at a time. Use one parallel stream and test one direction at a time, or run the server on macOS or Linux. TCP tests are not affected.
 
 ## History and source builds
+
+In **Compare results → AV results**, open one or two AV v1 JSON files. The first of a pair becomes the baseline. Choose **Set baseline** on the other file to swap sides. Flow explains differences before showing changes. **Keep** retains the selected file. See the [offline walkthrough and comparison rules](docs/profiles.md#compare-results-offline).
 
 Existing records stay in the local archive under `~/.network-measurements` or the directory selected by `FLOW_HOME`. Back up the archive before removing an installation. Choose the original engine in Client before reusing settings. Start a fresh server for each native test. Files cannot start a test.
 

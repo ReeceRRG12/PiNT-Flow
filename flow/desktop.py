@@ -5,7 +5,7 @@ import socket
 import sys
 
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, Qt, QTimer
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -37,6 +37,7 @@ from .native import NAME as NATIVE_NAME
 from .network import interfaces
 from .safety import OFFLINE_NOTICE
 from .server_ui import ServerPage
+from .start_ui import Activity, Start
 from .storage import Store, home
 from .update_ui import AboutPage
 from .widgets import Task, button, label, mark, panel, row, spin, theme
@@ -85,22 +86,22 @@ class Window(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         side = QFrame()
-        side.setFixedWidth(202)
+        side.setFixedWidth(188)
         side.setObjectName("side")
         self.nav = nav = QVBoxLayout(side)
-        nav.setContentsMargins(14, 24, 14, 18)
-        nav.setSpacing(6)
+        nav.setContentsMargins(12, 16, 12, 12)
+        nav.setSpacing(4)
         icon = label()
         icon.setPixmap(mark(44))
         nav.addLayout(row(icon, label(NAME, "brand"), None))
-        nav.addSpacing(24)
+        nav.addSpacing(12)
         nav.addWidget(label("WORKSPACE", "eyebrow"))
         nav.addSpacing(4)
         outer.addWidget(side)
         body = QVBoxLayout()
-        body.setContentsMargins(26, 22, 26, 12)
-        body.setSpacing(16)
-        self.title = label("Client", "heading")
+        body.setContentsMargins(20, 16, 20, 10)
+        body.setSpacing(12)
+        self.title = label("Start", "heading")
         self.health = label("Offline" if OFFLINE_NOTICE else "iPerf3 optional", "muted")
         self.health.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         body.addLayout(row(self.title, None, self.health))
@@ -110,16 +111,19 @@ class Window(QMainWindow):
         outer.addLayout(body, 1)
         self.client = Client(self)
         self.server = ServerPage(self)
-        self.add("Client", self.client)
-        self.add("Server", self.server)
+        self.client_button = self.add("Client", self.client)
+        self.server_button = self.add("Server", self.server)
         self.controller = ControllerPage(self)
-        self.add("Controller", self.controller)
+        self.controller_button = self.add("Controller", self.controller)
         self.history = History(self)
-        self.history_button = self.add("History", self.history)
+        history_page = scroll_page(self.history)
+        self.history.av.watch_viewport(history_page.viewport())
+        self.history_button = self.add("History", history_page, scroll=False)
+        self.history.av.review_requested.connect(self.reveal_comparison, Qt.QueuedConnection)
         self.video = VideoPath(self)
         video_page = scroll_page(self.video)
         self.video.reveal.connect(video_page.ensureWidgetVisible, Qt.QueuedConnection)
-        self.add("AV video path", video_page, scroll=False)
+        self.video_button = self.add("AV video path", video_page, scroll=False)
         nav.addStretch()
         nav.addWidget(label("SYSTEM", "eyebrow"))
         self.add("Interfaces", self.adapters())
@@ -129,7 +133,16 @@ class Window(QMainWindow):
         self.about_page = scroll_page(self.about)
         self.settings_tabs.addTab(self.about_page, "About")
         self.settings_button = self.add("Settings", self.settings_tabs, scroll=False)
-        self.group.button(0).setChecked(True)
+        self.start = Start(self)
+        self.start_button = self.add("Start", self.start)
+        nav.insertWidget(nav.indexOf(self.client_button), self.start_button)
+        self.activity = Activity(self)
+        body.insertWidget(body.indexOf(self.pages), self.activity)
+        self.start_button.click()
+        self.start.link.setFocus()
+        self.home_key = QShortcut(QKeySequence("Alt+Home"), self)
+        self.home_key.activated.connect(self.show_start)
+        self.start_button.setToolTip("Start (Alt+Home)")
         self.update_notice = button("", self.show_update)
         self.update_notice.hide()
         self.statusBar().addPermanentWidget(self.update_notice)
@@ -153,9 +166,25 @@ class Window(QMainWindow):
         self.settings_tabs.setCurrentWidget(self.about_page)
         self.about_page.verticalScrollBar().setValue(0)
 
+    def show_start(self):
+        self.start_button.click()
+        self.start.link.setFocus()
+
+    def reveal_comparison(self):
+        av = self.history.av
+        if av.details.hasFocus() and av.isVisible():
+            # A table's input cursor may cover just one cell on a compact screen.
+            # Reveal the assessment before its figures, even after a two-file open.
+            anchor = av.baseline_name if av.baseline else av.summary
+            bar = self.pages.currentWidget().verticalScrollBar()
+            bar.setValue(av.y() + anchor.y())
+
     def navigate(self, i):
         self.pages.setCurrentIndex(i)
         self.title.setText(self.group.button(i).text())
+        self.activity.sync()
+        if self.group.button(i) is not self.history_button:
+            self.history.playback.stop()
 
         if self.group.button(i) is self.history_button:
             self.history.refresh()
@@ -195,7 +224,7 @@ class Window(QMainWindow):
                     else "iPerf3"
                 )
                 raise ValueError(f"Select {name} in Client before reusing these settings.")
-            self.group.button(0).click()
+            self.client_button.click()
             device = r.get("path", {}).get("interface") if p.bind else None
             self.client.load(p, r.get("profile"), device=device)
             if not use_native:
@@ -256,6 +285,7 @@ class Window(QMainWindow):
         )
         self.file = QLineEdit(path or self.config.value("engine", ""))
         self.file.setAccessibleName("Custom iPerf3 executable")
+        self.file.textChanged.connect(self._revoke_av)
 
         def browse():
             f, _ = QFileDialog.getOpenFileName(self, "Choose trusted local iPerf3")
@@ -350,6 +380,10 @@ class Window(QMainWindow):
         self.settings_box = layout
         return w
 
+    def _revoke_av(self):
+        if self.video.role.currentData() != "simulation" and not self.video.testing:
+            self.video.approve.setChecked(False)
+
     def stock_engine(self):
         if OFFLINE_NOTICE:
             return None
@@ -381,6 +415,8 @@ class Window(QMainWindow):
         return engine
 
     def load_engine(self, save=False):
+        if save:
+            self._revoke_av()
         if OFFLINE_NOTICE:
             self.notice(OFFLINE_NOTICE)
             return

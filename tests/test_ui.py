@@ -1542,7 +1542,11 @@ def test_every_page_fits_the_smallest_window(font, window, real_fonts):
         texts = [x for x in window.findChildren(QLabel) if x.isVisible() and x.wordWrap()]
         show(page)
         for text in texts:
-            words = [] if "Local archive" in text.text() else text.text().split()
+            words = (
+                []
+                if "Local archive" in text.text()
+                else text.text().replace("\u200b", " ").split()
+            )
             longest = max(map(text.fontMetrics().horizontalAdvance, words), default=0)
             if longest > text.width() or text.heightForWidth(text.width()) > text.height():
                 cut.append(f"{page}: {text.text()}")

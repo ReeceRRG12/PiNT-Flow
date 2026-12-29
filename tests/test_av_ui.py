@@ -12,11 +12,14 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 import shiboken6
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from flow import av, av_ui
 from flow.av import live
 from flow.av_ui import VideoPath
+from flow.widgets import theme
 
 
 @pytest.fixture
@@ -135,6 +138,8 @@ def fake_link(monkeypatch):
     monkeypatch.setattr(
         av_ui, "safety", SimpleNamespace(OFFLINE_NOTICE="", require_live=Mock())
     )
+    monkeypatch.setattr(av_ui, "native_path", Mock(return_value={"mtu": 1500}))
+    monkeypatch.setattr(av_ui, "socket", SimpleNamespace(gethostname=lambda: "AV desk"))
     return api
 
 
@@ -142,13 +147,13 @@ def configure(page, role):
     page.owner = SimpleNamespace(
         stock_engine=Mock(return_value=object()),
         closing=False,
-        client=SimpleNamespace(testing=False),
+        client=SimpleNamespace(testing=False, sources={("Link A", "192.0.2.1"): "Ethernet"}),
         server=SimpleNamespace(task=None),
         controller=SimpleNamespace(endpoint=None),
     )
     assert page.role.currentData() == "simulation"
     page.role.setCurrentIndex(page.role.findData(role))
-    page.local_ip.setText("192.0.2.1")
+    page.local_ip.setCurrentIndex(page.local_ip.findData("192.0.2.1"))
     page.peer_ip.setText("192.0.2.2")
     page.begin()
     assert not page.job and not page.owner.stock_engine.called
@@ -209,6 +214,7 @@ def test_live_client_preview_approval_and_report(fake_link, page, tmp_path, monk
     args, options = fake_link.run_client.call_args
     assert args == (page.settings(), link, page.owner.stock_engine.return_value, TOKEN)
     assert options["approved"] is True and options["cancel"] is page.cancel
+    assert options["expected_device"] == "Link A"
     assert not page.token.text() and not page.approve.isEnabled()
     assert "Live" in page.heading.text() and "both IP addresses" in page.delivery.text()
     assert page.text.toPlainText() == av.report(page.result)
@@ -252,8 +258,8 @@ def test_live_peer_stop_clears_invitation(fake_link, page, monkeypatch, changed)
     monkeypatch.setattr(av_ui, "QApplication", SimpleNamespace(clipboard=lambda: clipboard))
     configure(page, "peer")
 
-    def peer(settings, link, engine, *, approved, cancel, progress, invite):
-        assert approved
+    def peer(settings, link, engine, *, approved, cancel, progress, invite, expected_device):
+        assert approved and expected_device == "Link A"
         invite(TOKEN)
         cancel.wait(2)
         invite(TOKEN)  # A late event cannot restore the cancelled invitation.
@@ -343,3 +349,96 @@ def test_live_av_stays_busy_until_stop_completes(fake_link, page):
         release.set()
         wait_for(lambda: page.job is None)
     assert not page.testing
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize(
+    "local,reverse,action",
+    [
+        ("encoder", False, "Sends from encoder to decoder"),
+        ("decoder", False, "Receives at decoder from encoder"),
+        ("encoder", True, "Receives at encoder from decoder"),
+        ("decoder", True, "Sends from decoder to encoder"),
+    ],
+)
+def test_av_review_describes_this_end(fake_link, page, role, local, reverse, action):
+    configure(page, role)
+    page.local.setCurrentIndex(page.local.findData(local))
+    page.reverse.setChecked(reverse)
+    if role == "client":
+        page.token.setText(TOKEN)
+    remote = "peer" if role == "client" else "client"
+    assert f"This computer ({role}) · AV desk · Link A · 192.0.2.1" in page.review.text()
+    assert f"{action} ({remote}) · 192.0.2.2" in page.review.text()
+    for detail in ("iPerf3", "500 Mbps", "940 Mbps ceiling", "30 s confirmation"):
+        assert detail in page.preview.text()
+    assert TOKEN not in page.review.text() + page.preview.text() + page.route.text()
+    assert page.approve.isEnabled() and not page.start.isEnabled()
+    page.approve.click()
+    page.reverse.click()
+    assert not page.start.isEnabled()
+    page.owner.stock_engine.assert_not_called()
+    fake_link.run_client.assert_not_called()
+    fake_link.run_peer.assert_not_called()
+
+
+def test_av_refresh_never_follows_a_moved_address(fake_link, page, monkeypatch):
+    configure(page, "peer")
+    monkeypatch.setattr(av_ui, "local_sources", lambda: {("Link B", "192.0.2.1"): "Wi-Fi"})
+    page.approve.click()
+    page.refresh_button.click()
+    wait_for(lambda: page.scan is None)
+    assert not page.approve.isChecked() and not page.approve.isEnabled()
+    assert page.local_ip.missing and "Select an active adapter" in page.route.text()
+    page.local_ip.setCurrentIndex(page.local_ip.findData("192.0.2.1"))
+    assert page.approve.isEnabled() and not page.start.isEnabled()
+    assert "Link B" in page.review.text()
+    av_ui.native_path.assert_called_with(
+        "192.0.2.2", 5201, "192.0.2.1", expected_device="Link B"
+    )
+    page.approve.click()
+    av_ui.native_path.return_value = {"mtu": 1200}
+    page.start.click()
+    assert not page.approve.isChecked() and not page.approve.isEnabled()
+    assert "MTU of at least 1228" in page.route.text()
+    page.owner.stock_engine.assert_not_called()
+    fake_link.run_peer.assert_not_called()
+
+
+def test_av_rechecks_adapter_after_engine_check(fake_link, page):
+    configure(page, "client")
+    page.token.setText(TOKEN)
+
+    def moved():
+        av_ui.native_path.side_effect = ValueError(
+            "Address moved. Refresh and select it again."
+        )
+        return object()
+
+    page.owner.stock_engine.side_effect = moved
+    page.approve.click()
+    page.start.click()
+    wait_for(lambda: page.job is None)
+    assert not page.approve.isChecked() and not page.token.text()
+    assert "Address moved" in page.route.text() and "Refresh" in page.route.text()
+    fake_link.run_client.assert_not_called()
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_keep_av_is_explicit_and_preserves_evidence_on_failure(page, light):
+    page.setStyleSheet(theme(light))
+    page.owner = SimpleNamespace(history=Mock())
+    result = av.simulate(page.settings(), approved=True)
+    page.finish(result)
+    keep = page.owner.history.keep_av
+    keep.assert_not_called()
+    keep.side_effect = ValueError("Archive full.")
+    page.keep.setFocus()
+    QTest.keyClick(page.keep, Qt.Key_Space)
+    keep.assert_called_once_with(result)
+    assert "Archive full" in page.saved.text() and page.keep.isEnabled()
+    assert page.result == result and page.save.isEnabled()
+    keep.side_effect = None
+    QTest.keyClick(page.keep, Qt.Key_Space)
+    assert "Simulated" in page.saved.text() and not page.keep.isEnabled()
+    assert keep.call_count == 2 and not page.approve.isChecked()

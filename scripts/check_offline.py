@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
     "aggregate": "*",
     "av": "*",
+    "av_archive": "*",
+    "av_history": "*",
     "av_live": "*",
     "av_ui": "*",
     "comparison": "spread_and_deltas missing_zero_and_unmatched_roles incompatible real_windows_and_provenance native_window_includes_draining_the_link roam_is_a_changed_condition an_unknown_adapter_type_is_not_a_change "
@@ -39,7 +41,15 @@ SUITES = {
     "windows_package": "*",
 }
 if find_spec("PySide6") is not None:
+    SUITES["comparison"] += " history_offline_inspect_compare_replay_and_export"
+    SUITES["start_screen"] = "*"
+    SUITES["av_history_ui"] = "*"
+    SUITES["speed_review"] = "*"
     SUITES["ui"] = (
+        "every_page_fits_the_smallest_window scrolling_moves_the_page_and_never_a_setting "
+        "history_arrow_keys_open_each_run_in_turn history_gives_the_focus_back "
+        "native_ip_and_history_with_inert_peer client_refresh_finds_new_adapters_and_keeps_the_chosen_source "
+        "refresh_never_follows_an_address_to_a_different_adapter path_check_always_ends "
         "live_av_blocks_client_and_server failed_join_shows_its_reason "
         "mac_path_check_blocks_start_before_helper_or_connection "
         "mac_automatic_preview_never_copies_an_unbound_ipv4_command"

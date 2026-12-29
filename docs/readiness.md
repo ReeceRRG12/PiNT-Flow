@@ -1,6 +1,6 @@
 # PiNT Flow readiness
 
-## 0.6.9 measurement modes
+## 0.7.0 measurement modes
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 
@@ -8,6 +8,7 @@ PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine 
 | --- | --- | --- |
 | Native doctor | Reports the local engine, default port and whether the process permits live operation | Server state, permissions and reachability |
 | In-memory simulation | Exercises TLS, endpoint and limit checks, pacing, receiver totals and portable evidence without real sockets | Operating system socket behaviour and network performance |
+| Start and History | Offscreen Qt tests exercise keyboard routes, review panels, visible cancellation, ordinary runs and AV v1 files in both themes. Temporary archives cover failed imports, quotas and preservation of original bytes. | Native window management, screen readers, file pickers and physical inputs need separate checks. Imported claims cannot prove live provenance. |
 | [AV video path](../flow/av/v1/README.md) | Offline checks cover both placements, reverse, approval, sequencing, receiver telemetry and termination. The [hosted Linux check](../scripts/check_av_hosted.py) uses the pinned engine at 10 Mbps across two isolated namespaces and compares both trial records | Live beta. High rates, physical paths, device behaviour, stop latency under congestion and AV pairing on Windows and macOS still need verification |
 | Guarded offline suite | Exercises selected Python paths under an audit hook that blocks socket, resolver and child process attempts | Native extensions, packaged app behaviour and physical interfaces |
 | [mDNS discovery](integration/README.md#mdns-discovery) | In-memory checks decode announcements and withdrawals for the selected IPv4 address, custom port and test limits | LAN multicast, OS permissions, other mDNS responders and discovery in client apps |

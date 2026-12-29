@@ -121,19 +121,24 @@ def _paired(settings, link, channel, owner, peer, cancel, progress):
     )
 
 
-def _prepare(settings, link, engine, peer, approved, cancel):
+def _prepare(settings, link, engine, peer, approved, cancel, *, expected_device=None):
     if approved is not True or cancel.is_set():
         raise ValueError("Confirm an isolated network or a maintenance window for this test.")
     require_live()
     link.validate()
     plan = _client_settings(settings, peer)
-    return plan, Iperf(plan, link, engine, peer)
+    # Adapter approval is local to each operator. It never enters the shared Link.
+    return plan, Iperf(plan, link, engine, peer, expected_device=expected_device)
 
 
-def run_client(settings, link, engine, invitation, *, approved, cancel, progress):
+def run_client(
+    settings, link, engine, invitation, *, approved, cancel, progress, expected_device=None
+):
     if not valid_invitation(invitation):
         raise ValueError("Enter the complete private AV invitation.")
-    plan, owner = _prepare(settings, link, engine, False, approved, cancel)
+    plan, owner = _prepare(
+        settings, link, engine, False, approved, cancel, expected_device=expected_device
+    )
     progress("Joining the approved AV peer…")
     channel = join(
         link.peer_ip, link.control_port, invitation, source=link.local_ip, cancel=cancel
@@ -144,8 +149,12 @@ def run_client(settings, link, engine, invitation, *, approved, cancel, progress
         channel.close()
 
 
-def run_peer(settings, link, engine, *, approved, cancel, progress, invite):
-    plan, owner = _prepare(settings, link, engine, True, approved, cancel)
+def run_peer(
+    settings, link, engine, *, approved, cancel, progress, invite, expected_device=None
+):
+    plan, owner = _prepare(
+        settings, link, engine, True, approved, cancel, expected_device=expected_device
+    )
     if cancel.is_set():
         raise ValueError("AV pairing cancelled.")
     incoming = queue.Queue(maxsize=1)

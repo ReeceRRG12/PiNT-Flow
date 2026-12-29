@@ -13,12 +13,14 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from .av_history_ui import AVHistory
 from .chart import Timeline
 from .comparison import compare, summarise
 from .model import Plan
@@ -40,6 +42,7 @@ def _table(headings, height):
     table.setHorizontalHeaderLabels(headings)
     table.setSelectionBehavior(QAbstractItemView.SelectRows)
     table.setSelectionMode(QAbstractItemView.SingleSelection)
+    table.setTabKeyNavigation(False)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
     table.verticalHeader().hide()
@@ -187,7 +190,16 @@ class History(QWidget):
         self.playback = QTimer(self)
         self.playback.setInterval(200)
         self.playback.timeout.connect(self._tick)
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.tabs = QTabBar()
+        self.tabs.setAccessibleName("History type")
+        self.tabs.addTab("Runs")
+        self.tabs.addTab("AV results")
+        outer.addWidget(self.tabs)
+        self.runs = QWidget()
+        outer.addWidget(self.runs)
+        layout = QVBoxLayout(self.runs)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
         self.search = QLineEdit()
@@ -271,6 +283,26 @@ class History(QWidget):
         layout.addWidget(self.card)
         self.card.hide()
         layout.addStretch()
+        self.av = AVHistory(self.store, _table)
+        outer.addWidget(self.av)
+        self.av.hide()
+        self.tabs.currentChanged.connect(self._switch)
+
+    def _switch(self, index):
+        self.playback.stop()
+        self.debounce.stop()
+        self.runs.setVisible(not index)
+        self.av.setVisible(bool(index))
+        if index:
+            self.av.refresh(self.av.page, self.av.current.key if self.av.current else None)
+        else:
+            self.catch_up()
+
+    def keep_av(self, result):
+        data = json.dumps(result, allow_nan=False, ensure_ascii=False, indent=2).encode()
+        key = self.store.save_av(data)
+        self.tabs.setCurrentIndex(1)
+        self.av.refresh(select=key)
 
     def _work(self, fn, done):
         if self.job:
@@ -309,7 +341,10 @@ class History(QWidget):
         self.job = Task(self).start(lambda _: fn(), finish, lambda error: finish(error, True))
 
     def refresh(self):
-        self._load()
+        if self.tabs.currentIndex():
+            self.av.refresh(self.av.page, self.av.current.key if self.av.current else None)
+        else:
+            self._load()
 
     def catch_up(self):
         """Add new results without closing the one that is open."""

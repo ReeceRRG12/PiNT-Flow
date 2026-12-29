@@ -1,5 +1,6 @@
 """Explicit one-session PiNT Flow or standard iPerf3 listeners."""
 
+import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address
@@ -22,7 +23,7 @@ from .engine import command
 from .network import interfaces
 from .safety import OFFLINE_NOTICE
 from .server import Server
-from .widgets import InterfaceCombo, button, combo, label, panel, spin
+from .widgets import InterfaceCombo, button, combo, label, panel, spin, wrap_names
 
 
 def _label(text="", kind="muted"):
@@ -44,6 +45,7 @@ class ServerPage(QWidget):
     def __init__(self, window):
         super().__init__()
         self.owner = window
+        self.computer = socket.gethostname()
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.task = self.scan = self.server = self.ending = None
         self.cancel = Event()
@@ -75,7 +77,6 @@ class ServerPage(QWidget):
         self.transport = combo(["LAN speed test", "Limited test", "iPerf3"])
         self.transport.setAccessibleName("Server test")
         self._was_native = False
-        setup.addWidget(self.transport)
         self.bind = InterfaceCombo()
         self.bind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.port = spin(1, 65535, native.PORT)
@@ -83,12 +84,18 @@ class ServerPage(QWidget):
         self.lifetime = spin(1, native.MAX_LIFETIME, native.DEFAULT_LIFETIME, " s")
         setup.addLayout(
             _fields(
-                ("Bind address", self.bind, 4),
-                ("Port", self.port, 1),
+                ("Server test", self.transport, 3),
                 ("Listen for", self.mode, 2),
                 ("Lifetime", self.lifetime, 1),
             )
         )
+        setup.addLayout(_fields(("Bind address", self.bind, 4), ("Port", self.port, 1)))
+        QWidget.setTabOrder(self.transport, self.mode)
+        QWidget.setTabOrder(self.mode, self.lifetime)
+        QWidget.setTabOrder(self.lifetime, self.bind)
+        QWidget.setTabOrder(self.bind, self.port)
+        self.exposure = _label()
+        setup.addWidget(self.exposure)
         row = QHBoxLayout()
         self.advanced = QCheckBox("Server limits")
         self.advertise = QCheckBox("Advertise via mDNS")
@@ -133,8 +140,10 @@ class ServerPage(QWidget):
         limits.setContentsMargins(0, 0, 0, 0)
         self.native_limits.setLayout(limits)
         setup.addWidget(self.native_limits)
-        self.exposure = _label()
-        setup.addWidget(self.exposure)
+        setup.addWidget(_label("Host review", "eyebrow"))
+        self.review = _label("", "")
+        self.review.setAccessibleName("Host review")
+        setup.addWidget(self.review)
         self.start = button("Start server", self._start, "primary")
         self.start.setEnabled(not OFFLINE_NOTICE)
         if OFFLINE_NOTICE:
@@ -164,6 +173,10 @@ class ServerPage(QWidget):
         self.mode.currentIndexChanged.connect(self._preview)
         self.port.valueChanged.connect(self._preview)
         self.lifetime.valueChanged.connect(self._preview)
+        for box in (self.duration, self.rate, self.native_duration, self.native_rate):
+            box.valueChanged.connect(self._preview)
+        self.advanced.toggled.connect(self._preview)
+        self.advertise.toggled.connect(self._preview)
         self.transport.currentIndexChanged.connect(self._switch)
         self._switch()
         self.timer = QTimer(self)
@@ -273,9 +286,51 @@ class ServerPage(QWidget):
         self.bind.blockSignals(False)
         self._preview()
 
+    def _host_review(self, client=None):
+        if self.speed_test:
+            test = (
+                f"{native.NAME} · receive the upload, then send the download\n"
+                "Full speed · no rate limit · 10 s each way · 20 s total planned"
+            )
+        elif self.is_native:
+            rate = f"{self.native_rate.value():.6f}".rstrip("0").rstrip(".")
+            test = (
+                f"{native.NAME} · client chooses upload, download or both in turn\n"
+                f"Receive uploads and send downloads · up to {rate} Mbps"
+                f" · maximum {self.native_duration.value()} s per direction"
+            )
+        else:
+            duration = self.duration.value() if self.advanced.isChecked() else 0
+            rate = self.rate.value() if self.advanced.isChecked() else 0
+            timing = (
+                f"{duration} s maximum including warm-up"
+                if duration
+                else "No per-test time limit"
+            )
+            threshold = f"Abort above {rate} Mbps" if rate else "No rate threshold"
+            test = (
+                "iPerf3 · client chooses protocol, load and direction\n"
+                "Receive uploads, send downloads or both together\n"
+                f"{timing} · {threshold} · no traffic shaping"
+            )
+        expiry = (
+            "until stopped"
+            if self.mode.currentData() == "persistent"
+            else f"up to {self.lifetime.value()} s"
+        )
+        listener = f"{self.mode.currentText()} · listen on port {self.port.value()} · {expiry}"
+        if self.is_native:
+            listener += " · mDNS on" if self.advertise.isChecked() else " · mDNS off"
+        return wrap_names(
+            f"This computer (server) · {self.computer} · {self.bind.currentText()}\n"
+            f"Other end (client) · {client or 'unknown until connection'}\n{test}\n{listener}"
+        )
+
     def _preview(self):
         persistent = self.mode.currentData() == "persistent"
         self.lifetime.setEnabled(not persistent)
+        self.bind.setToolTip(self.bind.currentText())
+        self.review.setText(self._host_review())
         reserved = self.is_native and self.port.value() == 5201
         self.start.setEnabled(not OFFLINE_NOTICE and not reserved)
         if reserved:
@@ -447,6 +502,7 @@ class ServerPage(QWidget):
         self.elapsed.setText(f"Elapsed  {minutes:02d}:{seconds:02d}")
         client = status.get("client") if active else None
         self.client.setText(f"Current client   {client}" if client else "No client connected")
+        self.review.setText(self._host_review(client))
         error = status.get("error") or str(self.task.exception() or "")
         if active:
             if not self.is_native:

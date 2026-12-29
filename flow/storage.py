@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .model import Plan, revision
+from .model import Plan, revision, utc
 
 
 def home():
@@ -74,6 +74,11 @@ class Store:
                         (self.summary(json.loads(body)), rid),
                     )
             db.execute("PRAGMA user_version=2")
+            # Additive only. Older v2 readers can still open the ordinary runs.
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS av_results ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, body BLOB NOT NULL, summary TEXT NOT NULL)"
+            )
             self.endpoint = db.execute(
                 "SELECT value FROM meta WHERE name='endpoint'"
             ).fetchone()[0]
@@ -152,8 +157,57 @@ class Store:
             "FROM runs WHERE id IS NOT ?",
             (replacing,),
         ).fetchone()[0]
-        if usage + len(body.encode()) + len(summary.encode()) > self.LIMIT:
+        usage += db.execute(
+            "SELECT coalesce(sum(length(body)+length(cast(summary as blob))),0) FROM av_results"
+        ).fetchone()[0]
+        size = len(body) if isinstance(body, bytes) else len(body.encode())
+        if usage + size + len(summary.encode()) > self.LIMIT:
             raise ValueError("History limit reached. Export and remove older runs.")
+
+    def save_av(self, data: bytes) -> int:
+        """Retain the exact validated file. No path, commands or reusable plan."""
+        from .av_history import parse_result
+
+        record = parse_result(data)
+        summary = encode(
+            dict(
+                source=record["source"],
+                profile=record["settings"]["profile"],
+                reverse=record["settings"]["reverse"],
+                outcome=record["outcome"],
+                kept=utc(),
+            )
+        )
+        with self.db(write=True) as db:
+            self._check_limit(db, data, summary)
+            return db.execute(
+                "INSERT INTO av_results (body,summary) VALUES (?,?)", (data, summary)
+            ).lastrowid
+
+    def list_av(self, offset=0, limit=25):
+        with self.db() as db:
+            total = db.execute("SELECT count(*) FROM av_results").fetchone()[0]
+            rows = db.execute(
+                "SELECT id,summary FROM av_results ORDER BY id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            )
+            return [(key, json.loads(summary)) for key, summary in rows], total
+
+    def read_av(self, key: int) -> bytes:
+        from .av_history import AV_MAX_BYTES
+
+        with self.db() as db:
+            row = db.execute(
+                "SELECT body FROM av_results WHERE id=? AND length(body) BETWEEN 1 AND ?",
+                (key, AV_MAX_BYTES),
+            ).fetchone()
+            if row is None or not isinstance(row[0], bytes):
+                raise ValueError("AV evidence is unavailable.")
+            return row[0]
+
+    def delete_av(self, key: int):
+        with self.db(write=True) as db:
+            db.execute("DELETE FROM av_results WHERE id=?", (key,))
 
     def save(self, r):
         from .exchange import validate

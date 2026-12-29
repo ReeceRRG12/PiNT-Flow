@@ -59,9 +59,11 @@ def command(engine, settings, link, peer, device, rate, duration):
 
 
 class Iperf:
-    def __init__(self, settings, link, engine, peer):
+    def __init__(self, settings, link, engine, peer, *, expected_device=None):
         require_live()
-        path = native_path(link.peer_ip, link.port, link.local_ip)
+        path = native_path(
+            link.peer_ip, link.port, link.local_ip, expected_device=expected_device
+        )
         if path["mtu"] and path["mtu"] < 1228:
             raise ValueError(
                 "The selected interface cannot carry the AV payload without fragmentation."

@@ -1,7 +1,9 @@
 """Separate AV simulation, live client and supervised peer with per-run consent."""
 
 import json
+import socket
 import threading
+from ipaddress import IPv4Address
 
 from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Signal
 from PySide6.QtWidgets import (
@@ -19,8 +21,10 @@ from . import av, safety
 from .av import live
 from .av.plan import CATALOGUE, LIMITS
 from .av.report import confirmation_line
+from .client_ui import local_sources
 from .exchange import reject_invitations
-from .widgets import Task, button, field, label, panel, row, spin
+from .network import native_path
+from .widgets import InterfaceCombo, Task, button, field, label, panel, row, spin, wrap_names
 
 
 def choices(options):
@@ -43,6 +47,18 @@ def public_message(message):
     return message
 
 
+def check_path(link, device):
+    """Check local ownership and MTU without probing the route or looking up a name."""
+    try:
+        path = native_path(link.peer_ip, link.port, link.local_ip, expected_device=device)
+    except (OSError, ValueError) as exc:
+        if "loopback" in str(exc).lower():
+            raise ValueError("Enter the IPv4 address of a separate computer.") from exc
+        raise ValueError(f"{exc} Check the remote IPv4 and refresh the adapter list.") from exc
+    if path["mtu"] and path["mtu"] < 1228:
+        raise ValueError("Choose an adapter with an MTU of at least 1228 bytes.")
+
+
 class VideoPath(QWidget):
     reveal = Signal(QWidget)
 
@@ -50,12 +66,13 @@ class VideoPath(QWidget):
         super().__init__()
         self.owner = window
         self.cancel = threading.Event()
-        self.job = self.result = None
+        self.job = self.result = self.scan = None
         self.starting = self.copied_invite = self.testing = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(12)
         setup, form = panel()
+        form.setSpacing(8)
         layout.addWidget(setup)
         self.role = choices(
             {"simulation": "Simulation", "client": "Live client", "peer": "Live peer"}
@@ -70,7 +87,7 @@ class VideoPath(QWidget):
         self.fields = QWidget()
         fields = QVBoxLayout(self.fields)
         fields.setContentsMargins(0, 0, 0, 0)
-        fields.setSpacing(12)
+        fields.setSpacing(8)
         form.addWidget(self.fields)
         self.scenario = choices(av.SCENARIOS)
         self.example_box = field("Load example", self.scenario)
@@ -96,7 +113,7 @@ class VideoPath(QWidget):
         self.network = QWidget()
         connection = QVBoxLayout(self.network)
         connection.setContentsMargins(0, 0, 0, 0)
-        connection.setSpacing(12)
+        connection.setSpacing(8)
         fields.addWidget(self.network)
         connection.addWidget(
             label(
@@ -107,30 +124,47 @@ class VideoPath(QWidget):
                 True,
             )
         )
-        self.local_ip = QLineEdit()
+        self.local_ip = InterfaceCombo()
+        self.local_ip.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.local_ip.setMinimumWidth(180)
+        self.refresh_button = button("Refresh", self.refresh_sources)
+        self.refresh_button.setAccessibleName("Refresh AV adapters and addresses")
         self.peer_ip = QLineEdit()
+        self.route = label("", "muted", True)
         self.port = spin(1, 65535, 5201)
         self.control = spin(1, 65535, 5212)
         connection.addLayout(
-            row(field("Local IPv4", self.local_ip), field("Expected remote IPv4", self.peer_ip))
+            row(field("Local adapter and IPv4", self.local_ip), self.refresh_button)
         )
         connection.addLayout(
-            row(field("iPerf3 TCP and UDP", self.port), field("Control TCP", self.control))
+            row(
+                field("Expected remote IPv4", self.peer_ip),
+                field("iPerf3 TCP and UDP", self.port),
+                field("Control TCP", self.control),
+            )
         )
+        connection.addWidget(self.route)
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.Password)
         self.token.setPlaceholderText("Paste the private invitation from the live peer")
         self.token_box = field("Single-use invitation", self.token)
         connection.addLayout(self.token_box)
+        review, plan = panel()
+        plan.setSpacing(8)
+        layout.addWidget(review)
+        self.review = label("", "subtitle", True)
         self.preview = label("", "", True)
-        form.addWidget(self.preview)
+        plan.addWidget(self.review)
+        plan.addWidget(self.preview)
         self.approve = QCheckBox("I confirm an isolated network or a maintenance window.")
-        form.addWidget(self.approve)
+        plan.addWidget(self.approve)
         self.start = button("Start simulation", self.begin, "primary")
         self.stop = button("Stop", self.halt)
         self.stop.setEnabled(False)
         self.status = label("", "muted", True)
-        form.addLayout(row(self.start, self.stop, self.status))
+        plan.addLayout(row(self.start, self.stop, self.status))
         self.pairing = QWidget()
         share = QVBoxLayout(self.pairing)
         share.setContentsMargins(0, 0, 0, 0)
@@ -147,14 +181,16 @@ class VideoPath(QWidget):
             )
         )
         self.pairing.hide()
-        form.addWidget(self.pairing)
+        plan.addWidget(self.pairing)
 
         self.results, box = panel()
         layout.addWidget(self.results, 1)
+        self.keep = button("Keep in History", self.keep_result, "primary")
         self.copy = button("Copy report", self.copy_report)
         self.save = button("Save JSON…", self.save_result)
         self.heading = label("", "subtitle", True)
-        box.addLayout(row(self.heading, self.copy, self.save))
+        box.addWidget(self.heading)
+        box.addLayout(row(self.keep, self.copy, self.save, None))
         self.highest = label("", "metric")
         self.working = label("", "metric")
         box.addLayout(
@@ -178,12 +214,12 @@ class VideoPath(QWidget):
         self.role.currentIndexChanged.connect(self.select_role)
         self.scenario.currentIndexChanged.connect(self.load_example)
         self.profile.currentIndexChanged.connect(self.select_profile)
-        for box in (self.mode, self.local):
+        for box in (self.mode, self.local, self.local_ip):
             box.currentIndexChanged.connect(self.refresh)
         self.reverse.toggled.connect(self.refresh)
         for spinbox in (self.bitrate, self.ceiling, self.port, self.control):
             spinbox.valueChanged.connect(self.refresh)
-        for entry in (self.local_ip, self.peer_ip, self.token):
+        for entry in (self.peer_ip, self.token):
             entry.textChanged.connect(self.refresh)
         self.approve.toggled.connect(self.start.setEnabled)
         self.start.setEnabled(False)
@@ -196,13 +232,52 @@ class VideoPath(QWidget):
         show_field(self.token_box, role == "client")
         self.network.setVisible(role != "simulation")
         if role == "simulation":
-            self.banner.setText("OFFLINE · NO TRAFFIC OR HISTORY ENTRY")
+            self.banner.setText("OFFLINE · NO TRAFFIC")
             self.start.setText("Start simulation")
             self.load_example()
         else:
+            if not safety.OFFLINE_NOTICE and not self.local_ip.count() and self.owner:
+                self.fill_sources(self.owner.client.sources)
             self.banner.setText("LIVE BETA · UNVERIFIED · REAL TRAFFIC")
             self.start.setText("Start live peer" if role == "peer" else "Start live test")
             self.refresh()
+
+    def fill_sources(self, sources):
+        address, device = self.local_ip.selection()
+        with QSignalBlocker(self.local_ip):
+            self.local_ip.clear()
+            self.local_ip.addItem("Select an active adapter")
+            for name, ip in sources:
+                if ":" in ip or IPv4Address(ip).is_loopback or ip == "0.0.0.0":
+                    continue
+                self.local_ip.add_interface(f"{name}  ·  {ip}", ip, name)
+            self.local_ip.restore(address, device)
+
+    def refresh_sources(self):
+        if (
+            self.scan
+            or self.job
+            or self.starting
+            or safety.OFFLINE_NOTICE
+            or self.role.currentData() == "simulation"
+        ):
+            return
+        self.refresh_button.setEnabled(False)
+
+        def finish(sources, error=""):
+            self.scan.deleteLater()
+            self.scan = None
+            self.refresh_button.setEnabled(True)
+            self.fill_sources(sources)
+            if self.role.currentData() != "simulation":
+                self.refresh()
+                if error:
+                    self.route.setText(f"Cannot refresh adapters. {public_message(error)}")
+
+        self.scan = Task(self).start(
+            lambda _: local_sources(), finish, lambda error: finish({}, error)
+        )
+        self.refresh()
 
     def load_example(self):
         settings = av.example_settings(self.scenario.currentData())
@@ -238,17 +313,41 @@ class VideoPath(QWidget):
             return av.preview(settings), None, True
         if safety.OFFLINE_NOTICE:
             raise ValueError(safety.OFFLINE_NOTICE)
+        if self.scan:
+            raise ValueError("Refreshing adapters…")
+        if self.local_ip.missing or not self.local_ip.currentData():
+            raise ValueError("Select an active adapter. Refresh if the address has changed.")
         link = live.Link(
-            self.local_ip.text().strip(),
+            self.local_ip.currentData(),
             self.peer_ip.text().strip(),
             self.port.value(),
             self.control.value(),
         )
         preview = live.preview_live(settings, link, peer=role == "peer")
+        check_path(link, self.local_ip.selected_device())
         valid = role == "peer" or live.valid_invitation(self.token.text().strip())
         if not valid:
             preview += "\nPaste a valid single-use invitation from the live peer."
         return preview, link, valid
+
+    def endpoints(self, link):
+        # This view describes the local operator. The v1 preview and saved evidence
+        # always describe the iPerf3 client, including when this computer is the peer.
+        settings = self.settings()
+        other = "decoder" if settings.local == "encoder" else "encoder"
+        if settings.iperf_direction == "upload":
+            action = f"Sends from {settings.local} to {other}"
+        else:
+            action = f"Receives at {settings.local} from {other}"
+        if link is None:
+            return f"This computer (simulated client) · In memory, no adapter or iPerf3\n{action} (simulated peer)"
+        role = self.role.currentData()
+        remote = "client" if role == "peer" else "peer"
+        return (
+            f"This computer ({role}) · {socket.gethostname()} · "
+            f"{self.local_ip.selected_device()} · {link.local_ip}\n"
+            f"{action} ({remote}) · {link.peer_ip}"
+        )
 
     def refresh(self):
         self.approve.setChecked(False)
@@ -258,11 +357,21 @@ class VideoPath(QWidget):
         self.status.clear()
         self.results.hide()
         self.result = None
+        self.route.clear()
+        self.local_ip.setToolTip(self.local_ip.currentText())
         try:
-            preview, _, valid = self.plan()
+            preview, link, valid = self.plan()
+            self.review.setText(wrap_names(self.endpoints(link)))
+            if link:
+                self.route.setText(
+                    "Address checked locally. Use one unambiguous route. "
+                    "The physical path and peer are unverified."
+                )
             self.preview.setText(preview)
             self.approve.setEnabled(valid)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
+            self.review.setText("Check the AV setup")
+            self.route.setText(str(exc))
             self.preview.setText(str(exc))
             self.approve.setEnabled(False)
 
@@ -279,7 +388,7 @@ class VideoPath(QWidget):
             return
         try:
             preview, link, valid = self.plan()
-        except ValueError:
+        except (OSError, ValueError):
             self.refresh()
             return
         if not valid or self.preview.text() != preview:
@@ -288,6 +397,7 @@ class VideoPath(QWidget):
         self.starting = True
         self.cancel.clear()
         role = self.role.currentData()
+        device = self.local_ip.selected_device() if link else None
         settings, scenario = self.settings(), self.scenario.currentData()
         token = self.token.text().strip()
         self.clear_token()
@@ -313,6 +423,8 @@ class VideoPath(QWidget):
             safety.require_live()
             if self.cancel.is_set():
                 raise ValueError("Cancelled before pairing.")
+            check_path(link, device)
+            options["expected_device"] = device
             if role == "peer":
                 return live.run_peer(
                     settings,
@@ -408,6 +520,7 @@ class VideoPath(QWidget):
             return
         self.ready()
         self.result = result
+        self.keep.setEnabled(self.owner is not None)
         outcome = result["outcome"]
         verdict = result["profile_verdict"] if outcome == "completed" else outcome
         self.source = "Live beta" if result["source"] == "live" else "Simulated"
@@ -443,6 +556,17 @@ class VideoPath(QWidget):
     def copy_report(self):
         QApplication.clipboard().setText(self.text.toPlainText())
         self.feedback(f"{self.source} report copied.")
+
+    def keep_result(self):
+        if not self.result or not self.owner:
+            return
+        try:
+            self.owner.history.keep_av(self.result)
+        except ValueError as exc:
+            self.feedback(f"Cannot keep this AV result. {public_message(str(exc))}")
+            return
+        self.keep.setEnabled(False)
+        self.feedback(f"{self.source} result kept in local AV History.")
 
     def save_result(self):
         source = self.result["source"]

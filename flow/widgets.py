@@ -1,3 +1,4 @@
+import re
 import threading
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -12,6 +13,11 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QVBoxLayout,
 )
+
+
+def wrap_names(text):
+    """Let a long host or adapter name wrap in plain-text labels. Keep stored values intact."""
+    return re.sub(r"[^\s\u200b]{30}(?=[^\s\u200b])", lambda m: m[0] + "\u200b", text)
 
 
 def label(text="", kind="", wrap=False):
@@ -206,6 +212,7 @@ def theme(light):
     QLabel#brand {{font-size:19px;font-weight:700;}}
     QLabel#metric {{font-size:25px;font-weight:700;color:{accent};}}
     QLabel#subtitle {{font-size:16px;font-weight:600;}}
+    QLabel#routeTitle {{font-size:19px;font-weight:700;}}
     QLabel#muted {{font-size:13px;color:{muted};}}
     QLabel#eyebrow {{font-size:11px;font-weight:700;letter-spacing:1.4px;color:{accent};}}
     QFrame#panel {{background:{panel};border:1px solid {border};border-radius:12px;}}
@@ -221,7 +228,9 @@ def theme(light):
     QPushButton {{padding:7px 14px;font-weight:600;}}
     QPushButton#primary {{background:#1768CE;color:white;border-color:#3385E6;}}
     QPushButton#primary:hover {{background:#145DB8;}}
-    QPushButton#nav {{text-align:left;padding:11px 12px;background:transparent;border-color:transparent;}}
+    QPushButton#nav {{text-align:left;padding:8px 12px;background:transparent;border-color:transparent;}}
+    QPushButton#route {{background:{panel};border:2px solid {border};border-radius:12px;padding:0;min-height:126px;max-height:180px;}}
+    QPushButton#route:hover {{background:{raised};border-color:{accent};}}
     QPushButton#nav:checked {{background:{selection};color:{accent};border-left:3px solid {accent};}}
     QPushButton:hover,QPushButton#nav:hover {{background:{selection};}}
     QPushButton:disabled,QPushButton#primary:disabled {{background:{raised};color:{muted};border-color:{border};}}
@@ -232,5 +241,7 @@ def theme(light):
     QCheckBox {{background:{panel};spacing:6px;}}
     QCheckBox::indicator:unchecked {{background:{raised};border:1px solid {muted};}}
     QCheckBox::indicator:unchecked:disabled {{border-color:{border};}}
-    QPushButton:focus,QPushButton#primary:focus,QPushButton#nav:focus,QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QCheckBox:focus,QAbstractItemView:focus {{border:2px solid {accent};}}
+    QPushButton:focus,QPushButton#primary:focus,QPushButton#nav:focus,QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus,QCheckBox:focus,QAbstractItemView:focus,QPlainTextEdit:focus {{border:2px solid {accent};}}
+    QPushButton#route:focus {{border:3px solid {accent};background:{selection};}}
+    QTabBar:focus::tab:selected {{background:{selection};border-bottom:3px solid {accent};}}
     """
