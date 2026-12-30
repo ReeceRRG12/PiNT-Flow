@@ -80,7 +80,8 @@ def test_partial_reconnect(engine):
         wait_for(lambda: one.progress == "measured", 10)
         one.channel.close()
         c.job.join(16)
-        assert c.status == "Partial" and len(c.report["missing"]) == 1
+        assert c.status == "Partial", c.warnings
+        assert c.report["missing"] == [one.store.endpoint], c.warnings
         wait_for(lambda: len(one.store.list_runs()) == 1, 6)
         again = Endpoint(engine, one.store, "Station 1", "AP-A", p, slots=2)
         try:

@@ -1,9 +1,13 @@
 """Managed group rules with inert devices. No sockets, engine or real transfer."""
 
+import ctypes
 import errno
 import json
 import os
 import queue
+import select
+import ssl
+import sys
 import threading
 import time
 from dataclasses import asdict, replace
@@ -535,6 +539,65 @@ def test_client_that_is_slow_to_stop_stays_in_the_session(controller, joined, mo
     monkeypatch.setattr(device_module, "run", measured)
     run_group(controller, [client])
     assert controller.status == "Completed", controller.warnings
+
+
+def secure_pair():
+    """Both ends of one established TLS connection, held in memory."""
+    server, _ = transport._identity()
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
+    up, down = ssl.MemoryBIO(), ssl.MemoryBIO()
+    ends = (client.wrap_bio(down, up), server.wrap_bio(up, down, server_side=True))
+    waiting = list(ends)
+    while waiting:
+        for end in waiting[:]:
+            try:
+                end.do_handshake()
+                waiting.remove(end)
+            except ssl.SSLWantReadError:
+                pass
+    return ends
+
+
+def leave_error(code):
+    """Do what Python does when it reports a lost connection. OpenSSL's copy stays behind."""
+    try:
+        name = "libcrypto-3.dll" if sys.platform == "win32" else ssl._ssl.__file__
+        library = ctypes.CDLL(name)
+        library.ERR_new()
+        library.ERR_set_error(2, code, None)
+    except (AttributeError, OSError):
+        pytest.skip("This Python doesn't give access to OpenSSL's error list")
+
+
+def test_lost_client_leaves_the_next_one_connected(monkeypatch):
+    """Controller reads every client from one thread, and OpenSSL lists errors per thread."""
+    near, far = secure_pair()
+
+    def broken(_):
+        leave_error(errno.EPIPE)
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    def channel(recv):
+        return transport.Channel(
+            SimpleNamespace(
+                getpeername=lambda: ("192.0.2.20", 5210),
+                fileno=lambda: 3,
+                recv=recv,
+                shutdown=lambda how: None,
+                close=lambda: None,
+            )
+        )
+
+    body = b'{"progress":"measured"}'
+    # The answer arrives while the channel is waiting for it.
+    monkeypatch.setattr(
+        select, "select", lambda *_: far.write(len(body).to_bytes(4, "big") + body)
+    )
+    lost, kept = channel(broken), channel(near.read)
+    with pytest.raises(ConnectionError):
+        lost.receive(1)
+    assert kept.receive(1) == {"progress": "measured"}
 
 
 def test_silent_client_is_still_missing_after_a_stop(controller):

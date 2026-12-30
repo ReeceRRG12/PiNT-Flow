@@ -27,6 +27,8 @@ from .network import validate_bind
 from .safety import require_live
 
 _MAX = 8 << 20
+# Only for _forget_errors. It never connects.
+_SPARE = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 def _identity():
@@ -76,6 +78,19 @@ def _finite(text):
     return n
 
 
+def _forget_errors():
+    """Clear anything that a lost connection left behind on this thread.
+
+    OpenSSL lists errors per thread, and Python leaves some there. The next connection
+    would report them as its own, so one lost client could drop all the others.
+    """
+    try:
+        # An empty list is always refused, and Python clears the errors when it refuses.
+        _SPARE.set_ciphers("")
+    except ssl.SSLError:
+        pass
+
+
 class Channel:
     def __init__(self, sock: ssl.SSLSocket):
         self.address = sock.getpeername()[0]
@@ -91,6 +106,7 @@ class Channel:
                 raise TimeoutError("Control channel timed out")
             try:
                 with self._io:
+                    _forget_errors()
                     return self._sock.recv(65536) if send is None else self._sock.send(send)
             except ssl.SSLWantReadError:
                 read = True
