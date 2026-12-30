@@ -128,3 +128,14 @@ For the desktop from source, install the `desktop` extra in the same environment
 * [iPerf3 profiles, History and exports](docs/profiles.md)
 * [Portable results and managed control](docs/integration/README.md)
 * [Third-party notices](THIRD_PARTY.md)
+
+## Help improve PiNT Flow
+
+PiNT is an actively developed, open-source toolkit for network engineers. Your field reports help us improve Flow’s reliability on real networks.
+
+Use the [PiNT Flow issue tracker](https://github.com/ReeceRRG12/PiNT-Flow/issues) to report bugs, share sanitised field-test results or suggest improvements.
+
+* **Found a bug?** Include the Flow version, operating system, device model, steps to reproduce, expected behaviour and actual result.
+* **Tested a new device?** Describe the test, what worked and what failed. Label simulated results clearly.
+
+Issues are public. Omit client and network identifiers, credentials, other secrets, raw captures and sensitive logs. For suspected vulnerabilities, ask the maintainer for a private reporting channel before sharing details.
