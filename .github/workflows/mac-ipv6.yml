@@ -1,0 +1,41 @@
+name: Check iPerf3 from a chosen IPv6 address on Mac
+on:
+  push:
+    branches: ['check/mac-ipv6']
+
+permissions:
+  contents: read
+
+jobs:
+  ipv6:
+    name: IPv6 source / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Take iPerf3 from the published 0.7.6 disk image
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sw_vers
+          python -m pip install .
+          dmg=PiNT-Flow-0.7.6-macOS-arm64.dmg
+          curl --fail --silent --show-error --location --max-time 120 --proto '=https' \
+            -o "$dmg" "https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v0.7.6/$dmg"
+          echo "5a937d62c4af4fd7009c2433db6762420745ebd33f681e3260a3a902104f63a0  $dmg" | shasum -a 256 -c -
+          mkdir mounted shipped
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint mounted "$dmg"
+          cp 'mounted/PiNT Flow.app/Contents/Frameworks/engine/iperf3' shipped/iperf3
+          hdiutil detach mounted
+          brew install iperf3 || echo "No Homebrew iPerf3 to compare"
+      - name: Compare chosen IPv4 and IPv6 sources on a virtual link
+        run: python -B -u scripts/check_mac_ipv6.py shipped/iperf3
