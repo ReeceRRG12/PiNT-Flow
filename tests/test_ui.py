@@ -1469,8 +1469,8 @@ def test_history_gives_the_focus_back(window, monkeypatch):
 def test_history_times_are_local():
     noon = datetime.fromisoformat("2026-07-01T12:00:00+05:00")
     shown = history_ui.local_time({"started": noon.isoformat()})
-    assert shown == noon.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    assert history_ui.local_time({"started": "yesterday"}) == "yesterday"
+    assert shown == noon.astimezone().isoformat(sep=" ", timespec="seconds")
+    assert history_ui.local_time({"started": "yesterday"}) == "Unknown time"
     assert history_ui.local_time({}) == "Unknown time"
 
 

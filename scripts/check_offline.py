@@ -50,7 +50,7 @@ if find_spec("PySide6") is not None:
     SUITES["speed_review"] = "*"
     SUITES["ui"] = (
         "every_page_fits_the_smallest_window scrolling_moves_the_page_and_never_a_setting "
-        "history_arrow_keys_open_each_run_in_turn history_gives_the_focus_back "
+        "history_arrow_keys_open_each_run_in_turn history_gives_the_focus_back history_times_are_local "
         "native_ip_and_history_with_inert_peer client_refresh_finds_new_adapters_and_keeps_the_chosen_source "
         "refresh_never_follows_an_address_to_a_different_adapter path_check_always_ends "
         "server_page_says_when_a_server_will_not_stop simulation_and_source_preview_are_offline "
