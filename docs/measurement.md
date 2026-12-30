@@ -2,6 +2,15 @@
 
 Read the **engine**, **source**, **outcome** and **direction** together. A receiver rate in Mbps equals eight times the application bytes received divided by the measured seconds and one million. The sender and receiver observe different points in the transfer. Never add their figures for the same direction.
 
+## Describing a result
+
+* Record the Flow version on each computer if known. An engine version or a file format such as `network.run/1` cannot identify the Flow build that made the recording.
+* Say whether the result came from a simulation, hosted runner or physical link. A file marked **Live** records a claim about its origin. It cannot verify which computers or path were used.
+* In **Runs**, the list shows when the test started in this computer’s time zone. In **AV results**, the saved list shows when you kept the result. Use the live AV start time in UTC when available. Include the UTC offset when quoting a local time.
+* Separate the requested rate from sender and receiver measurements in Mbps. Report elapsed time in seconds, loss in packets and per cent, and jitter in milliseconds. Mark missing values as unavailable. Keep possible causes separate from observations.
+
+Review [exports](profiles.md) before sharing. Redacted ordinary results can still contain exact times. Both live AV JSON and the plain-text report contain endpoint IP addresses. Share a sanitised excerpt and keep the original private.
+
 ## PiNT Flow TCP/1
 
 A native test uses one TCP connection and TLS 1.3. **LAN speed test** measures the payload rate the receiver achieves over ten seconds of upload followed by ten seconds of download. It has no target Mbps. It can occupy the available path. The result depends on the current LAN, both machines and this single TCP stream.
