@@ -1,4 +1,6 @@
 import queue
+import socket
+import threading
 import time
 
 import pytest
@@ -67,6 +69,30 @@ def test_wrong_pin_expiry_and_denial(pair):
     with pytest.raises(ConnectionError):
         client.receive(1)
     client.close()
+
+
+def test_lost_client_leaves_the_next_one_connected(pair):
+    """Controller reads every client from one thread, and OpenSSL lists errors per thread."""
+    gate, peers = pair
+    ends = []
+    try:
+        for _ in range(2):
+            ends.append(join(HOST, gate.port, gate.invite()))
+            ends.append(peers.get(timeout=3))
+        lost, first, kept, second = ends
+        lost.close()
+        time.sleep(0.1)
+        first.send({"action": "poll"})
+        time.sleep(0.1)
+        # Take the reset, so the read finds the close first. In use, that depends on timing.
+        first._sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        with pytest.raises(ConnectionError):
+            first.receive(1)
+        threading.Timer(0.2, kept.send, [{"progress": "measured"}]).start()
+        assert second.receive(3) == {"progress": "measured"}
+    finally:
+        for end in ends:
+            end.close()
 
 
 def test_frame_bounds(pair):

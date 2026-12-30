@@ -2,8 +2,6 @@
 
 import json
 import os
-import select
-import ssl
 import sys
 import threading
 import time
@@ -34,41 +32,7 @@ def where():
     return [f"{f.name}:{f.lineno}" for f in traceback.extract_stack(limit=9)[:-2]]
 
 
-def transfer(self, deadline, send=None):
-    """Channel._transfer with the reason that it normally hides."""
-    action = "recv" if send is None else "send"
-    while True:
-        if time.monotonic() >= deadline:
-            note("timeout", channel=id(self), action=action, where=where())
-            raise TimeoutError("Control channel timed out")
-        try:
-            with self._io:
-                return self._sock.recv(65536) if send is None else self._sock.send(send)
-        except ssl.SSLWantReadError:
-            read = True
-        except ssl.SSLWantWriteError:
-            read = False
-        except OSError as exc:
-            note(
-                "broken", channel=id(self), action=action, error=repr(exc)[:300], where=where()
-            )
-            raise ConnectionError("Control channel closed") from None
-        try:
-            select.select(
-                [self._sock] if read else [],
-                [] if read else [self._sock],
-                [],
-                max(0, deadline - time.monotonic()),
-            )
-        except (ValueError, OSError) as exc:
-            note(
-                "select", channel=id(self), action=action, error=repr(exc)[:300], where=where()
-            )
-            raise ConnectionError("Control channel closed") from None
-
-
 def watch():
-    transport.Channel._transfer = transfer
     close, accept = transport.Channel.close, control.Controller._accept
 
     def closing(self):
