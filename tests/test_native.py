@@ -9,10 +9,15 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from flow import exchange, native, simulation
+from flow.cancellation import MeasurementStop
 
 
 def test_tls_pair_and_record_round_trip(tmp_path):
-    result = simulation.simulate()
+    cancel = MeasurementStop()
+    result = simulation.simulate(cancel=cancel)
+    assert cancel.finished
+    cancel.set()
+    assert not cancel.is_set()
     assert result["outcome"] == "simulated", result["warnings"]
     assert result["source"] == "simulated" and result["engine"] == native.NAME
     assert "PF1." not in json.dumps(result)
@@ -130,10 +135,11 @@ def test_clock_and_legacy_results_cannot_be_mixed():
     assert any("protocols differ" in reason for reason in result["reasons"])
 
 
-def test_cancel_during_tls_simulation(monkeypatch):
+@pytest.mark.parametrize("event", [threading.Event, MeasurementStop])
+def test_cancel_during_tls_simulation(monkeypatch, event):
     from flow import native_protocol
 
-    cancel = threading.Event()
+    cancel = event()
     send = native_protocol.Wire.send
 
     def interrupt(wire, data, deadline, **kwargs):

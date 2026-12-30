@@ -4,6 +4,8 @@
 
 Choose **Test a link → Advanced** to find rate limits or iPerf3 controls. **Host a test** opens the matching server setup. The link review uses this computer's perspective. Upload sends from the client to the host. Download sends from the host to the client. The client chooses the direction in Limited test. Check the listening time and per-direction limits separately. If an adapter disappears, refresh the list and select the intended address again.
 
+Use **Stop** on Client or **Stop link test** from any page while the test is running. Both controls switch off when you request a stop or measurement finishes. During **Saving result…**, the outcome is already decided. Wait for the result before starting another test. If saving fails, the result stays on screen with a warning. The offline example never adds a History entry.
+
 ## iPerf3 profiles
 
 Select a profile on Client, open Advanced, adjust the destination and controls, then choose Duplicate to save a named variant or Save changes to update your local preset. Choose the same profile again to undo your edits. A test with edited settings is saved as Custom, because it no longer matches the profile. Adding or removing a latency probe also makes the test Custom. Changing just the probe target keeps the profile name. The exact settings have a deterministic revision ID. Start is always separate. Enter the same experiment code across repeats for a common experiment ID. Labels and notes are operator claims. For Latency Under Load, verify the separately displayed authorised target after changing the destination.
@@ -44,7 +46,7 @@ The five-second probe is provisional. Look for the highest clean 30-second reque
 
 ### Retention and privacy
 
-You can still navigate and use Stop while History reads or saves results. Wait for confirmation that a result has been kept. If an archive summary is damaged, History uses the original evidence where possible. If the evidence itself is unreadable, check the saved number before using **Remove…**. Other records remain available.
+You can still navigate and stop other active tests while History reads or saves AV results. Wait for confirmation that a result has been kept. If an archive summary is damaged, History uses the original evidence where possible. If the evidence itself is unreadable, check the saved number before using **Remove…**. Other records remain available.
 
 Open AV files are temporary. **Keep** stores the selected original bytes. **Close file** drops that temporary view. **Remove…** asks before deleting a local copy. **Export JSON…** writes the original AV evidence, including both live IP addresses. Share it privately. There is no AV settings reuse, approval or invitation restore. Ordinary run exports retain their own options.
 

@@ -158,6 +158,7 @@ class Activity(QWidget):
             grid.addWidget(control, i // 3, i % 3)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sync)
+        window.client.stop_changed.connect(self.sync)
         self.timer.start(200)
         self.sync()
 
@@ -199,8 +200,14 @@ class Activity(QWidget):
         checking = bool(client.check and client.check.thread.is_alive())
         self.path.setVisible(checking)
         self.link.setVisible(active)
-        self.link.setText("Stopping link…" if client.cancel.is_set() else "Stop link test")
-        self.link.setEnabled(client.stop.isEnabled() and not client.cancel.is_set())
+        finished = client.cancel.finished
+        if finished:
+            self.link.setText(client.finishing_text)
+        else:
+            self.link.setText("Stopping link…" if client.cancel.is_set() else "Stop link test")
+        self.link.setEnabled(
+            client.stop.isEnabled() and not finished and not client.cancel.is_set()
+        )
         self.host.setVisible(server)
         self.host.setEnabled(host.stop.isEnabled())
         self.host.setText(

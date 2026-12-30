@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from flow.cancellation import MeasurementStop
 from flow.engine import Engine, discover
 from flow.model import Plan
 from flow.pilot import LOOP, _choose_port
@@ -31,6 +32,17 @@ def transfer(plan, engine):
         for capture in record["raw"]:
             print(capture["text"][-2048:])
     return record
+
+
+def test_stop_before_stock_setup():
+    # Cancellation precedes the live guard and all engine and path operations.
+    closed = Mock()
+    cancel = MeasurementStop(closed)
+    cancel.set()
+    result = run(Plan(), Engine("/unused", "fixture", frozenset()), cancel)
+    assert result["outcome"] == "cancelled" and not result["legs"]
+    assert cancel.finished and cancel.finish()
+    closed.assert_called_once_with(cancel)
 
 
 def test_plan():

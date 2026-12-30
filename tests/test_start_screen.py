@@ -267,6 +267,78 @@ def test_history_live_file_claim_and_local_start(desk, monkeypatch, tmp_path):
     assert desk.store.read(claim["id"]) == claim
 
 
+def test_link_stop_closes_before_history_save(desk):
+    app, client, link = QApplication.instance(), desk.client, desk.activity.link
+    record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+    record.update(elapsed=2, outcome="completed")
+    saving, release = threading.Event(), threading.Event()
+
+    def save(result):
+        saving.set()
+        assert release.wait(5)
+        desk.store.save(result)
+
+    client._prepare("Preparing", "Fixture")
+    client.testing = True
+    client._measure(lambda emit: record, client.fail, save=save)
+    try:
+        assert saving.wait(3)
+        wait_for(app, lambda: not client.stop.isEnabled())
+        desk.settings_button.click()
+        client.tick()
+        assert client.state.text() == link.text() == "Saving result…"
+        assert link.isVisible() and not link.isEnabled()
+        assert client.testing and client.job and not client.setup.isEnabled()
+        assert not client.start.isEnabled() and not client.demo.isEnabled()
+        link.click()
+        client.stop.click()
+        client.cancel.set()  # Window close uses this same event.
+        assert not client.cancel.is_set()
+    finally:
+        release.set()
+        wait_for(app, lambda: client.job is None)
+    assert not client.testing and client.setup.isEnabled() and not link.isVisible()
+    assert client.state.text() == "Completed", client.detail.text()
+    assert desk.store.read(record["id"])["outcome"] == "completed"
+
+
+@pytest.mark.parametrize("global_stop", [False, True])
+def test_stop_during_queued_completion_and_next_measurement(desk, monkeypatch, global_stop):
+    app, client, link = QApplication.instance(), desk.client, desk.activity.link
+    button = link if global_stop else client.stop
+    active = threading.Event()
+
+    def simulate(*, cancel):
+        if active.is_set():
+            assert cancel.wait(3)
+        result = new_run(Plan(), "fixture", simulated=True)
+        result.update(elapsed=1, outcome="cancelled" if cancel.is_set() else "simulated")
+        return result
+
+    monkeypatch.setattr("flow.simulation.simulate", simulate)
+    client.demo.click()
+    previous = client.cancel
+    # Hold back Qt delivery until the worker has returned. A click can arrive first.
+    client.job.thread.join(3)
+    assert not client.job.thread.is_alive() and button.isEnabled()
+    button.click()
+    assert not previous.is_set() and not client.stop.isEnabled() and not link.isEnabled()
+    assert "Stopping" not in link.text()
+    wait_for(app, lambda: client.job is None)
+    assert client.state.text() == "Simulated"
+
+    active.set()
+    client.demo.click()
+    client.measurement_finished.emit(previous)  # Stale completion cannot disable a new run.
+    assert client.stop.isEnabled() and link.isEnabled()
+    button.click()
+    assert client.cancel.is_set() and not previous.is_set()
+    assert not link.isEnabled() and not client.stop.isEnabled()
+    wait_for(app, lambda: client.job is None)
+    assert client.state.text() == "Simulation stopped"
+    assert not desk.store.list_runs()
+
+
 @pytest.mark.parametrize("kind", ["link", "host", "av"])
 def test_navigation_keeps_stop_in_view_until_teardown(desk, kind):
     w = desk

@@ -5,6 +5,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from .cancellation import finish_measurement
 from .latency import Probe, statistics
 from .metrics import Stream, parse
 from .model import new_run, utc
@@ -464,6 +465,6 @@ def run(
         ended = utc()
         # The computer's clock may have been set back during the test.
         record.update(ended=ended if ended >= record["started"] else None, elapsed=elapsed())
-        if cancel.is_set():
+        if finish_measurement(cancel):
             record["outcome"] = "cancelled"
     return record

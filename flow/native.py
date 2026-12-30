@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from . import native_io as io
 from . import native_protocol as protocol
 from . import network
+from .cancellation import finish_measurement
 from .model import Plan, new_run, utc
 from .native_io import (
     DEFAULT_LIFETIME,
@@ -242,7 +243,7 @@ def _client(plan, cancel, emit, *, endpoint_id=None, simulation=None, expected_d
             ended=ended if ended >= record["started"] else None,
             elapsed=time.monotonic() - start,
         )
-        if cancel.is_set():
+        if finish_measurement(cancel):
             record["outcome"] = "cancelled"
         if record["summaries"] and record["path"].get("kind") == "Unknown":
             _name_adapter(record["path"])

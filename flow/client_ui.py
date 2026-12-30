@@ -1,13 +1,12 @@
 import socket
 import sys
-import threading
 import time
 from dataclasses import asdict, replace
 from ipaddress import ip_address
 from statistics import median
 from uuid import NAMESPACE_URL, uuid5
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication,
     QGridLayout,
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import native
+from .cancellation import MeasurementStop
 from .chart import Timeline
 from .engine import command
 from .exchange import reject_invitations
@@ -177,6 +177,9 @@ def detail_text(r):
 
 
 class Client(QWidget):
+    measurement_finished = Signal(object)
+    stop_changed = Signal()
+
     def __init__(self, window):
         super().__init__()
         self.window = window
@@ -185,7 +188,8 @@ class Client(QWidget):
         self.path_revision = 0
         self.job = self.check = self.scan = None
         self.testing = False
-        self.cancel = threading.Event()
+        self.cancel = MeasurementStop()
+        self.measurement_finished.connect(self._sync_stop)
         self.layout_box = layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
@@ -212,7 +216,7 @@ class Client(QWidget):
         self.demo.setToolTip(
             "Offline example, 1 Mbps for two seconds each way. No history entry."
         )
-        self.stop = button("Stop", self.cancel.set)
+        self.stop = button("Stop", self._request_stop)
         self.stop.setEnabled(False)
         self.advance = button("Advanced", lambda: None)
         self.advance.setCheckable(True)
@@ -796,7 +800,7 @@ class Client(QWidget):
         )
 
     def _prepare(self, phase, detail):
-        self.cancel.clear()
+        self.cancel = MeasurementStop(self.measurement_finished.emit)
         self.start.setEnabled(False)
         self.demo.setEnabled(False)
         self.demo.hide()
@@ -812,6 +816,25 @@ class Client(QWidget):
         self.measured = []
         self.origin = time.monotonic()
         self.timer.start(200)
+        self.stop_changed.emit()
+
+    def _request_stop(self):
+        self.cancel.set()
+        self._sync_stop(self.cancel)
+
+    @property
+    def finishing_text(self):
+        return "Saving result…" if self.testing else "Finishing simulation…"
+
+    @Slot(object)
+    def _sync_stop(self, cancel):
+        # A click can arrive before the worker's queued notification.
+        if cancel is not self.cancel or not (self.timer.isActive() or self.testing):
+            return
+        self.stop.setEnabled(False)
+        if cancel.finished:
+            self.state.setText(self.finishing_text)
+        self.stop_changed.emit()
 
     def simulate(self):
         from .simulation import simulate
@@ -824,8 +847,19 @@ class Client(QWidget):
         self.estimate.setText("In-memory simulation · 1 Mbps for 2 s each way · no traffic")
         self._measure(lambda _: simulate(cancel=self.cancel), failed)
 
-    def _measure(self, work, failed, event=None):
+    def _measure(self, work, failed, event=None, *, save=None):
         task = self.job = Task(self)
+        cancel = self.cancel
+
+        def worker(emit):
+            try:
+                result = work(emit)
+            finally:
+                # Also cover failures and workers without an engine completion callback.
+                cancel.finish()
+            if save:
+                save(result)
+            return result
 
         def complete(callback, result):
             task.deleteLater()
@@ -833,11 +867,15 @@ class Client(QWidget):
                 self.job = None
                 callback(result)
 
+        def progress(key, data):
+            if self.job is task:
+                event(key, data)
+
         task.start(
-            work,
+            worker,
             lambda result: complete(self.finish, result),
             lambda message: complete(failed, message),
-            event,
+            progress if event else None,
         )
 
     def _other_test(self):
@@ -918,18 +956,19 @@ class Client(QWidget):
 
         def measure(emit):
             if use_native:
-                record = native.run_ip(
+                return native.run_ip(
                     p, self.cancel, emit, endpoint_id=store.endpoint, expected_device=device
                 )
-            else:
-                record = run(
-                    p,
-                    engine,
-                    self.cancel,
-                    emit,
-                    endpoint_id=store.endpoint,
-                    expected_device=device,
-                )
+            return run(
+                p,
+                engine,
+                self.cancel,
+                emit,
+                endpoint_id=store.endpoint,
+                expected_device=device,
+            )
+
+        def save(record):
             record.update(metadata)
             if metadata["beacon_code"]:
                 record["experiment_id"] = str(
@@ -939,12 +978,13 @@ class Client(QWidget):
                 store.save(record)
             except (ValueError, OSError) as exc:
                 record["warnings"].append(f"Could not save locally. {exc}")
-            return record
 
         self.testing = True
-        self._measure(measure, self.fail, self.event_data)
+        self._measure(measure, self.fail, self.event_data, save=save)
 
     def tick(self):
+        if self.cancel.finished:
+            return
         elapsed = time.monotonic() - self.origin
         self.chart.elapsed(elapsed)
         self.state.setText(f"{self.phase}   ·   {elapsed:.1f} s")
@@ -979,6 +1019,7 @@ class Client(QWidget):
         self.stop.setEnabled(False)
         self.setup.setEnabled(True)
         self.preview()
+        self.stop_changed.emit()
 
     def fail(self, msg):
         self.unlock()

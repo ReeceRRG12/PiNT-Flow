@@ -34,7 +34,7 @@ SUITES = {
     "packaging": "*",
     "path_safety": "*",
     "releases": "*",
-    "runner": "plan udp_port_selection udp_port_exhaustion_and_unexpected_errors",
+    "runner": "plan stop_before_stock_setup udp_port_selection udp_port_exhaustion_and_unexpected_errors",
     "server": "bad_settings safe_preview",
     "shutdown_offline": "*",
     "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names "

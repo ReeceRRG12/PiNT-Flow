@@ -64,8 +64,8 @@ def offline_ui(monkeypatch, notice="Offline test"):
         monkeypatch.setattr(module, "interfaces", lambda rows=adapters: rows)
 
 
-def wait_for(app, condition):
-    deadline = time.monotonic() + 3
+def wait_for(app, condition, *, timeout=3):
+    deadline = time.monotonic() + timeout
     while not condition() and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.01)
@@ -672,8 +672,11 @@ def test_native_mode_switch_and_reuse_keep_the_right_settings(tmp_path, monkeypa
         w.close()
 
 
-@pytest.mark.parametrize(("speed", "stop"), [(True, False), (True, True), (False, True)])
-def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, stop):
+@pytest.mark.parametrize(
+    ("speed", "stop", "save_error"),
+    [(True, False, False), (True, True, False), (False, True, False), (True, False, True)],
+)
+def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, stop, save_error):
     offline_ui(monkeypatch, notice="")
     monkeypatch.setenv("FLOW_HOME", str(tmp_path))
     calls = []
@@ -776,6 +779,8 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
             assert (
                 "20 s total" in client.estimate.text() and "cap" not in client.estimate.text()
             )
+        if save_error:
+            monkeypatch.setattr(w.store, "save", Mock(side_effect=OSError("Archive full")))
         client.start.click()
         assert client.stop.isEnabled() and not client.setup.isEnabled()
         if stop:
@@ -787,7 +792,14 @@ def test_native_ip_and_history_with_inert_peer(tmp_path, monkeypatch, speed, sto
         if not stop:
             assert "Upload  200.00 Mbps" in client.result.text()
             assert "Download  300.00 Mbps" in client.result.text()
-        record = w.store.read(client.last["id"])
+        assert not client.stop.isEnabled() and not w.activity.link.isEnabled()
+        if save_error:
+            assert "Could not save locally. Archive full" in client.detail.text()
+            assert not w.store.list_runs()
+            record = client.last
+        else:
+            record = w.store.read(client.last["id"])
+            assert record["outcome"] == ("cancelled" if stop else "completed")
         assert record["engine"] == native.NAME and record["config"] == asdict(client.plan())
         server.stop.click()
         wait_for(app, lambda: server.start.isEnabled())
@@ -1760,6 +1772,7 @@ def test_bundled_settings(tmp_path, monkeypatch):
 def test_live_client(tmp_path, monkeypatch):
     import socket
 
+    from flow import runner
     from flow.server import Server
 
     if OFFLINE_NOTICE:
@@ -1771,7 +1784,9 @@ def test_live_client(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     w = Window(path)
     w.show()
-    w.client.transport.setCurrentText("iPerf3")
+    w.client_button.click()
+    client = w.client
+    client.transport.setCurrentText("iPerf3")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -1779,27 +1794,54 @@ def test_live_client(tmp_path, monkeypatch):
     try:
         server.start()
         p = Plan(port=port, duration=1, direction="sequential", rate=3, interval=0.5)
-        w.client.apply(p)
-        assert w.client.plan() == p
-        w.client.start.click()
-        deadline = time.monotonic() + 9
-        while not w.client.start.isEnabled() and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.01)
-        assert w.client.state.text() == "Completed", w.client.detail.text()
-        assert len(w.client.last["summaries"]) == 2
-        w.client.start.click()
-        for _ in range(20):
-            app.processEvents()
-            time.sleep(0.02)
-        w.client.stop.click()
-        while not w.client.start.isEnabled() and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.02)
-        assert w.client.state.text() == "Cancelled"
+        client.apply(p)
+        assert client.plan() == p
+        client.start.click()
+        wait_for(app, client.start.isEnabled, timeout=9)
+        assert client.state.text() == "Completed", client.detail.text()
+        assert len(client.last["summaries"]) == 2
+        first = client.last["id"]
+
+        # Observe the second real client only. Qt event processing time varies by runner.
+        started, stopped = threading.Event(), threading.Event()
+        children = []
+
+        class ObservedClient(runner.Managed):
+            def start(self):
+                process = super().start()
+                children.append(process)
+                started.set()
+                return process
+
+            def stop(self):
+                super().stop()
+                stopped.set()
+
+        monkeypatch.setattr(runner, "Managed", ObservedClient)
+        client.apply(replace(p, duration=10))
+        client.start.click()
+        wait_for(app, lambda: started.is_set() or client.job is None, timeout=9)
+        assert started.is_set() and client.testing and client.stop.isEnabled(), (
+            client.detail.text()
+        )
+        assert len(children) == 1 and children[0].poll() is None
+        client.stop.click()
+        assert client.cancel.is_set()
+        wait_for(app, client.start.isEnabled, timeout=9)
+        assert stopped.is_set() and children[0].poll() is not None
+        assert client.state.text() == "Cancelled", client.detail.text()
+        second = client.last["id"]
+        assert second != first
+        assert w.store.read(second)["outcome"] == "cancelled"
+        assert w.store.read(first)["outcome"] == "completed"
     finally:
-        server.stop()
-        w.close()
+        try:
+            if client.job:
+                client.stop.click()
+                wait_for(app, lambda: client.job is None, timeout=9)
+        finally:
+            server.stop()
+            w.close()
 
 
 def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
