@@ -138,4 +138,8 @@ Use the [PiNT Flow issue tracker](https://github.com/ReeceRRG12/PiNT-Flow/issues
 * **Found a bug?** Include the Flow version, operating system, device model, steps to reproduce, expected behaviour and actual result.
 * **Tested a new device?** Describe the test, what worked and what failed. Label simulated results clearly.
 
-Issues are public. Omit client and network identifiers, credentials, other secrets, raw captures and sensitive logs. For suspected vulnerabilities, ask the maintainer for a private reporting channel before sharing details.
+Issues are public. Omit client and network identifiers, credentials, other secrets, raw captures and sensitive logs.
+
+### Security vulnerabilities
+
+[Report a suspected vulnerability privately on GitHub](https://github.com/ReeceRRG12/PiNT-Flow/security/advisories/new). Keep the details out of public issues.
