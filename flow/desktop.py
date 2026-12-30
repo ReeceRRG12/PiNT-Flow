@@ -483,8 +483,8 @@ class Window(QMainWindow):
                 self.home_key.setEnabled(False)
                 self.update_notice.setEnabled(False)
                 self.activity.hide()
-                for button in self.group.buttons():
-                    button.setEnabled(False)
+                for navigation_button in self.group.buttons():
+                    navigation_button.setEnabled(False)
                 self.server.stop.setFocus()
             else:
                 self.setEnabled(False)
