@@ -237,6 +237,7 @@ def test_close_waits_for_a_history_export(desk):
 
 def test_nothing_starts_until_iperf3_has_stopped(desk, monkeypatch, lingering):
     from flow import client_ui, server_ui
+    from flow.start_ui import HELD_NOTICE
 
     window, wait = desk
     host = window.server
@@ -257,7 +258,7 @@ def test_nothing_starts_until_iperf3_has_stopped(desk, monkeypatch, lingering):
         window.notice("")
         host.start.setEnabled(True)
         start()
-        assert window.statusBar().currentMessage() == process.STILL_RUNNING
+        assert window.statusBar().currentMessage() == HELD_NOTICE
     assert window.client.job is None and host.task is None
     with pytest.raises(ValueError, match="Retry iPerf3 stop"):
         window.video._require_idle()

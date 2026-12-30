@@ -25,10 +25,11 @@ from .engine import command
 from .exchange import reject_invitations
 from .model import Plan
 from .network import inspect_path, interfaces, native_path, validate_host
-from .process import STILL_RUNNING, held
+from .process import held
 from .profiles import DEFAULTS, PROBED
 from .runner import arguments, run
 from .safety import OFFLINE_NOTICE
+from .start_ui import HELD_NOTICE
 from .widgets import (
     InterfaceCombo,
     Task,
@@ -891,7 +892,7 @@ class Client(QWidget):
             )
             return True
         if held():
-            self.window.notice(STILL_RUNNING)
+            self.window.notice(HELD_NOTICE)
             return True
         return False
 

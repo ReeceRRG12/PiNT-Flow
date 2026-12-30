@@ -21,9 +21,10 @@ from PySide6.QtWidgets import (
 from . import native
 from .engine import command
 from .network import interfaces
-from .process import STILL_RUNNING, held
+from .process import held
 from .safety import OFFLINE_NOTICE
 from .server import Server
+from .start_ui import HELD_NOTICE
 from .widgets import InterfaceCombo, button, combo, label, panel, spin, wrap_names
 
 
@@ -428,7 +429,7 @@ class ServerPage(QWidget):
             self.owner.notice("Wait for the AV video path test to finish or stop it first.")
             return
         if held():
-            self.owner.notice(STILL_RUNNING)
+            self.owner.notice(HELD_NOTICE)
             return
         engine = None if self.is_native else self.owner.stock_engine()
         if not self.is_native and not engine:

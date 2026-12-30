@@ -7,6 +7,8 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWi
 from .process import NOT_STOPPED, held, stop_held
 from .widgets import Task, button, label, row
 
+HELD_NOTICE = "iPerf3 from an earlier test may still be running. Choose Retry iPerf3 stop."
+
 
 class _Symbol(QLabel):
     def __init__(self, lines):

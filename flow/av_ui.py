@@ -24,7 +24,8 @@ from .av.report import confirmation_line
 from .client_ui import local_sources
 from .exchange import reject_invitations
 from .network import native_path
-from .process import require_stopped
+from .process import held
+from .start_ui import HELD_NOTICE
 from .widgets import InterfaceCombo, Task, button, field, label, panel, row, spin, wrap_names
 
 
@@ -382,7 +383,8 @@ class VideoPath(QWidget):
             raise ValueError("Wait for the Client or managed test to finish.")
         if self.owner.server.task is not None:
             raise ValueError("Stop the server and wait for it to finish first.")
-        require_stopped()
+        if held():
+            raise ValueError(HELD_NOTICE)
 
     def begin(self):
         approved = self.approve.isChecked() and self.approve.isEnabled()

@@ -749,6 +749,7 @@ def test_managed_test_waits_until_iperf3_has_stopped(controller, joined, lingeri
     run_group(controller, [client])
     assert controller.status == "Failed" and not client.group
     assert f"declined. {process.STILL_RUNNING}" in controller.warnings[-1]
+    assert "Retry" not in controller.warnings[-1]  # A headless client has no button.
     lingering.poll.return_value = -9
     run_group(controller, [client])
     assert controller.status == "Completed", controller.warnings

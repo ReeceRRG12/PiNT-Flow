@@ -11,7 +11,10 @@ import psutil
 from .safety import require_live
 
 NOT_STOPPED = "Flow could not confirm that iPerf3 stopped. It may still be running."
-STILL_RUNNING = "iPerf3 from an earlier test may still be running. Choose Retry iPerf3 stop."
+STILL_RUNNING = (
+    "This computer can't start another test yet. "
+    "iPerf3 from an earlier one may still be running."
+)
 
 
 class StopError(RuntimeError):

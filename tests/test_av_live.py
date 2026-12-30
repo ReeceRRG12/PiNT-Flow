@@ -527,7 +527,7 @@ def test_result_survives_an_iperf3_that_will_not_stop(
     with pytest.raises(process.StopError):
         Iperf.stop(owner)
     monkeypatch.setattr("flow.av.iperf.require_live", lambda: None)
-    with pytest.raises(ValueError, match="Retry iPerf3 stop"):
+    with pytest.raises(ValueError, match=process.STILL_RUNNING):
         Iperf(owner.settings, LINK, HELPER, False)  # Refused before anyone is invited.
     lingering.poll.return_value = -9
     Iperf.stop(owner)
