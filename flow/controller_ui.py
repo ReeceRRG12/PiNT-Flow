@@ -309,6 +309,8 @@ class ControllerPage(QWidget):
             plan = self._plan()
             if not self.owner.stock_engine():
                 raise ValueError("Select iPerf3 in Settings first.")
+            if self.owner.closing:
+                return
             ep = Endpoint(
                 self.owner.engine,
                 self.owner.store,

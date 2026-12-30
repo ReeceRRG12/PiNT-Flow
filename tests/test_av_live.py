@@ -12,11 +12,11 @@ from unittest.mock import Mock
 import pytest
 from jsonschema import Draft202012Validator
 
-from flow import safety
+from flow import process, safety
 from flow.av import Settings, live, report
 from flow.av.evidence import assess
 from flow.av.fixtures import ENGINE, capture
-from flow.av.iperf import command
+from flow.av.iperf import Iperf, command
 from flow.av.live import Link, preview_live
 from flow.av.plan import FIXTURES
 from flow.av.supervision import Supervisor
@@ -176,11 +176,12 @@ def pair(
     other=None,
     during=False,
     stop_phase=None,
+    client=MemoryEngine,
 ):
     """Execute the actual plan comparison, two trial loops, guards and independent scoring."""
     queues = [queue.Queue(maxsize=256), queue.Queue(maxsize=256)]
     ends = [
-        MemoryEngine(settings, False, case, client_fault),
+        client(settings, False, case, client_fault),
         MemoryEngine(settings, True, case, peer_fault),
     ]
 
@@ -477,6 +478,60 @@ def test_hosted_confirmation_stop_from_either_operator(local, peer, tmp_path):
         check_stop(result, requested=side == peer, phase="confirm")
         data = json.dumps(result).encode()
         assert store.read_av(store.save_av(data)) == data
+
+
+@pytest.mark.parametrize("stop_at", [False, None])
+def test_result_survives_an_iperf3_that_will_not_stop(
+    monkeypatch, lingering, tmp_path, stop_at
+):
+    class Unstoppable(MemoryEngine):
+        """Its confirmation helper stays. The real owner decides what happens to it."""
+
+        process = None
+
+        def start(self, rate, duration):
+            super().start(rate, duration)
+            self.process = lingering if duration == 30 else None
+
+        def stop(self):
+            super().stop()
+            Iperf.stop(self)
+
+    results, engines = pair(
+        Settings(profile="custom", bitrate_mbps=8, ceiling_mbps=10),
+        client_fault="trickle",
+        peer_fault="trickle",
+        stop_at=stop_at,
+        stop_phase="confirm",
+        client=Unstoppable,
+    )
+    result, owner = results[0], engines[0]
+    probe, confirm = result["trials"]
+    assert probe["status"] == "clean" and result["highest_clean_probe_mbps"] == 10
+    assert result["recommended_mbps"] is result["highest_clean_mbps"] is None
+    assert confirm["reason"].endswith(process.NOT_STOPPED)
+    if stop_at is None:
+        assert result["outcome"] == confirm["status"] == "inconclusive"
+    else:
+        assert result["outcome"] == confirm["status"] == "cancelled"
+        assert confirm["reason"].startswith("Stopped by operator. ")
+        assert confirm["observed_s"] == 2
+        # The other end hears about it.
+        assert results[1]["outcome"] == "cancelled"
+        assert "other operator" in results[1]["reason"]
+    data = json.dumps(result).encode()
+    store = Store(tmp_path)
+    assert store.read_av(store.save_av(data)) == data
+
+    assert owner.process is lingering and process.held()
+    with pytest.raises(process.StopError):
+        Iperf.stop(owner)
+    monkeypatch.setattr("flow.av.iperf.require_live", lambda: None)
+    with pytest.raises(ValueError, match="Retry iPerf3 stop"):
+        Iperf(owner.settings, LINK, HELPER, False)  # Refused before anyone is invited.
+    lingering.poll.return_value = -9
+    Iperf.stop(owner)
+    assert owner.process is None and not process.held()
 
 
 def test_unready_confirmation_is_not_an_active_stop():

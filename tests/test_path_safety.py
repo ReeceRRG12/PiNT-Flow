@@ -9,9 +9,10 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from flow import exchange, latency, network, runner, safety
+from flow import exchange, latency, network, process, runner, safety
 from flow.engine import Engine
 from flow.model import Plan
+from flow.storage import Store
 
 WIFI = "192.0.2.50"
 WIRED = "192.0.2.49"
@@ -375,7 +376,7 @@ class Finished:
 class Stuck(Finished):
     """An iPerf3 that prints any output it is given, then never exits by itself."""
 
-    code = None
+    child, code = object(), None
 
     def start(self):
         try:
@@ -470,6 +471,52 @@ def test_one_slow_look_at_the_route_does_not_end_a_test(
     monkeypatch.setattr(runner, "inspect_path", checks)
     record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event())
     assert (record["outcome"], checks.call_count) == (outcome, looks), record["warnings"]
+
+
+def test_evidence_survives_an_iperf3_that_will_not_stop(
+    monkeypatch, live_engine, lingering, tmp_path
+):
+    path = network.native_path(PEER, 5201, WIFI)
+    monkeypatch.setattr(runner, "inspect_path", lambda *_, **__: path)
+    finished, cancel, launched = runner.Managed, Event(), []
+
+    def launch(args, feed):
+        lines = finished(args, feed).stdout.splitlines()[:2]
+
+        def start():
+            for line in lines:
+                feed(line)
+            cancel.set()
+            return lingering
+
+        lingering.start, lingering.stdout = start, "\n".join(lines)
+        launched.append((feed, lines[1]))
+        return lingering
+
+    monkeypatch.setattr(runner, "Managed", launch)
+    record = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, cancel)
+    assert record["outcome"] == "cancelled" and len(record["intervals"]) == 1
+    (raw,), (leg,) = record["raw"], record["legs"]
+    assert raw["text"] == lingering.stdout and raw["truncated"]
+    assert leg["end"] >= leg["launch_at"] and "exit" not in leg
+    lingering.wait.assert_not_called()  # Without a time limit it could block for ever.
+    assert process.NOT_STOPPED in record["warnings"]
+    assert not any("Command" in w for w in record["warnings"])
+
+    # It can print more after the record is saved.
+    store, saved = Store(tmp_path), json.dumps(record)
+    store.save(record)
+    assert store.read(record["id"])["raw"] == record["raw"]
+    feed, line = launched[0]
+    feed(line)
+    assert json.dumps(record) == saved
+
+    assert process.held()
+    again = runner.run(Plan(host=PEER, bind=WIFI), ENGINE, Event())
+    assert again["outcome"] == "invalid" and process.STILL_RUNNING in again["warnings"]
+    assert len(launched) == 1
+    lingering.poll.return_value = -9
+    assert not process.held()
 
 
 def test_clock_set_back_during_a_test_keeps_the_result(monkeypatch, live_engine):

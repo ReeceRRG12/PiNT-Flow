@@ -2,6 +2,7 @@
 
 import errno
 import json
+import os
 import queue
 import threading
 import time
@@ -13,7 +14,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
 
-from flow import control, transport
+from flow import control, process, transport
 from flow import endpoint as device_module
 from flow import engine as engine_module
 from flow.endpoint import Endpoint
@@ -740,6 +741,19 @@ def test_managed_test_waits_for_this_computers_own_test(controller, joined):
     assert controller.status == "Completed", controller.warnings
 
 
+def test_managed_test_waits_until_iperf3_has_stopped(controller, joined, lingering):
+    joined("Wired host", server=True)
+    client = joined("Laptop")
+    with pytest.raises(process.StopError):
+        process.stop(lingering)
+    run_group(controller, [client])
+    assert controller.status == "Failed" and not client.group
+    assert f"declined. {process.STILL_RUNNING}" in controller.warnings[-1]
+    lingering.poll.return_value = -9
+    run_group(controller, [client])
+    assert controller.status == "Completed", controller.warnings
+
+
 def test_long_approval_is_allowed_but_each_test_is_still_bounded(tmp_path):
     most = replace(
         PLAN, duration=600, warmup=10, idle=120, recovery=120, interval=0.25, streams=16
@@ -970,6 +984,24 @@ def test_used_invitation_is_recognised(gate):
     gate._tickets.pop(invitation.partition(".")[2])
     assert not gate.unused(invitation)
     assert not gate.unused(gate.invite(1e-9))
+
+
+@pytest.mark.parametrize("system", ["darwin", "linux", "win32"])
+@pytest.mark.parametrize("name", ["EHOSTUNREACH", "ENETUNREACH", "EACCES", "EADDRNOTAVAIL"])
+def test_failed_cancellable_join_gives_the_systems_reason(monkeypatch, system, name):
+    code, sock = getattr(errno, name), Mock()
+    sock.connect_ex.return_value = code
+    monkeypatch.setattr(transport, "socket", Mock(socket=Mock(return_value=sock)))
+    monkeypatch.setattr("sys.platform", system)
+    monkeypatch.setattr("ctypes.FormatError", lambda n: f"System {n}", raising=False)
+    with pytest.raises(ConnectionError) as shown:
+        transport._pair(
+            Mock(), "192.0.2.20", 5210, "a" * 64, "placeholder", "", threading.Event()
+        )
+    # os.strerror doesn't know Windows socket errors.
+    reason = f"System {code}" if system == "win32" else os.strerror(code)
+    assert str(shown.value) == f"Cannot reach 192.0.2.20 on port 5210. {reason}"
+    sock.close.assert_called_once()
 
 
 @pytest.mark.parametrize(

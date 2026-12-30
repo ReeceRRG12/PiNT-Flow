@@ -1351,6 +1351,30 @@ def test_history_refreshes_notes_and_raw_retention_on_the_selected_run(window):
     assert not page.kind.model().item(page.kind.findText("Raw iPerf3")).isEnabled()
 
 
+def test_history_replay_continues_when_another_test_ends(window):
+    page = window.history
+    archive(window, "Open")
+    window.history_button.click()
+    opened(window, "Open")
+    rid, events = page.current["id"], page.events
+    page.replay.click()
+    wait_for(window.app, lambda: page.time > 0)
+    window.store.annotate(rid, notes="Added by the controller")
+    archive(window, "Newer")
+    window.saved()
+
+    def refreshed():
+        assert not page.card.isHidden() and page.playback.isActive()
+        assert page.replay.text() == "Pause" and 0 < page.time < page.length
+        return not page.job and len(page.records) == 2
+
+    wait_for(window.app, refreshed)
+    assert page.current["id"] == rid and page.table.currentRow() == 1
+    assert "Added by the controller" in page.details.toPlainText()
+    assert page.events is events
+    page.replay.click()
+
+
 def test_history_checks_retention_after_the_export_dialog(window, monkeypatch, tmp_path):
     page = window.history
     archive(window, "First")

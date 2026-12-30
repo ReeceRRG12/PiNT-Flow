@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from flow import server
+from flow import process, server
 from flow.engine import Engine
 
 
@@ -175,3 +175,112 @@ def test_close_waits_for_explicit_retry_after_unconfirmed_shutdown(desk):
     QTest.keyClick(page.stop, Qt.Key_Space)
     wait(lambda: not window.isVisible())
     assert child.stop.call_count == 2 and page.task is None
+
+
+def closing_check(window, monkeypatch):
+    """The window is asked to close while iPerf3 is still being checked."""
+    child = window.server.server._process
+    on_stop(window.server.server)
+    child.stop.side_effect = lambda: setattr(child.poll, "return_value", 0)
+    # The server still has to stop, so close() is refused and the check then succeeds.
+    monkeypatch.setattr(window, "stock_engine", lambda: window.close() or Mock())
+
+
+def test_client_never_starts_a_test_once_flow_is_closing(desk, monkeypatch):
+    from flow import client_ui
+
+    window, wait = desk
+    client = window.client
+    run, question = Mock(), Mock(return_value=client_ui.QMessageBox.Yes)
+    monkeypatch.setattr(client_ui, "OFFLINE_NOTICE", "")
+    monkeypatch.setattr(client_ui, "run", run)
+    monkeypatch.setattr(client_ui.QMessageBox, "question", question)
+    client.transport.setCurrentText("iPerf3")
+    client.host.setText("192.0.2.9")
+    closing_check(window, monkeypatch)
+    client.begin()
+    assert window.closing and not client.testing and client.job is None
+    question.assert_not_called()
+    wait(lambda: not window.isVisible())
+    run.assert_not_called()
+
+
+def test_controller_never_joins_once_flow_is_closing(desk, monkeypatch):
+    from flow import control
+    from flow.model import Plan
+
+    window, wait = desk
+    page, endpoint = window.controller, Mock()
+    monkeypatch.setattr(control, "Endpoint", endpoint)
+    monkeypatch.setattr(page, "_plan", lambda: Plan(host="192.0.2.9", rate=1))
+    closing_check(window, monkeypatch)
+    page._connect()
+    assert window.closing and page.endpoint is None and page.job is None
+    endpoint.assert_not_called()
+    wait(lambda: not window.isVisible())
+
+
+def test_close_waits_for_a_history_export(desk):
+    window, wait = desk
+    window.server.task = None
+    release, written = Event(), []
+    window.history._work(lambda: release.wait(3), written.append)
+    try:
+        assert not window.close() and window.isVisible()
+        assert "History" in window.statusBar().currentMessage()
+        assert not written
+    finally:
+        release.set()
+    wait(lambda: not window.isVisible())
+    assert written == [True]
+
+
+def test_nothing_starts_until_iperf3_has_stopped(desk, monkeypatch, lingering):
+    from flow import client_ui, server_ui
+
+    window, wait = desk
+    host = window.server
+    host.task = None
+    host.setup.setEnabled(True)
+    for module in (client_ui, server_ui):
+        monkeypatch.setattr(module, "OFFLINE_NOTICE", "")
+    lookup = Mock(side_effect=AssertionError("Engine lookup"))
+    monkeypatch.setattr(window, "stock_engine", lookup)
+    with pytest.raises(process.StopError, match="could not confirm"):
+        process.stop(lingering)
+    window.activity.sync()
+    retry = window.activity.helper
+    assert retry.isVisible() and retry.isEnabled() and retry.text() == "Retry iPerf3 stop"
+
+    window.client.transport.setCurrentText("iPerf3")
+    for start in (window.client.begin, host._start):
+        window.notice("")
+        host.start.setEnabled(True)
+        start()
+        assert window.statusBar().currentMessage() == process.STILL_RUNNING
+    assert window.client.job is None and host.task is None
+    with pytest.raises(ValueError, match="Retry iPerf3 stop"):
+        window.video._require_idle()
+
+    retry.click()
+    assert not retry.isEnabled() and retry.text() == "Stopping iPerf3…"
+    wait(lambda: retry.isEnabled())
+    assert lingering.stop.call_count == 2 and retry.isVisible()
+    assert window.statusBar().currentMessage() == process.NOT_STOPPED
+    lingering.stop.side_effect = lambda: setattr(lingering.poll, "return_value", -9)
+    retry.click()
+    wait(lambda: not retry.isVisible())
+    window.video._require_idle()
+    assert not window.client._other_test()
+
+
+def test_close_keeps_trying_until_iperf3_has_stopped(desk, lingering):
+    window, wait = desk
+    window.server.task = None
+    with pytest.raises(process.StopError):
+        process.stop(lingering)
+    assert not window.close() and window.isVisible()
+    wait(lambda: lingering.stop.call_count >= 3)
+    assert window.isVisible() and "iPerf3" in window.statusBar().currentMessage()
+    lingering.stop.side_effect = lambda: setattr(lingering.poll, "return_value", -9)
+    wait(lambda: not window.isVisible())

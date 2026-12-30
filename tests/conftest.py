@@ -1,10 +1,23 @@
 """Keep legacy integration tests from opening their own sockets in a held build."""
 
+import subprocess
 from contextlib import contextmanager
+from unittest.mock import Mock
 
 import pytest
 
-from flow import safety
+from flow import process, safety
+
+
+@pytest.fixture
+def lingering():
+    """An iPerf3 that outlives every attempt to stop it. Give poll an exit code to end it."""
+    helper = Mock(child=object(), stdout="", stderr="", truncated=False, error="")
+    helper.poll.return_value = None
+    helper.stop.side_effect = subprocess.TimeoutExpired(["iperf3", "-c", "192.0.2.51"], 2)
+    yield helper
+    helper.poll.return_value = -9
+    assert not process.held()
 
 
 @pytest.fixture

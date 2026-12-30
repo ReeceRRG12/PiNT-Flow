@@ -10,6 +10,7 @@ from uuid import UUID
 
 from .brand import VERSION
 from .network import inspect_path, interfaces, mac_lan_ipv4, validate_host
+from .process import require_stopped
 from .runner import arguments, run
 from .server import Server
 from .transport import join
@@ -125,6 +126,7 @@ class Endpoint:
     def _alone(self):
         if self.other_test():
             raise ValueError("This computer is running its own test. Let it finish or stop it.")
+        require_stopped()
 
     def _client_path(self, plan):
         return inspect_path(

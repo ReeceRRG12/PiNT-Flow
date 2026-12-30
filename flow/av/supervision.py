@@ -3,6 +3,7 @@
 import json
 
 from ..metrics import Stream
+from ..process import StopError
 from .evidence import LossGuard, assess, blank
 from .plan import CRITERIA, SUPERVISION, TRANSPORT
 
@@ -368,12 +369,20 @@ class Supervisor:
         self.step += 1
         evidence = Evidence(self.settings, self.link, phase, rate, duration)
         self.progress(f"{phase.title()} · preparing {rate} Mbps for {duration} s")
+        unstopped = ""
         try:
             try:
                 self._arm(phase, rate, duration, deadline)
-                return self._watch(evidence, deadline)
+                trial = self._watch(evidence, deadline)
             finally:
-                self.owner.stop()
+                try:
+                    self.owner.stop()
+                except StopError as exc:
+                    # Keep the reason that ended this step, and still tell the peer.
+                    unstopped = str(exc)
+            if not unstopped:
+                return trial
+            status, reason = "inconclusive", ""
         except Halt as exc:
             status, reason = exc.status, str(exc)
         except (
@@ -397,7 +406,7 @@ class Supervisor:
         rows = evidence.guard.rows
         return blank(phase, rate, duration) | dict(
             status=status,
-            reason=reason,
+            reason=" ".join(filter(None, (reason, unstopped))),
             worst_interval=evidence.guard.worst,
             observed_s=min(duration, rows[-1]["end"]) if rows else 0,
         )

@@ -1,14 +1,17 @@
 """Session-only TLS. The peer must still be approved before any test actions."""
 
+import ctypes
 import errno
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import select
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 from collections.abc import Callable
@@ -267,6 +270,11 @@ class Gate:
         self._thread.join(1)
 
 
+def _reason(error):
+    # Windows uses its own socket codes, which os.strerror calls "Unknown error".
+    return ctypes.FormatError(error) if sys.platform == "win32" else os.strerror(error)
+
+
 def _check_pairing(cancel, deadline):
     if cancel.is_set():
         raise ValueError("Pairing cancelled.")
@@ -295,7 +303,7 @@ def _bound_connect(sock, source, address, cancel, deadline):
         _wait_socket(sock, True, cancel, deadline)
         code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     if code:
-        raise OSError(code, "Connection failed")
+        raise OSError(code, _reason(code))
     if source and sock.getsockname()[0] != source:
         raise ValueError("The control connection left the approved address.")
 

@@ -4,7 +4,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from .widgets import button, label, row
+from .process import NOT_STOPPED, held, stop_held
+from .widgets import Task, button, label, row
 
 
 class _Symbol(QLabel):
@@ -144,6 +145,8 @@ class Activity(QWidget):
         self.joined = button("Stop joined test", self._joined)
         self.update_stop = button("Cancel update", window.about.cancel.click)
         self.path = button("Checking path…", window.client_button.click)
+        self.helper = button("Retry iPerf3 stop", self.retry)
+        self.retrying = None
         for i, control in enumerate(
             (
                 self.link,
@@ -153,6 +156,7 @@ class Activity(QWidget):
                 self.joined,
                 self.update_stop,
                 self.path,
+                self.helper,
             )
         ):
             grid.addWidget(control, i // 3, i % 3)
@@ -171,6 +175,23 @@ class Activity(QWidget):
                 self.window.controller_button.click()
                 page.mode.setCurrentIndex(0)
                 page.listen.setFocus()
+
+    def retry(self):
+        """Try again to stop an iPerf3 that outlived its test."""
+        if self.retrying:
+            return
+
+        def finish(stopped):
+            self.retrying.deleteLater()
+            self.retrying = None
+            if not self.window.closing:
+                self.window.notice("iPerf3 has stopped." if stopped else NOT_STOPPED)
+            self.sync()
+
+        self.retrying = Task(self).start(
+            lambda _: stop_held(), finish, lambda error: finish(False)
+        )
+        self.sync()
 
     def _joined(self):
         page = self.window.controller
@@ -231,8 +252,19 @@ class Activity(QWidget):
             else "View join"
         )
         self.update_stop.setVisible(update)
+        stuck = bool(self.retrying) or held()
+        self.helper.setVisible(stuck)
+        self.helper.setEnabled(not self.retrying)
+        self.helper.setText("Stopping iPerf3…" if self.retrying else "Retry iPerf3 stop")
         self.setVisible(
             bool(
-                active or server or av or page.controller or page.endpoint or update or checking
+                active
+                or server
+                or av
+                or page.controller
+                or page.endpoint
+                or update
+                or checking
+                or stuck
             )
         )

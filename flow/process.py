@@ -10,6 +10,13 @@ import psutil
 
 from .safety import require_live
 
+NOT_STOPPED = "Flow could not confirm that iPerf3 stopped. It may still be running."
+STILL_RUNNING = "iPerf3 from an earlier test may still be running. Choose Retry iPerf3 stop."
+
+
+class StopError(RuntimeError):
+    """iPerf3 outlived an attempt to stop it. Flow holds on to it for another."""
+
 
 def stop_signals() -> list[int]:
     """Signals that end a command cleanly. iPerf3 would outlive Flow if a closed terminal
@@ -160,3 +167,46 @@ class Managed:
                 except psutil.NoSuchProcess:
                     pass
             self.wait(2)
+
+
+_held: list[Managed] = []
+_held_lock = threading.Lock()
+
+
+def stop(process: Managed) -> None:
+    """Stop a helper and confirm that it has gone. One that stays is held for another try."""
+    try:
+        process.stop()
+    except (OSError, RuntimeError, psutil.Error, subprocess.TimeoutExpired):
+        pass  # Only its exit decides. The error can hold a command line, so leave it out.
+    if process.child is None or process.poll() is not None:
+        return
+    with _held_lock:
+        if process not in _held:
+            _held.append(process)
+    raise StopError(NOT_STOPPED)
+
+
+def held() -> bool:
+    """Whether a helper that would not stop is still running. One can end at any time."""
+    with _held_lock:
+        _held[:] = [process for process in _held if process.poll() is None]
+        return bool(_held)
+
+
+def stop_held() -> bool:
+    """Try each one again, away from the interface. This can take three seconds each."""
+    with _held_lock:
+        waiting = list(_held)
+    for process in waiting:
+        try:
+            stop(process)
+        except StopError:
+            pass
+    return not held()
+
+
+def require_stopped() -> None:
+    """Traffic from an earlier test would affect the next one."""
+    if held():
+        raise ValueError(STILL_RUNNING)

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import ipaddress
-import os
 import select
 import socket
 import ssl
@@ -19,7 +17,7 @@ from . import native_protocol as protocol
 from . import network
 from .discovery import Advertisement
 from .safety import require_live
-from .transport import _identity
+from .transport import _identity, _reason
 
 PORT = 5202
 NAME = "PiNT Flow TCP/1"
@@ -66,11 +64,6 @@ def _ready(sock, writing, guard, deadline):
     )
     guard.check(deadline)
     return bool(reads or writes or errors)
-
-
-def _reason(error):
-    # Windows uses its own socket codes, which os.strerror calls "Unknown error".
-    return ctypes.FormatError(error) if sys.platform == "win32" else os.strerror(error)
 
 
 def _explain(exc, host, port):

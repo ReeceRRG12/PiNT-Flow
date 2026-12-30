@@ -467,7 +467,7 @@ def test_refusal_is_not_reported_as_permission_failure(transport):
 def test_failed_connections_say_what_to_check(transport, monkeypatch, system):
     sock, _, _ = transport
     monkeypatch.setattr(io.sys, "platform", system)
-    monkeypatch.setattr(io.ctypes, "FormatError", lambda n: f"System {n}", raising=False)
+    monkeypatch.setattr("ctypes.FormatError", lambda n: f"System {n}", raising=False)
 
     def said(error):
         sock.connect_ex.return_value = error

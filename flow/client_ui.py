@@ -25,6 +25,7 @@ from .engine import command
 from .exchange import reject_invitations
 from .model import Plan
 from .network import inspect_path, interfaces, native_path, validate_host
+from .process import STILL_RUNNING, held
 from .profiles import DEFAULTS, PROBED
 from .runner import arguments, run
 from .safety import OFFLINE_NOTICE
@@ -889,6 +890,9 @@ class Client(QWidget):
                 "This computer is in a managed test. Wait for it to finish, or stop it in Controller."
             )
             return True
+        if held():
+            self.window.notice(STILL_RUNNING)
+            return True
         return False
 
     def begin(self):
@@ -902,6 +906,8 @@ class Client(QWidget):
             return
         use_native = self.is_native
         engine = None if use_native else self.window.stock_engine()
+        if self.window.closing:
+            return
         if not use_native and not engine:
             self.chart.clear()
             self.fail("Select a trusted iPerf3 executable in Settings.")
@@ -934,8 +940,8 @@ class Client(QWidget):
                 != QMessageBox.Yes
             ):
                 return
-        # One may have started during the iPerf3 check or the question above.
-        if self._other_test():
+        # Flow may have begun to close, or another test to run, during the question above.
+        if self.window.closing or self._other_test():
             return
         self._prepare(
             "Preparing",

@@ -1,7 +1,7 @@
 name: Verify and package Flow on Apple Silicon
 on:
   push:
-    branches: ['release/0.4', 'release/0.5', 'release/0.6', 'release/0.6.1', 'release/0.6.2', 'release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4', 'release/0.7.5']
+    branches: ['release/0.4', 'release/0.5', 'release/0.6', 'release/0.6.1', 'release/0.6.2', 'release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4', 'release/0.7.5', 'release/0.7.6']
   workflow_dispatch:
 
 permissions:

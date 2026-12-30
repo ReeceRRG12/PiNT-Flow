@@ -1,4 +1,4 @@
-# PiNT Flow 0.7.5
+# PiNT Flow 0.7.6
 
 PiNT Flow measures how much data reaches a receiver between two computers. Choose **LAN speed test** for automatic upload and download measurements with PiNT Flow TCP/1. Choose **iPerf3** for a stock server, a Flow 0.3 peer, UDP or managed groups. Each end needs the same protocol. Flow never switches automatically.
 
@@ -20,6 +20,8 @@ Read the review beside Start before proceeding. Check the adapter and address, o
 When a test reports a newer route, the review follows that route. Check it before repeating a high-load test. **Stop AV** works while the engine is being checked. In Controller, **Disconnect** leaves a pending join visible until cancellation finishes. An invitation already sent may have been used.
 
 If Flow cannot confirm a server has stopped, keep the window open and choose **Retry stop** on Server or **Retry server stop** above the current page. Closing Flow waits for confirmation. Treat the port as potentially active until shutdown succeeds.
+
+iPerf3 can also outlive a Client, AV or managed test. Flow keeps what it measured and says that iPerf3 may still be running. Choose **Retry iPerf3 stop** above the current page. No other test or server starts until iPerf3 has gone. If you close Flow first, it keeps trying and closes once iPerf3 has stopped.
 
 | | PiNT Flow TCP/1 | iPerf3 compatibility |
 | --- | --- | --- |

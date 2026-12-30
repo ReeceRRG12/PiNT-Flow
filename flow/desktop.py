@@ -35,6 +35,7 @@ from .history_ui import History
 from .model import Plan
 from .native import NAME as NATIVE_NAME
 from .network import interfaces
+from .process import held
 from .safety import OFFLINE_NOTICE
 from .server_ui import ServerPage
 from .start_ui import Activity, Start
@@ -498,20 +499,26 @@ class Window(QMainWindow):
             event.ignore()
             return
         endpoint = self.controller.endpoint
-        if (
-            self.history.av.busy
-            or self.av_lookup
-            or (endpoint and endpoint.busy)
-            or any(
-                job and job.thread.is_alive()
-                for job in (self.client.job, self.video.job, self.controller.job)
-            )
-        ):
+        testing = (endpoint and endpoint.busy) or any(
+            job and job.thread.is_alive()
+            for job in (self.client.job, self.video.job, self.controller.job)
+        )
+        history = self.history.job or self.history.av.busy
+        if testing or history or self.av_lookup:
             self.notice(
                 "Stopping the AV test…"
                 if self.video.job
+                else "Waiting for History to finish…"
+                if history and not testing
                 else "Waiting for the test to finish saving…"
             )
+            event.ignore()
+            QTimer.singleShot(100, self.close)
+            return
+        if held():
+            # iPerf3 would outlive Flow and could keep sending.
+            self.activity.retry()
+            self.notice("iPerf3 has not stopped yet. Flow will close when it does.")
             event.ignore()
             QTimer.singleShot(100, self.close)
             return

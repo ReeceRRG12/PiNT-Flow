@@ -7,7 +7,7 @@ import sys
 import psutil
 
 from ..network import native_path, verify_device
-from ..process import Managed
+from ..process import Managed, require_stopped, stop
 from ..safety import require_live
 from .plan import SEQUENCE, trial_arguments
 
@@ -61,6 +61,7 @@ def command(engine, settings, link, peer, device, rate, duration):
 class Iperf:
     def __init__(self, settings, link, engine, peer, *, expected_device=None):
         require_live()
+        require_stopped()
         path = native_path(
             link.peer_ip, link.port, link.local_ip, expected_device=expected_device
         )
@@ -139,6 +140,6 @@ class Iperf:
         return events, ended
 
     def stop(self):
-        process, self.process = self.process, None
-        if process and process.child is not None and process.poll() is None:
-            process.stop()
+        if self.process is not None:
+            stop(self.process)
+            self.process = None

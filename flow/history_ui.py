@@ -372,23 +372,27 @@ class History(QWidget):
         query = self.search.text().strip()
         status = self.outcome.currentText().lower() if self.outcome.currentIndex() else ""
         source = self.source.currentData()
+        rid = self.current["id"] if keep and self.current else None
         self.count.setText("Loading history…")
 
         def search():
-            return [
+            records = [
                 r
                 for r in self.store.list_runs(query, status)
                 if not source or (r.get("source") or "unknown") == source
             ]
+            # The open run may have gained notes or lost its raw captures.
+            fresh = self.store.read(rid) if any(r["id"] == rid for r in records) else None
+            return records, fresh, _details(fresh) if fresh else ""
 
-        def show(records):
-            self.records = records
-            for i, record in enumerate(records):
+        def show(result):
+            self.records, fresh, text = result
+            for i, record in enumerate(self.records):
                 if keep and record["id"] == self.wanted:
                     self.page, index = divmod(i, _PAGE)
                     self._list(index)
-                    # The same run may have gained notes or lost its raw captures.
-                    self.current = None
+                    if fresh and self.current and self.current["id"] == rid == self.wanted:
+                        self._renew(fresh, text)
                     self._select(index)
                     return
             self.page = 0
@@ -461,6 +465,15 @@ class History(QWidget):
                 self._display(result)
 
         self._work(read, show)
+
+    def _renew(self, record, text):
+        """Update the open run in place. A replay, its position and the chart carry on."""
+        self.current = record
+        if self.details.toPlainText() != text:
+            position = self.details.verticalScrollBar().value()
+            self.details.setPlainText(text)
+            self.details.verticalScrollBar().setValue(position)
+        self._formats()
 
     def _display(self, result):
         self.current, text, self.events = result

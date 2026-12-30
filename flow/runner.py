@@ -18,7 +18,7 @@ from .network import (
     stock_device,
     verify_device,
 )
-from .process import Managed
+from .process import Managed, StopError, require_stopped, stop
 from .safety import require_live
 
 UDP_LIMIT = (
@@ -250,6 +250,7 @@ def run(
             "path": path,
         }
         record["legs"].append(entry)
+        stuck = False
 
         def stamp(point):
             offset = entry.get("engine_start", entry["start"]) + plan.warmup
@@ -284,6 +285,8 @@ def run(
                     raise ValueError("iPerf3 connection does not match the selected path.")
 
         def feed(line):
+            if stuck:
+                return  # The evidence is already saved.
             entry["output_at"] = elapsed()
             if stream:
                 points = reader.feed(line)
@@ -334,8 +337,13 @@ def run(
         finally:
             active_engine = None
             if proc.poll() is None:
-                proc.stop()
-            entry["exit"] = proc.wait()
+                try:
+                    stop(proc)
+                except StopError as exc:
+                    stuck = True
+                    record["warnings"].append(str(exc))
+            if not stuck:  # Waiting for its exit code has no time limit.
+                entry["exit"] = proc.wait()
             entry["end"] = elapsed()
             if proc.stderr:
                 record["warnings"].append(proc.stderr[:2048])
@@ -347,7 +355,7 @@ def run(
                     {
                         "format": "ndjson" if stream else "json",
                         "text": raw,
-                        "truncated": proc.truncated,
+                        "truncated": proc.truncated or stuck,
                     }
                 )
             else:
@@ -389,6 +397,7 @@ def run(
         plan.validate()
         check()
         require_live()
+        require_stopped()
         for direction in plan.legs:
             arguments(plan, engine, plan.host, direction, expected_device=expected_device)
         path = record["path"] = route()

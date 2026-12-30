@@ -6,7 +6,7 @@ Choose **Test a link → Advanced** to find rate limits or iPerf3 controls. **Ho
 
 Use **Stop** on Client or **Stop link test** from any page while the test is running. Both controls switch off when you request a stop or measurement finishes. During **Saving result…**, the outcome is already decided. Wait for the result before starting another test. If saving fails, the result stays on screen with a warning. The offline example never adds a History entry.
 
-If you stop an upload-then-download test during the download, look for **Cancelled** in History. The completed upload can still have a receiver result. Any iPerf3 intervals from the interrupted download describe only that part of the transfer. Closing the window while Flow saves a finished test lets the save finish without changing its outcome.
+If you stop an upload-then-download test during the download, look for **Cancelled** in History. The completed upload can still have a receiver result. Any iPerf3 intervals from the interrupted download describe only that part of the transfer. Closing the window while Flow saves a finished test lets the save finish without changing its outcome. A History export, import or removal also finishes before Flow closes.
 
 ## iPerf3 profiles
 
