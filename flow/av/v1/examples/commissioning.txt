@@ -21,26 +21,26 @@ Variable follows content and input, from below 150 Mbps up to a 750 Mbps peak.
 Sources · Crestron 9496, DM-NVX-363 specifications and features, and 8879D p. 23.
 Crestron specifies non-blocking design and a full gigabit per endpoint.
 
-Trials · requested / sender / receiver · lost packets · loss · jitter
-Probe 5/5 s · clean · 100 / 99.99936 / 99.99936 Mbps · 0 packets · 0% · 0.1 ms
+Trials · requested / sender / receiver (Mbps) · lost packets · loss · jitter
+Probe 5/5 s · clean · 100 Mbps / 99.99936 Mbps / 99.99936 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 99.9936 Mbps · 0 packets · 0% · 0.1 ms
-Probe 5/5 s · clean · 200 / 199.99872 / 199.99872 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 200 Mbps / 199.99872 Mbps / 199.99872 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 199.9968 Mbps · 0 packets · 0% · 0.1 ms
-Probe 5/5 s · clean · 300 / 300 / 300 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 300 Mbps / 300 Mbps / 300 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 300 Mbps · 0 packets · 0% · 0.1 ms
-Probe 5/5 s · clean · 400 / 399.99936 / 399.99936 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 400 Mbps / 399.99936 Mbps / 399.99936 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 399.9936 Mbps · 0 packets · 0% · 0.1 ms
-Probe 5/5 s · clean · 500 / 499.99872 / 499.99872 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 500 Mbps / 499.99872 Mbps / 499.99872 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 499.9968 Mbps · 0 packets · 0% · 0.1 ms
-Probe 5/5 s · clean · 600 / 600 / 600 Mbps · 0 packets · 0% · 0.1 ms
+Probe 5/5 s · clean · 600 Mbps / 600 Mbps / 600 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 600 Mbps · 0 packets · 0% · 0.1 ms
-Probe 5/5 s · borderline · 700 / 699.99936 / 699.888 Mbps · 58 packets · 0.015909% · 0.1 ms
+Probe 5/5 s · borderline · 700 Mbps / 699.99936 Mbps / 699.888 Mbps · 58 packets · 0.015909% · 0.1 ms
   Worst 2 to 3 s · 699.4464 Mbps · 58 packets · 0.079542% · 0.15 ms
   Packet loss in the receiver evidence.
-Repeat 5/5 s · borderline · 700 / 699.99936 / 699.888 Mbps · 58 packets · 0.015909% · 0.1 ms
+Repeat 5/5 s · borderline · 700 Mbps / 699.99936 Mbps / 699.888 Mbps · 58 packets · 0.015909% · 0.1 ms
   Worst 2 to 3 s · 699.4464 Mbps · 58 packets · 0.079542% · 0.15 ms
   Packet loss in the receiver evidence.
-Confirm 30/30 s · clean · 600 / 600 / 600 Mbps · 0 packets · 0% · 0.1 ms
+Confirm 30/30 s · clean · 600 Mbps / 600 Mbps / 600 Mbps · 0 packets · 0% · 0.1 ms
   Worst 0 to 1 s · 600 Mbps · 0 packets · 0% · 0.1 ms
 
 One paced UDP stream, 1,200 B payload. Estimate 70 B extra on tagged IPv4 Ethernet.

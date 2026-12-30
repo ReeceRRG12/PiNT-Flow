@@ -3,6 +3,7 @@ import socket
 import sqlite3
 import threading
 from dataclasses import replace
+from datetime import UTC, timedelta, timezone
 
 import pytest
 
@@ -125,6 +126,18 @@ def test_search_finds_the_time_that_history_shows(tmp_path):
         assert store.list_runs(query) == [early]
     # A time from a result file or an export still works.
     assert store.list_runs("07-02t11") == [late]
+
+
+def test_local_offsets_distinguish_repeated_hours_and_keep_unknown_times():
+    # Same local wall clock on the two sides of the UK autumn clock change.
+    first = {"started": "2026-10-25T00:30:00Z"}
+    second = {"started": "2026-10-25T01:30:00+00:00"}
+    assert local_time(first, zone=timezone(timedelta(hours=1))) == "2026-10-25 01:30:00+01:00"
+    assert local_time(second, zone=UTC) == "2026-10-25 01:30:00+00:00"
+    west = timezone(-timedelta(hours=3, minutes=30))
+    assert local_time(first, zone=west, sep="\n") == "2026-10-24\n21:00:00-03:30"
+    for value in (None, "", "bad date", "2026-10-25T01:30:00"):
+        assert local_time({"started": value}) == "Unknown time"
 
 
 def test_details_can_be_added_to_a_saved_run(tmp_path):

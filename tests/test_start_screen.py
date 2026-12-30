@@ -3,6 +3,7 @@
 import os
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -17,6 +18,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from flow import desktop, safety
+from flow.exchange import export, load
+from flow.model import Plan, new_run
 from flow.widgets import theme
 from tests.test_av_history import EXAMPLE, sample
 from tests.test_ui import offline_ui, wait_for
@@ -221,6 +224,47 @@ def test_keyboard_history_walkthroughs_and_no_traffic(
     assert h.baseline["label"] == "SIMULATED AP-A" and len(w.store.list_runs()) == 2
     assert w.client.check is None and w.video.job is w.client.job is w.server.task is None
     assert not w.video.approve.isChecked() and not w.video.token.text()
+
+
+def test_history_live_file_claim_and_local_start(desk, monkeypatch, tmp_path):
+    h, app = desk.history, QApplication.instance()
+    start = "2026-10-25T01:30:00+00:00"
+    local = datetime.fromisoformat(start).astimezone().isoformat(" ", "seconds")
+    fixture = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+    claim = dict(fixture, source="live", started=start, warnings=[], raw=[])
+    path = tmp_path / "claim.json"
+    export(claim, path, "json")
+    # Existing archives did not record whether a live-labelled run came from a file.
+    local_run = new_run(Plan(), "fixture")
+    local_run.update(started=None, ended=None, elapsed=0)
+    desk.store.save(local_run)
+    simulation = new_run(Plan(), "fixture", simulated=True)
+    simulation.update(ended=simulation["started"], elapsed=0, outcome="simulated")
+    desk.store.save(simulation)
+    desk.start.compare.click()
+    wait_for(app, lambda: not h.job and h.current is not None)
+    assert "SIMULATED" in h.subtitle.text()
+    notice = Mock()
+    monkeypatch.setattr(desk, "notice", notice)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+    h.import_button.click()
+    wait_for(app, lambda: not h.job and h.current and h.current["id"] == claim["id"])
+    assert "Origin unverified" in notice.call_args.args[0]
+    h.source.setCurrentIndex(h.source.findData("live"))
+    wait_for(app, lambda: not h.job and h.table.rowCount() == 2)
+    for row in range(2):
+        assert "Live as recorded" in h.table.item(row, 3).text()
+    assert h.table.item(0, 1).text().replace("\n", " ") == local
+    assert h.table.item(1, 1).text() == "Unknown time"
+    assert "LIVE AS RECORDED" in h.subtitle.text() and local in h.subtitle.text()
+    assert "cannot verify its origin" in h.details.toPlainText()
+    h.pin.click()
+    h.table.setCurrentCell(1, 0)
+    wait_for(app, lambda: not h.job and h.current and h.current["started"] is None)
+    assert "LIVE AS RECORDED" in h.base_name.text() and local in h.base_name.text()
+    assert h.baseline["source"] == h.current["source"] == "live"
+    assert h.current["id"] == local_run["id"] and "IMPORTED" not in h.subtitle.text()
+    assert desk.store.read(claim["id"]) == claim
 
 
 @pytest.mark.parametrize("kind", ["link", "host", "av"])

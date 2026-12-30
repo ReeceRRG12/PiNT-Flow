@@ -22,7 +22,7 @@ This snapshot covers [Flow 0.7.1](https://github.com/ReeceRRG12/PiNT-Flow/releas
 | --- | --- | --- | --- | --- |
 | 0.7.1 | Windows 10 or 11 x64, Apple Silicon Mac | Physical TCP/1 and iPerf3 paths, adapter selection, local network permissions and cancellation | Expected/untested | [Desktop targets and limits][readiness] |
 | 0.7.1 | Linux x86-64 host or Raspberry Pi 4B | Headless TCP/1, service recovery and mDNS across a physical LAN | Expected/untested | [Hardware gaps][readiness] |
-| 0.7.1 | Two physical AV endpoints | Supervised UDP, higher rates, reverse diagnostics and stop behaviour under congestion | Expected/untested | [Live beta limits](readiness.md#071-measurement-modes) |
+| 0.7.1 | Two physical AV endpoints | Supervised UDP, higher rates, reverse diagnostics and stop behaviour under congestion | Expected/untested | [Live beta limits](https://github.com/ReeceRRG12/PiNT-Flow/blob/v0.7.1/docs/readiness.md#071-measurement-modes) |
 | 0.7.1 | All platforms | IPv6 peers for PiNT Flow TCP/1 and supervised AV. Both require IPv4. | Unsupported | [Native address checks](../flow/native_io.py) and [AV address checks](../flow/av/live.py) |
 | 0.7.1 | Windows iPerf3 server | Parallel or simultaneous UDP streams. The server accepts one UDP stream at a time. | Unsupported | [iPerf3 limits](measurement.md#iperf3-compatibility) |
 

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .av_history import AV_MAX_BYTES, compare_results, parse_result
+from .exchange import source_label
 from .storage import local_time
 from .widgets import Task, button, label, row, wrap_names
 
@@ -68,7 +69,7 @@ def _read_page(store, page, select):
             and summary["reverse"] == result["settings"]["reverse"]
             and summary["outcome"] == result["outcome"]
         ):
-            when = local_time({"started": summary["kept"]})
+            when = local_time({"started": summary["kept"]}, sep="\n")
         saved[key] = (evidence, when)
     return page, saved, total
 
@@ -242,14 +243,14 @@ class AVHistory(QWidget):
         self.page = page
         self.saved = saved
         rows = [(f.key, f"File {-f.key}\n{f.name}", f) for f in self.files]
-        rows.extend((key, f"#{key}\n{when}", item) for key, (item, when) in saved.items())
+        rows.extend((key, f"#{key}  {when}", item) for key, (item, when) in saved.items())
         self.previous.setVisible(total > _PAGE)
         self.next.setVisible(total > _PAGE)
         self.previous.setEnabled(page > 0)
         self.next.setEnabled((page + 1) * _PAGE < total)
         self.count = error or (
             f"{len(self.files)} open · {total} kept locally"
-            + (" · Times show when kept" if total else "")
+            + (" · Local times show when kept" if total else "")
             if rows
             else "No AV results yet. Open a file or keep a finished AV test."
         )
@@ -263,7 +264,7 @@ class AVHistory(QWidget):
                     r, settings = item.result, item.result["settings"]
                     values = (
                         name,
-                        r["source"].title(),
+                        source_label(r["source"]),
                         settings["profile"],
                         ("Reverse" if settings["reverse"] else "Forward") + "\n" + r["outcome"],
                     )

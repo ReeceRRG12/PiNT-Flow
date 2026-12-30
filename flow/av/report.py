@@ -83,11 +83,13 @@ def report(result):
                 "Crestron specifies non-blocking design and a full gigabit per endpoint.",
             ]
         )
-    lines.extend(["", "Trials · requested / sender / receiver · lost packets · loss · jitter"])
+    lines.extend(
+        ["", "Trials · requested / sender / receiver (Mbps) · lost packets · loss · jitter"]
+    )
     for t in result["trials"]:
         lines.append(
             f"{t['phase'].title()} {t['observed_s']}/{t['duration_s']} s · {t['status']} · "
-            f"{t['requested_mbps']} / {_value(t['sender_mbps'], '')} / {_value(t['receiver_mbps'])} · "
+            f"{_value(t['requested_mbps'])} / {_value(t['sender_mbps'])} / {_value(t['receiver_mbps'])} · "
             f"{_value(t['lost_packets'], ' packets')} · {_value(t['loss_percent'], '%')} · "
             f"{_value(t['jitter_ms'], ' ms')}"
         )

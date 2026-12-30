@@ -37,6 +37,44 @@ def test_stock_duplicate_and_round_trip(tmp_path):
         assert not native.stat().st_mode & 0o077
 
 
+@pytest.mark.parametrize("redact", [False, True])
+def test_live_file_claim_is_qualified_without_rewriting_exported_data(tmp_path, redact):
+    # A portable file can claim a live run even without a verifiable origin.
+    start = "2026-10-25T01:30:00Z"
+    run = dict(load(FIX), source="live", started=start, warnings=[], raw=[])
+    path = tmp_path / "claim.json"
+    export(run, path, "json")
+    store = Store(tmp_path)
+    store.save(load(path))
+    saved = Store(tmp_path).read(run["id"])
+    assert saved == run
+    report = tmp_path / "run.html"
+    export(saved, report, "html", redact=redact)
+    html = report.read_text()
+    assert "LIVE AS RECORDED" in html and "cannot verify its origin" in html
+    assert ("REDACTED" in html) == redact and start in html
+    export(saved, path, "json", redact=redact)
+    data = json.loads(path.read_text())
+    assert data["source"] == "live" and data["started"] == start
+    if not redact:
+        assert load(path) == run
+    for kind in ("summary", "intervals"):
+        csv_path = tmp_path / f"{kind}.csv"
+        export(saved, csv_path, kind, redact=redact)
+        with csv_path.open(encoding="utf-8-sig", newline="") as f:
+            row = next(csv.DictReader(f))
+        assert row["source"] == "live" and row["started"] == start
+
+
+@pytest.mark.parametrize("source", ["simulated", "imported", "unknown"])
+def test_other_html_sources_keep_their_own_warnings(tmp_path, source):
+    path = tmp_path / "run.html"
+    export(dict(load(FIX), source=source, warnings=[]), path, "html")
+    html = path.read_text()
+    assert source.upper() in html and "LIVE AS RECORDED" not in html
+    assert ("Origin unverified" in html) == (source != "simulated")
+
+
 def test_raw_leg_formats(tmp_path):
     record = load(FIX)
     line = '{"event":"start","data":{}}\r\n'

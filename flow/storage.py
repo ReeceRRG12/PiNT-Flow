@@ -32,13 +32,15 @@ def _text(data):
         yield str(data).casefold()
 
 
-def local_time(record):
-    """When a test started, in this computer's time zone. Results and exports keep UTC."""
-    started = str(record.get("started") or "Unknown time")
+def local_time(record, *, sep=" ", zone=None):
+    """Display the offset at this instant. Stored timestamps and exports stay in UTC."""
     try:
-        return datetime.fromisoformat(started).astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    except (ValueError, OverflowError, OSError):
-        return started[:19].replace("T", " ")
+        started = datetime.fromisoformat(record.get("started"))
+        if started.tzinfo is None:
+            return "Unknown time"
+        return started.astimezone(zone).isoformat(sep=sep, timespec="seconds")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "Unknown time"
 
 
 def _av_summary(raw):

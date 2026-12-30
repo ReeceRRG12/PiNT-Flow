@@ -493,10 +493,18 @@ def _table(headers, rows):
     return f"<table><thead><tr>{heading}</tr></thead><tbody>{body}</tbody></table>"
 
 
+LIVE_NOTICE = "The record reports a live test. A file cannot verify its origin or endpoints."
+
+
+def source_label(source):
+    """Saved records carry a source claim, not proof of where the test ran."""
+    return "Live as recorded" if source == "live" else (source or "unknown").title()
+
+
 def _html(r):
     title = escape(NAME) + " | Network performance"
     cfg = r["config"]
-    source = r["source"].upper()
+    source = source_label(r["source"]).upper()
     tag = " · REDACTED" if r.get("redacted") else ""
     report = [
         f"""<!doctype html><html lang="en-GB"><head><meta charset="utf-8">
@@ -529,7 +537,9 @@ small{{color:#475a70}}
     report.append(
         f"<p>{_show(cfg.get('protocol'))} · {_show(r['role'])} · {_show(r['engine'])}</p>"
     )
-    if r["source"] in ("imported", "unknown"):
+    if r["source"] == "live":
+        report.append(f"<p>{LIVE_NOTICE}</p>")
+    elif r["source"] in ("imported", "unknown"):
         report.append("<p>Origin unverified. This record may be simulated.</p>")
     if r.get("observed"):
         path = r["observed"]

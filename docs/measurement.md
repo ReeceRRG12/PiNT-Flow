@@ -5,8 +5,8 @@ Read the **engine**, **source**, **outcome** and **direction** together. A recei
 ## Describing a result
 
 * Record the Flow version on each computer if known. An engine version or a file format such as `network.run/1` cannot identify the Flow build that made the recording.
-* Say whether the result came from a simulation, hosted runner or physical link. A file marked **Live** records a claim about its origin. It cannot verify which computers or path were used.
-* In **Runs**, the list shows when the test started in this computer’s time zone. In **AV results**, the saved list shows when you kept the result. Use the live AV start time in UTC when available. Include the UTC offset when quoting a local time.
+* Say whether the result came from a simulation, hosted runner or physical link. **Live as recorded** means the record describes a live test. A file cannot verify which computers or path were used. This label also covers older records where History cannot tell how the run was added.
+* **Runs** shows when the test started. The saved **AV results** list shows when you kept the result. Both use this computer’s local time with the UTC offset at that instant. Keep the offset when quoting a time, particularly when clocks go back. For example, `01:30:00+01:00` is an hour before `01:30:00+00:00` on the same day. Use **Start (UTC)** in AV details for the measurement time, when available.
 * Separate the requested rate from sender and receiver measurements in Mbps. Report elapsed time in seconds, loss in packets and per cent, and jitter in milliseconds. Mark missing values as unavailable. Keep possible causes separate from observations.
 
 Review [exports](profiles.md) before sharing. Redacted ordinary results can still contain exact times. Both live AV JSON and the plain-text report contain endpoint IP addresses. Share a sanitised excerpt and keep the original private.

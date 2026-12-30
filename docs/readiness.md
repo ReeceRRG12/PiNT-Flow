@@ -1,8 +1,8 @@
 # PiNT Flow readiness
 
-## 0.7.1 measurement modes
+## 0.7.2 measurement modes
 
-See the [0.7.1 validation matrix](validation.md) for dated results by platform, the scope of each hosted check and gaps in physical testing.
+The [0.7.1 validation matrix](validation.md) records checks on that release. Its hosted results do not establish coverage for 0.7.2.
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 

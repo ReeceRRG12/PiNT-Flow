@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from flow.av_history_ui import open_evidence
 from flow.history_ui import History
 from flow.storage import Store
-from tests.test_av_history import EXAMPLE, sample
+from tests.test_av_history import EXAMPLE, live_shape, sample
 from tests.test_ui import wait_for
 
 
@@ -84,6 +85,27 @@ def test_pair_is_temporary_and_failed_open_keeps_both_columns(history, tmp_path,
     idle(av)
     assert saved.read_bytes() == other.read_bytes()
     assert not history.store.list_runs() and not history.owner.reuse.called
+
+
+def test_kept_time_is_local_and_distinct_from_recorded_utc_start(history, monkeypatch):
+    av = history.av
+    kept = "2026-12-02T12:00:00+00:00"
+    monkeypatch.setattr("flow.storage.utc", lambda: kept)
+    record = live_shape(sample())
+    raw = json.dumps(record).encode()
+    key = history.store.save_av(raw)
+    av.refresh()
+    idle(av)
+    local = datetime.fromisoformat(kept).astimezone().isoformat(" ", "seconds")
+    assert local in av.listing.item(0, 0).text().replace("\n", " ")
+    assert "Local times show when kept" in av.notice.text()
+    assert av.listing.item(0, 1).text() == "Live as recorded"
+    fields = {
+        av.details.item(i, 0).text(): av.details.item(i, 1).text()
+        for i in range(av.details.rowCount())
+    }
+    assert fields["Start (UTC)"] == record["measurement"]["started_utc"]
+    assert history.store.read_av(key) == raw
 
 
 def test_sequential_open_and_keep_finished_av(history, tmp_path, monkeypatch):

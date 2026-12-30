@@ -104,6 +104,20 @@ def test_receiver_guard_and_missing_data_end_early(local):
         assert result["recommended_mbps"] is None
 
 
+@pytest.mark.parametrize(
+    "sender,shown", [(None, "unavailable"), (0, "0 Mbps"), (9.75, "9.75 Mbps")]
+)
+def test_trial_rates_keep_units_without_receiver_data(sender, shown):
+    result = play("missing")
+    (trial,) = result["trials"]
+    trial["sender_mbps"] = sender
+    assert trial["receiver_mbps"] is None
+    text = report(result)
+    assert "requested / sender / receiver (Mbps)" in text
+    assert f"{trial['requested_mbps']} Mbps / {shown} / unavailable" in text
+    assert "unavailable Mbps" not in text
+
+
 def test_sender_shortfall_is_not_a_path_failure():
     (trial,) = play("sender")["trials"]
     assert trial["status"] == "inconclusive" and "Sender" in trial["reason"]

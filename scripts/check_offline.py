@@ -37,7 +37,9 @@ SUITES = {
     "runner": "plan udp_port_selection udp_port_exhaustion_and_unexpected_errors",
     "server": "bad_settings safe_preview",
     "shutdown_offline": "*",
-    "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names details_can_be_added_to_a_saved_run annotation_respects_history_quota home_folder profiles",
+    "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names "
+    "search_finds_the_time_that_history_shows local_offsets_distinguish_repeated_hours_and_keep_unknown_times "
+    "details_can_be_added_to_a_saved_run annotation_respects_history_quota home_folder profiles",
     "update_storage": "*",
     "windows_package": "*",
 }

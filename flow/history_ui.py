@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from .av_history_ui import AVHistory
 from .chart import Timeline
 from .comparison import compare, summarise
+from .exchange import LIVE_NOTICE, source_label
 from .model import Plan
 from .storage import local_time
 from .widgets import Task, button, combo, label, panel, row
@@ -81,16 +82,18 @@ def _title(r):
     return value[:70] if isinstance(value, str) and value else "Unnamed"
 
 
-def _state(r):
-    return f"{r.get('source') or 'unknown'}   ·   {r.get('outcome') or 'unknown'}".upper()
+def _state(r, separator="   ·   "):
+    return source_label(r.get("source")) + separator + (r.get("outcome") or "unknown").title()
 
 
 def _details(r):
     lines = [
-        f"Run   {r['id']}    ·    {local_time(r)}",
+        f"Run   {r['id']}    ·    Started (local)   {local_time(r)}",
         str(r.get("notes") or ""),
         *[str(w)[:400] for w in (r.get("warnings") or [])[:20]],
     ]
+    if r.get("source") == "live":
+        lines.insert(1, LIVE_NOTICE)
     for s in (r.get("summaries") or [])[:40]:
         lines.append(
             f"Run {s.get('repetition') or 1}   {s.get('direction')} {s.get('role')}   "
@@ -219,8 +222,10 @@ class History(QWidget):
             ]
         )
         self.outcome.setAccessibleName("Filter by outcome")
-        self.source = combo(["All sources", "Live", "Imported", "Simulated", "Unknown"])
-        self.source.setAccessibleName("Filter by source")
+        self.source = combo(["All sources"])
+        for source in ("live", "imported", "simulated", "unknown"):
+            self.source.addItem(source_label(source), source)
+        self.source.setAccessibleName("Filter by recorded source")
         self.debounce = QTimer(self)
         self.debounce.setSingleShot(True)
         self.debounce.timeout.connect(self.refresh)
@@ -229,7 +234,8 @@ class History(QWidget):
         self.source.currentIndexChanged.connect(self.refresh)
         self.import_button = button("Import…", self._import, "primary")
         layout.addLayout(row(self.search, self.outcome, self.source, self.import_button))
-        self.table = _table(["Run", "Started", "Transport", "Source / outcome"], 176)
+        self.table = _table(["Run", "Started (local)", "Transport", "Source / outcome"], 176)
+        self.table.verticalHeader().setDefaultSectionSize(48)
         self.table.setStyleSheet(self.table.styleSheet() + "QTableWidget {min-height:154px}")
         self.table.setAccessibleName("Local results, most recent first")
         self.table.currentCellChanged.connect(self._select)
@@ -365,7 +371,7 @@ class History(QWidget):
         self.pending = ""
         query = self.search.text().strip()
         status = self.outcome.currentText().lower() if self.outcome.currentIndex() else ""
-        source = self.source.currentText().lower() if self.source.currentIndex() else ""
+        source = self.source.currentData()
         self.count.setText("Loading history…")
 
         def search():
@@ -414,12 +420,12 @@ class History(QWidget):
             [
                 (
                     _title(r),
-                    local_time(r),
+                    local_time(r, sep="\n"),
                     " · ".join(
                         str((r.get("config") or {}).get(k) or "?")
                         for k in ("protocol", "direction")
                     ),
-                    _state(r).replace("   ·   ", " · ").title(),
+                    _state(r, "\n"),
                 )
                 for r in records
             ],
@@ -460,7 +466,7 @@ class History(QWidget):
         self.current, text, self.events = result
         r = self.current
         self.title.setText(_title(r))
-        self.subtitle.setText(_state(r) + "    ·    " + local_time(r))
+        self.subtitle.setText(_state(r).upper() + "    ·    Started (local) " + local_time(r))
         self.details.setPlainText(text)
         self.summary.setText(
             "    ·    ".join(
@@ -532,8 +538,8 @@ class History(QWidget):
         if not r:
             return
         self.base_name.setText(
-            f"Baseline   {_title(r)}   ·   {local_time(r)}"
-            + ("   ·   SIMULATED" if r.get("source") == "simulated" else "")
+            f"Baseline   {_title(r)}   ·   {source_label(r.get('source')).upper()}"
+            f"   ·   Started (local) {local_time(r)}"
         )
         same = r["id"] == self.current["id"]
         self.delta.setVisible(not same)
@@ -616,10 +622,16 @@ class History(QWidget):
         def read():
             from .exchange import load
 
-            self.store.save(load(Path(name)))
+            record = load(Path(name))
+            self.store.save(record)
+            return record["source"]
 
-        def imported(_):
-            self.owner.notice("Run added to local history.")
+        def imported(source):
+            self.owner.notice(
+                "Imported run marked LIVE. Origin unverified."
+                if source == "live"
+                else "Run added to local history."
+            )
             self.refresh()
 
         self._work(read, imported)
