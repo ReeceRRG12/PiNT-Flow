@@ -12,7 +12,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 import shiboken6
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -146,6 +146,7 @@ def fake_link(monkeypatch):
 def configure(page, role):
     page.owner = SimpleNamespace(
         stock_engine=Mock(return_value=object()),
+        prepare_av_engine=lambda cancel, ready, failed: ready(page.owner.stock_engine()),
         closing=False,
         client=SimpleNamespace(testing=False, sources={("Link A", "192.0.2.1"): "Ethernet"}),
         server=SimpleNamespace(task=None),
@@ -232,7 +233,7 @@ def test_engine_lookup_cannot_revive_approval(fake_link, page, action):
     configure(page, "peer")
 
     def lookup():
-        page.begin()  # Re-entry during Qt's nested event loop.
+        page.begin()  # Re-entry while the first engine check is pending.
         if action == "stop":
             page.stop.click()
         elif action == "close":
@@ -424,6 +425,56 @@ def test_av_rechecks_adapter_after_engine_check(fake_link, page):
     fake_link.run_client.assert_not_called()
 
 
+@pytest.mark.parametrize("action", ["stop", "close", "edit", "complete"])
+def test_delayed_av_check_keeps_input_responsive(page, fake_link, monkeypatch, action):
+    from flow import desktop
+
+    configure(page, "peer")
+    started, release = threading.Event(), threading.Event()
+    approved = object()
+
+    def delayed(path, *, cancel):
+        assert path == "fixture" and cancel is page.cancel
+        started.set()
+        assert release.wait(2)
+        return approved
+
+    monkeypatch.setattr(desktop, "discover", delayed)
+    owner = QObject(page)
+    for key, value in vars(page.owner).items():
+        setattr(owner, key, value)
+    page.owner = owner
+    owner._show_engine = Mock()
+    owner.file = Mock()
+    owner.file.text.return_value = "fixture"
+    owner.prepare_av_engine = lambda *args: desktop.Window._lookup_av_engine(owner, *args)
+    fake_link.run_peer.return_value = av.simulate(page.settings(), approved=True)
+    page.approve.click()
+    try:
+        page.start.click()
+        wait_for(started.is_set)
+        assert page.starting and page.stop.isEnabled() and page.testing
+        if action == "stop":
+            QTimer.singleShot(0, lambda: QTest.keyClick(page.stop, Qt.Key_Space))
+            wait_for(page.cancel.is_set)
+        elif action == "close":
+            owner.closing = True
+            page.halt()
+        elif action == "edit":
+            owner.file.text.return_value = "changed"
+        assert not fake_link.run_peer.called
+    finally:
+        release.set()
+    wait_for(lambda: not page.starting and not page.job)
+    assert not page.testing and not page.approve.isChecked()
+    assert owner.av_lookup is None
+    assert (
+        owner._show_engine.call_count
+        == fake_link.run_peer.call_count
+        == int(action == "complete")
+    )
+
+
 @pytest.mark.parametrize("light", [False, True])
 def test_keep_av_is_explicit_and_preserves_evidence_on_failure(page, light):
     page.setStyleSheet(theme(light))
@@ -435,10 +486,11 @@ def test_keep_av_is_explicit_and_preserves_evidence_on_failure(page, light):
     keep.side_effect = ValueError("Archive full.")
     page.keep.setFocus()
     QTest.keyClick(page.keep, Qt.Key_Space)
-    keep.assert_called_once_with(result)
+    keep.assert_called_once()
+    assert keep.call_args.args[0] is result
     assert "Archive full" in page.saved.text() and page.keep.isEnabled()
     assert page.result == result and page.save.isEnabled()
-    keep.side_effect = None
+    keep.side_effect = lambda result, saved, failed: saved()
     QTest.keyClick(page.keep, Qt.Key_Space)
     assert "Simulated" in page.saved.text() and not page.keep.isEnabled()
     assert keep.call_count == 2 and not page.approve.isChecked()

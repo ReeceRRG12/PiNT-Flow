@@ -56,7 +56,8 @@ def test_bundled_discovery(tmp_path, monkeypatch):
     )
     calls = []
 
-    def probe(path, flag):
+    def probe(path, flag, *, cancel):
+        assert cancel is None
         calls.append((path, flag))
         return "iperf 3.22.2" if flag == "--version" else "-c -s -p -J -t"
 
@@ -75,6 +76,24 @@ def test_bundled_discovery(tmp_path, monkeypatch):
         binary.symlink_to(custom)
         with pytest.raises(ValueError, match="outside the application"):
             discover()
+
+
+def test_cancelled_probe_stops_helper_and_skips_next_check(monkeypatch):
+    from unittest.mock import Mock
+
+    process = Mock()
+    process.poll.return_value = None
+    factory = Mock(return_value=process)
+    cancel = Mock()
+    cancel.is_set.side_effect = (False, True)
+    cancel.wait.return_value = True
+    monkeypatch.setattr(engines, "Managed", factory)
+    for flag in ("--version", "--help"):
+        with pytest.raises(ValueError, match="Cancelled"):
+            engines.probe("fixture", flag, cancel=cancel)
+    process.start.assert_called_once()
+    process.stop.assert_called_once()
+    factory.assert_called_once_with(["fixture", "--version"])
 
 
 def test_missing_wrong(tmp_path, monkeypatch, live_io):

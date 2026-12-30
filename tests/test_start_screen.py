@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,7 +12,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 import shiboken6
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -39,7 +40,7 @@ def desk(tmp_path, monkeypatch):
         w.stock_engine.assert_not_called()
         assert w.engine is None and w.about.client.network is None
     finally:
-        wait_for(app, lambda: not w.history.job)
+        wait_for(app, lambda: not w.history.job and not w.history.av.busy)
         w.close()
         shiboken6.delete(w)
 
@@ -170,6 +171,8 @@ def test_keyboard_history_walkthroughs_and_no_traffic(
     press(h.tabs, Qt.Key_Right)
     assert not h.playback.isActive()
     v = h.av
+    wait_for(app, lambda: not v.busy)
+    settle()
     assert v.isVisible() and not h.runs.isVisible()
     press(h.tabs, Qt.Key_Tab)
     other = tmp_path / "second.json"
@@ -178,6 +181,8 @@ def test_keyboard_history_walkthroughs_and_no_traffic(
         QFileDialog, "getOpenFileNames", lambda *_: ([str(EXAMPLE), str(other)], "")
     )
     press(v.open)
+    wait_for(app, lambda: not v.busy)
+    settle()
     assert "Identical" in v.summary.text() and inside(w, v.summary)
     assert v.baseline.result["highest_clean_mbps"] == 600
     assert (
@@ -203,8 +208,11 @@ def test_keyboard_history_walkthroughs_and_no_traffic(
     assert not w.store.list_av()[1]
     w.video.keep.setFocus()
     press(w.video.keep)
+    wait_for(app, lambda: not v.busy)
     assert w.store.list_av()[1] == 1
     w.history_button.click()
+    wait_for(app, lambda: not v.busy)
+    settle()
     assert (
         v.current.result["ceiling_reached_cleanly"]
         and v.current.result["highest_clean_mbps"] == 735
@@ -268,3 +276,50 @@ def test_editing_engine_revokes_pending_av_approval(desk, monkeypatch):
     desk.video.approve.setChecked(True)
     desk.load_engine(save=True)
     assert not desk.video.approve.isChecked()
+
+
+def test_global_stop_works_during_a_blocked_av_save(desk, monkeypatch):
+    w, app = desk, QApplication.instance()
+    entered, release = threading.Event(), threading.Event()
+    save = w.store.save_av
+
+    def blocked(data):
+        entered.set()
+        assert release.wait(2)
+        return save(data)
+
+    monkeypatch.setattr(w.store, "save_av", blocked)
+    w.video_button.click()
+    w.video.finish(sample("edge"))
+    w.client.testing = True
+    w.client.stop.setEnabled(True)
+    try:
+        w.video.keep.click()
+        wait_for(app, entered.is_set)
+        w.show_start()
+        assert w.activity.link.isVisible()
+        QTimer.singleShot(0, w.activity.link.click)
+        wait_for(app, w.client.cancel.is_set)
+        assert w.history.av.busy and not w.video.keep.isEnabled()
+    finally:
+        release.set()
+        w.client.unlock()
+    wait_for(app, lambda: not w.history.av.busy)
+    assert w.store.list_av()[1] == 1
+
+
+def test_disconnect_keeps_pending_join_visible(desk):
+    page = desk.controller
+    page.endpoint = SimpleNamespace(busy=False, close=Mock())
+    page.job = Mock()
+    try:
+        page._disconnect()
+        page.endpoint.close.assert_called_once_with(wait=False)
+        desk.show_start()
+        assert desk.activity.joined.isVisible()
+        assert "Cancelling join" in page.identity.text()
+    finally:
+        page.job = None
+        page._update()
+    desk.activity.sync()
+    assert not page.endpoint and desk.activity.joined.isHidden()

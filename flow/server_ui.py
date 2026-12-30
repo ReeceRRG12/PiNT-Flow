@@ -49,6 +49,7 @@ class ServerPage(QWidget):
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.task = self.scan = self.server = self.ending = None
         self.cancel = Event()
+        self.retry_stop = self.closing = False
         self.addresses = []
         self.adapters = []
         root = QVBoxLayout(self)
@@ -420,7 +421,7 @@ class ServerPage(QWidget):
         if OFFLINE_NOTICE:
             self.owner.notice(OFFLINE_NOTICE)
             return
-        if not self.start.isEnabled():
+        if self.closing or not self.start.isEnabled():
             return
         if self.owner.video.testing:
             self.owner.notice("Wait for the AV video path test to finish or stop it first.")
@@ -429,8 +430,8 @@ class ServerPage(QWidget):
         if not self.is_native and not engine:
             self.owner.notice("Select a trusted local iPerf3 executable in Settings first.")
             return
-        # A pending address refresh can complete while iPerf3 is being checked.
-        if self.bind.missing or self.owner.video.testing:
+        # The engine check can process a pending address refresh or window close.
+        if self.closing or self.bind.missing or self.owner.video.testing:
             return
         device = self.bind.selected_device()
         self._capabilities()
@@ -472,13 +473,35 @@ class ServerPage(QWidget):
             self.server.start(expected_device=device)
 
     def _stop(self):
+        if self.ending is not None:
+            return
+        self.retry_stop = False
         self.stop.setEnabled(False)
         self.state.setText("Stopping")
         self.cancel.set()
         if self.server:
             self.ending = self.pool.submit(self.server.stop)
+        self.timer.start(200)
+
+    def _unconfirmed(self, error):
+        # Keep the listener, its disabled setup and the global Stop action until
+        # an operator retries. Do not continually reissue a failed stop.
+        self.timer.stop()
+        self.retry_stop = True
+        self.setup.setEnabled(False)
+        self.stop.setText("Retry stop")
+        self.stop.setEnabled(True)
+        message = f"The server may still be running. {error} Choose Retry stop."
+        self.detail.setText(message)
+        self.detail.show()
+        self.owner.notice(message)
+        if self.isVisible():
+            self.stop.setFocus()
+            self.owner.pages.currentWidget().ensureWidgetVisible(self.stop)
 
     def _poll(self):
+        if self.retry_stop:
+            return
         if self.scan and self.scan.done() and not self.task:
             scan, self.scan = self.scan, None
             self.refresh.setEnabled(True)
@@ -490,12 +513,22 @@ class ServerPage(QWidget):
             if not self.scan:
                 self.timer.stop()
             return
+        # A status snapshot can precede the stop worker's final exception.
+        # Wait for its result before releasing the server or looking up status.
+        if self.ending is not None:
+            if not self.ending.done():
+                return
+            failure = self.ending.exception()
+            self.ending = None
+            if failure:
+                self._unconfirmed(str(failure))
+                return
         if not self.task.done():
             return
         status = self.server.status() if self.server else {}
         state = status.get("state", "Failed")
         active = status.get("running", False)
-        if self.cancel.is_set():
+        if self.cancel.is_set() and state != "Failed":
             state = "Stopping" if active else "Stopped"
         self.state.setText(state)
         minutes, seconds = divmod(int(status.get("elapsed", 0)), 60)
@@ -504,6 +537,10 @@ class ServerPage(QWidget):
         self.client.setText(f"Current client   {client}" if client else "No client connected")
         self.review.setText(self._host_review(client))
         error = status.get("error") or str(self.task.exception() or "")
+        if active and state == "Failed":
+            # The watcher can also fail to stop an expired or aborted listener.
+            self._unconfirmed(error)
+            return
         if active:
             if not self.is_native:
                 self._examples(status["addresses"])
@@ -517,29 +554,29 @@ class ServerPage(QWidget):
                 details += f"\nmDNS unavailable. Enter {status['bind']} on the client."
             self.detail.setText(f"{status['engine']}   ·   {details}")
             self.detail.show()
-            if self.ending and self.ending.done() and (failure := self.ending.exception()):
-                self.ending = None
-                self.owner.notice(f"The server may still be running. {failure}")
-                self.stop.setEnabled(True)
         else:
             self.task = self.server = self.ending = None
             self.stop.setEnabled(False)
-            self.setup.setEnabled(True)
+            self.stop.setText("Stop server")
+            self.setup.setEnabled(not self.closing)
             self.detail.hide()
-            if error and not self.cancel.is_set():
+            if error and state == "Failed":
                 self.detail.setText(error)
                 self.detail.show()
                 self.owner.notice(error)
+            if self.closing:
+                self.shutdown()
+                QTimer.singleShot(0, self.owner, self.owner.close)
 
     def shutdown(self):
+        self.closing = True
+        if self.task is not None:
+            if self.retry_stop:
+                self.stop.setFocus()
+                self.owner.pages.currentWidget().ensureWidgetVisible(self.stop)
+            elif not self.cancel.is_set():
+                self._stop()
+            return
         self.timer.stop()
         self.cancel.set()
-        stopped = True
-        if self.server:
-            try:
-                self.server.stop()
-            except RuntimeError as exc:
-                # Closing must still end a group session and wait for a running test.
-                stopped = False
-                self.owner.notice(str(exc))
-        self.pool.shutdown(wait=stopped, cancel_futures=True)
+        self.pool.shutdown(wait=False, cancel_futures=True)

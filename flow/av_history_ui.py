@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QIODevice, QSaveFile, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFileDialog,
     QHeaderView,
     QMessageBox,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from .av_history import AV_MAX_BYTES, compare_results, parse_result
 from .storage import local_time
-from .widgets import button, label, row, wrap_names
+from .widgets import Task, button, label, row, wrap_names
 
 _PAGE = 25
 
@@ -29,6 +30,10 @@ class Evidence:
     name: str
     data: bytes
     result: dict
+
+    @property
+    def title(self):
+        return f"File {-self.key} · {self.name[:80]}" if self.key < 0 else self.name
 
 
 def open_evidence(path: Path, key: int) -> Evidence:
@@ -44,6 +49,30 @@ def open_evidence(path: Path, key: int) -> Evidence:
     return Evidence(key, path.name, data, parse_result(data))
 
 
+def _read_page(store, page, select):
+    # Parse at most one page off the UI thread. Arrow keys then need no further I/O.
+    page, rows, total = store.av_page(page, _PAGE, select)
+    saved = {}
+    for key, summary, data in rows:
+        try:
+            result = parse_result(data)
+        except ValueError:
+            saved[key] = (None, "Unreadable")
+            continue
+        evidence = Evidence(key, f"Saved #{key}", data, result)
+        when = "Bad summary"
+        if (
+            summary
+            and summary["source"] == result["source"]
+            and summary["profile"] == result["settings"]["profile"]
+            and summary["reverse"] == result["settings"]["reverse"]
+            and summary["outcome"] == result["outcome"]
+        ):
+            when = local_time({"started": summary["kept"]})
+        saved[key] = (evidence, when)
+    return page, saved, total
+
+
 class AVHistory(QWidget):
     review_requested = Signal()
 
@@ -53,6 +82,11 @@ class AVHistory(QWidget):
         self.page = 0
         self.files = []
         self.current = self.baseline = None
+        self.selected_key = None
+        self.saved = {}
+        self.keys = []
+        self.job = None
+        self.waiting = []
         self.next_file = -1
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -140,64 +174,99 @@ class AVHistory(QWidget):
         for i in range(self.details.rowCount()):
             self.details.setRowHeight(i, self.details.sizeHintForRow(i) + 8)
 
-    def refresh(self, page=0, select=None):
-        error = ""
-        try:
-            saved, total = self.store.list_av(page * _PAGE, _PAGE)
-            if page and not saved:
-                return self.refresh()
-        except ValueError as exc:
-            # Rebuild from open files alone so no old row can act on a new file.
-            saved, total, page = [], 0, 0
-            error = f"Saved AV results unavailable. {exc}"
+    @property
+    def busy(self):
+        return self.job is not None or bool(self.waiting)
+
+    def _work(self, message, fn, done, failed=None):
+        """Serialise archive work without disabling navigation or the global Stop."""
+        if self.job:
+            # A finished test can be kept while an earlier archive task is pending.
+            self.waiting.append((message, fn, done, failed))
+            return
+        before = QApplication.focusWidget()
+        self.setEnabled(False)
+        moved = QApplication.focusWidget()
+        self.notice.setText(message)
+
+        def finish(value, error=False):
+            self.job.deleteLater()
+            self.job = None
+            self.setEnabled(True)
+            if before and before is not moved and QApplication.focusWidget() is moved:
+                before.setFocus()
+            if error:
+                self.notice.setText(value[:180])
+                if failed:
+                    failed(value)
+            else:
+                done(value)
+            if self.waiting and not self.job:
+                self._work(*self.waiting.pop(0))
+
+        self.job = Task(self).start(lambda _: fn(), finish, lambda e: finish(e, True))
+
+    def save(self, data, done, failed=None):
+        self._work("Keeping AV result…", lambda: self.store.save_av(data), done, failed)
+
+    def refresh(self, page=0, select=None, *, swap=None, review=False):
+        if self.job:
+            # Re-entering History must not queue up duplicate reads or lose a pending save.
+            return
+
+        def show(result):
+            page, saved, total = result
+            if swap:
+                if select not in saved or not saved[select][0]:
+                    self.notice.setText(f"Saved #{select} is no longer available.")
+                    return
+                self.baseline = swap
+            self._list(page, saved, total, select)
+            if review and self.isVisible():
+                self.details.setFocus()
+
+        def failed(message):
+            error = f"Saved AV results unavailable. {message}"
+            if swap:
+                self.notice.setText(error)
+            else:
+                self._list(0, {}, 0, select, error)
+                if review and self.isVisible():
+                    self.details.setFocus()
+
+        self._work(
+            "Loading AV results…", lambda: _read_page(self.store, page, select), show, failed
+        )
+
+    def _list(self, page, saved, total, select, error=""):
         self.page = page
-        rows = [
-            (
-                f.key,
-                f.name,
-                f.result["source"],
-                f.result["settings"]["profile"],
-                f.result["settings"]["reverse"],
-                f.result["outcome"],
-            )
-            for f in self.files
-        ]
-        for key, record in saved:
-            kept = local_time({"started": record["kept"]})
-            rows.append(
-                (
-                    key,
-                    f"#{key} · {kept}",
-                    record["source"],
-                    record["profile"],
-                    record["reverse"],
-                    record["outcome"],
-                )
-            )
+        self.saved = saved
+        rows = [(f.key, f"File {-f.key}\n{f.name}", f) for f in self.files]
+        rows.extend((key, f"#{key}\n{when}", item) for key, (item, when) in saved.items())
         self.previous.setVisible(total > _PAGE)
         self.next.setVisible(total > _PAGE)
         self.previous.setEnabled(page > 0)
         self.next.setEnabled((page + 1) * _PAGE < total)
-        self.notice.setText(
-            error
-            or (
-                f"{len(self.files)} open · {total} kept locally"
-                + (" · Times show when kept" if total else "")
-                if rows
-                else "No AV results yet. Open a file or keep a finished AV test."
-            )
+        self.count = error or (
+            f"{len(self.files)} open · {total} kept locally"
+            + (" · Times show when kept" if total else "")
+            if rows
+            else "No AV results yet. Open a file or keep a finished AV test."
         )
         self.keys = [r[0] for r in rows]
         with QSignalBlocker(self.listing):
             self.listing.clearContents()
             self.listing.setRowCount(len(rows))
-            for i, (key, name, source, profile, reverse, outcome) in enumerate(rows):
-                values = (
-                    ("File\n" + name if key < 0 else name.replace(" · ", "\n")),
-                    source.title(),
-                    profile,
-                    ("Reverse" if reverse else "Forward") + "\n" + outcome,
-                )
+            for i, (_, name, item) in enumerate(rows):
+                values = (name, "", "", "")
+                if item:
+                    r, settings = item.result, item.result["settings"]
+                    values = (
+                        name,
+                        r["source"].title(),
+                        settings["profile"],
+                        ("Reverse" if settings["reverse"] else "Forward") + "\n" + r["outcome"],
+                    )
                 for j, value in enumerate(values):
                     self.listing.setItem(i, j, QTableWidgetItem(value))
             index = self.keys.index(select) if select in self.keys else 0
@@ -206,17 +275,23 @@ class AVHistory(QWidget):
         self._select(index if rows else -1)
 
     def _select(self, index, *_):
+        self.notice.setText(self.count)
+        self.selected_key = None
         self.current = None
         if index >= 0:
-            key = self.keys[index]
+            key = self.selected_key = self.keys[index]
             if key < 0:
                 self.current = next(f for f in self.files if f.key == key)
             else:
-                try:
-                    data = self.store.read_av(key)
-                    self.current = Evidence(key, f"Saved #{key}", data, parse_result(data))
-                except ValueError as exc:
-                    self.notice.setText(f"Cannot read AV evidence. {exc}")
+                self.current, when = self.saved[key]
+                if not self.current:
+                    self.notice.setText(
+                        f"Cannot read saved #{key}. Remove it or select another result."
+                    )
+                elif when == "Bad summary":
+                    self.notice.setText(
+                        f"Damaged summary for #{key}. Showing original evidence."
+                    )
         self._display()
 
     def _display(self):
@@ -224,14 +299,14 @@ class AVHistory(QWidget):
         self.pin.setEnabled(bool(current and (not base or current.key != base.key)))
         self.keep.setEnabled(bool(current and current.key < 0))
         self.export.setEnabled(bool(current))
-        self.remove.setEnabled(bool(current))
+        self.remove.setEnabled(self.selected_key is not None)
         self.remove.setText("Close file" if current and current.key < 0 else "Remove…")
         self.clear.setVisible(bool(base))
         self.baseline_name.setVisible(bool(base))
         self.summary.setVisible(bool(current))
         self.details.setVisible(bool(current))
         if base:
-            self.baseline_name.setText(wrap_names(f"Baseline · {base.name[:80]}"))
+            self.baseline_name.setText(wrap_names(f"Baseline · {base.title}"))
         if not current:
             return
         pair = base and current.key != base.key
@@ -244,7 +319,7 @@ class AVHistory(QWidget):
             summary = "Select another result to compare against this baseline."
         elif pair:
             self.baseline_name.setText(
-                wrap_names(f"Baseline · {base.name[:80]}\nSelected · {current.name[:80]}")
+                wrap_names(f"Baseline · {base.title}\nSelected · {current.title}")
             )
         self.summary.setText(summary)
         table = self.details
@@ -271,12 +346,16 @@ class AVHistory(QWidget):
         if len(paths) > 2:
             self.notice.setText("Choose one or two AV results at a time.")
             return
-        try:
-            # Validate the whole selection before replacing even temporary evidence.
-            files = [open_evidence(Path(p), self.next_file - i) for i, p in enumerate(paths)]
-        except (OSError, ValueError) as exc:
-            self.notice.setText(f"Nothing opened. {str(exc)[:180]}")
-            return
+        first = self.next_file
+        # Validate the whole selection before replacing even temporary evidence.
+        self._work(
+            "Opening AV results…",
+            lambda: [open_evidence(Path(p), first - i) for i, p in enumerate(paths)],
+            self._opened,
+            lambda message: self.notice.setText(f"Nothing opened. {message[:180]}"),
+        )
+
+    def _opened(self, files):
         self.next_file -= len(files)
         if len(files) == 2:
             self.baseline = files[0]
@@ -285,12 +364,15 @@ class AVHistory(QWidget):
         self.files = [files[-1]]
         if self.baseline and self.baseline.key < 0:
             self.files.append(self.baseline)
-        self.refresh(select=files[-1].key)
-        self.details.setFocus()
+        self.refresh(select=files[-1].key, review=True)
 
     def _pin(self):
-        previous, self.baseline = self.baseline, self.current
-        if previous and previous.key in self.keys:
+        previous = self.baseline
+        if previous and previous.key not in self.keys:
+            self.refresh(select=previous.key, swap=self.current)
+            return
+        self.baseline = self.current
+        if previous:
             self.listing.setCurrentCell(self.keys.index(previous.key), 0)
         else:
             self._display()
@@ -301,40 +383,37 @@ class AVHistory(QWidget):
 
     def _keep(self):
         current = self.current
-        try:
-            key = self.store.save_av(current.data)
-        except ValueError as exc:
-            self.notice.setText(str(exc))
-            return
-        self.files.remove(current)
-        if self.baseline is current:
-            self.baseline = Evidence(key, f"Saved #{key}", current.data, current.result)
-        self.refresh(select=key)
+
+        def kept(key):
+            self.files.remove(current)
+            if self.baseline is current:
+                self.baseline = Evidence(key, f"Saved #{key}", current.data, current.result)
+            self.refresh(select=key)
+
+        self.save(current.data, kept)
 
     def _remove(self):
-        current = self.current
-        if current.key < 0:
-            self.files.remove(current)
-        else:
-            if (
-                QMessageBox.question(
-                    self,
-                    "Remove AV result",
-                    f"Remove {current.name} from local History?",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.No,
-                )
-                != QMessageBox.Yes
-            ):
-                return
-            try:
-                self.store.delete_av(current.key)
-            except ValueError as exc:
-                self.notice.setText(str(exc))
-                return
-        if self.baseline and self.baseline.key == current.key:
-            self.baseline = None
-        self.refresh(self.page)
+        key = self.selected_key
+
+        def removed(_):
+            if self.baseline and self.baseline.key == key:
+                self.baseline = None
+            self.refresh(self.page)
+
+        if key < 0:
+            self.files.remove(self.current)
+            removed(None)
+        elif (
+            QMessageBox.question(
+                self,
+                "Remove AV result",
+                f"Remove Saved #{key} from local History?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            == QMessageBox.Yes
+        ):
+            self._work("Removing AV result…", lambda: self.store.delete_av(key), removed)
 
     def _export(self):
         current = self.current
@@ -346,12 +425,18 @@ class AVHistory(QWidget):
         )
         if not path:
             return
-        target = QSaveFile(path)
-        if (
-            not target.open(QIODevice.WriteOnly)
-            or target.write(current.data) != len(current.data)
-            or not target.commit()
-        ):
-            self.notice.setText(f"Could not export AV evidence. {target.errorString()}")
-            return
-        self.notice.setText("Original AV JSON exported.")
+
+        def write():
+            target = QSaveFile(path)
+            if (
+                not target.open(QIODevice.WriteOnly)
+                or target.write(current.data) != len(current.data)
+                or not target.commit()
+            ):
+                raise ValueError(f"Could not export AV evidence. {target.errorString()}")
+
+        self._work(
+            "Exporting AV result…",
+            write,
+            lambda _: self.notice.setText("Original AV JSON exported."),
+        )

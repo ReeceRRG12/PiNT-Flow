@@ -41,6 +41,29 @@ def local_time(record):
         return started[:19].replace("T", " ")
 
 
+def _av_summary(raw):
+    """A damaged index entry must not prevent access to the original evidence."""
+    from .av.plan import PROFILES
+    from .exchange import _timestamp
+
+    if not raw:
+        return None
+    try:
+        item = json.loads(raw.decode("utf-8"))
+        if (
+            isinstance(item, dict)
+            and item["source"] in ("live", "simulated")
+            and item["profile"] in PROFILES
+            and type(item["reverse"]) is bool
+            and item["outcome"] in ("completed", "inconclusive", "cancelled", "stopped")
+            and _timestamp(item["kept"])
+        ):
+            return item
+    except (ValueError, TypeError, KeyError, RecursionError):
+        pass
+    return None
+
+
 class Store:
     LIMIT = 512 << 20
     RAW_LIMIT = 64 << 20
@@ -184,14 +207,40 @@ class Store:
                 "INSERT INTO av_results (body,summary) VALUES (?,?)", (data, summary)
             ).lastrowid
 
+    @staticmethod
+    def _av_rows(db, offset, limit, *, bodies=False):
+        from .av_history import AV_MAX_BYTES
+
+        # Read summaries as bounded bytes so even bad UTF-8 affects only its own ID.
+        rows = db.execute(
+            "SELECT id, CASE WHEN length(cast(summary AS blob)) <= 1024 "
+            "THEN cast(summary AS blob) END, "
+            "CASE WHEN ? AND typeof(body)='blob' AND length(body) BETWEEN 1 AND ? "
+            "THEN body END FROM av_results ORDER BY id DESC LIMIT ? OFFSET ?",
+            (bodies, AV_MAX_BYTES, limit, offset),
+        )
+        return [(key, _av_summary(raw), data) for key, raw, data in rows]
+
     def list_av(self, offset=0, limit=25):
         with self.db() as db:
             total = db.execute("SELECT count(*) FROM av_results").fetchone()[0]
-            rows = db.execute(
-                "SELECT id,summary FROM av_results ORDER BY id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
-            )
-            return [(key, json.loads(summary)) for key, summary in rows], total
+            rows = self._av_rows(db, offset, limit)
+            return [(key, summary) for key, summary, _ in rows], total
+
+    def av_page(self, page, limit, select=None):
+        """Seek and read a bounded page in one snapshot, including after removals."""
+        if not 1 <= limit <= 25 or page < 0:
+            raise ValueError("Invalid AV history page.")
+        with self.db() as db:
+            total = db.execute("SELECT count(*) FROM av_results").fetchone()[0]
+            if select is not None and select > 0:
+                newer = db.execute(
+                    "SELECT count(*) FROM av_results WHERE id > ?", (select,)
+                ).fetchone()[0]
+                page = newer // limit
+            page = min(page, max(0, total - 1) // limit)
+            rows = self._av_rows(db, page * limit, limit, bodies=True)
+            return page, rows, total
 
     def read_av(self, key: int) -> bytes:
         from .av_history import AV_MAX_BYTES

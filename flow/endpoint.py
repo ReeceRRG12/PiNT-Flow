@@ -163,11 +163,13 @@ class Endpoint:
             raise ValueError("Create a fresh endpoint to join.")
         self.code = f"{secrets.randbelow(1000000):06d}"
         info = self._info()
-        ch = join(host, port, invite)
+        if self.closed.is_set():
+            return
+        ch = join(host, port, invite, cancel=self.closed)
+        self.channel = ch
         if self.closed.is_set():
             ch.close()
             return
-        self.channel = ch
         self.status = "Pending"
         ch.send(info)
         self.worker = threading.Thread(target=self._listen, daemon=True)
@@ -343,8 +345,8 @@ class Endpoint:
                         if self.engine.supports("--server-max-duration")
                         else 0,
                     )
-                    s.start()
                     self.listeners.append(s)
+                    s.start()
             except Exception:
                 self.cancel()
                 raise

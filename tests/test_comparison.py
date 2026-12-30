@@ -133,6 +133,7 @@ def test_history_offline_inspect_compare_replay_and_export(tmp_path, monkeypatch
     from uuid import uuid4
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import shiboken6
     from PySide6.QtWidgets import QApplication, QFileDialog
 
     from flow.exchange import load
@@ -203,3 +204,5 @@ def test_history_offline_inspect_compare_replay_and_export(tmp_path, monkeypatch
     finally:
         page.close()
         app.processEvents()
+        # Destroy the standalone History tree before PySide tears down its children.
+        shiboken6.delete(page)

@@ -1,6 +1,7 @@
 """Pre-test reviews with synthetic adapters and no engine, listener or route lookup."""
 
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,11 +10,12 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 import shiboken6
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from flow import client_ui, native, server_ui
+from flow.widgets import Task
 from tests.test_ui import wait_for
 
 
@@ -114,6 +116,72 @@ def test_long_names_wrap_only_in_review_labels(pages):
     for review in (client.estimate, server.review):
         assert name not in review.text()
         assert name in review.text().replace("\u200b", "")
+
+
+def test_worker_route_replaces_preview_and_ignores_late_inspection(pages, monkeypatch):
+    c, _ = pages
+    app = QApplication.instance()
+    c.host.setText("192.0.2.20")
+    c.bind.setCurrentIndex(1)
+    old = dict(
+        interface="LAN A",
+        source="192.0.2.10",
+        destination="192.0.2.20",
+        family="IPv4",
+        kind="Ethernet",
+        warnings=[],
+    )
+    new = dict(old, interface="LAN B", source="192.0.2.12", destination="192.0.2.21")
+    release = threading.Event()
+    monkeypatch.setattr(client_ui, "native_path", lambda *a, **k: release.wait(2) and old)
+    c.inspect()
+    try:
+        c.event_data("path", new)
+    finally:
+        release.set()
+    wait_for(app, lambda: c.check is None)
+    assert c.route_preview == new and "LAN B" in c.path.text()
+    c.choose_stock()
+    c.host.setText("fixture.example")
+    c.route_preview = old
+    c.preview()
+    assert "LAN A" in c.estimate.text()
+    c.path_action.show()
+    c.event_data("path", new)
+    c.unlock()
+    assert c.path_action.isHidden()
+    for text in (c.estimate.text(), c.path.text()):
+        assert "LAN B" in text and "192.0.2.21" in text and "LAN A" not in text
+
+
+def test_completed_path_and_measurement_tasks_are_disposed(pages, monkeypatch):
+    c, _ = pages
+    app = QApplication.instance()
+    c.bind.setCurrentIndex(1)
+    c.host.setText("192.0.2.20")
+    path = dict(
+        interface="LAN A",
+        source="192.0.2.10",
+        destination="192.0.2.20",
+        family="IPv4",
+        kind="Ethernet",
+        warnings=[],
+    )
+    inspect = Mock(side_effect=[path, ValueError("unavailable")] * 2)
+    monkeypatch.setattr(client_ui, "native_path", inspect)
+    for _ in range(4):
+        c.inspect()
+        wait_for(app, lambda: c.check is None)
+    assert inspect.call_count == 4
+    finished, failed = Mock(), Mock()
+    monkeypatch.setattr(c, "finish", finished)
+    for work in (lambda emit: 1, Mock(side_effect=ValueError("failed"))):
+        c._measure(work, failed)
+        wait_for(app, lambda: c.job is None)
+    finished.assert_called_once_with(1)
+    failed.assert_called_once_with("failed")
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert not c.findChildren(Task)
 
 
 def test_host_review_distinguishes_listener_lifetime_and_load_limits(pages):

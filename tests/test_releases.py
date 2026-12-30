@@ -68,6 +68,7 @@ def test_stable_release_for_running_build(system, cpu, index):
         "0.6.8",
         "0.6.9",
         "0.7",
+        "0.7.0",
         VERSION,
     ],
 )
@@ -81,6 +82,7 @@ def test_numeric_version_comparison(version):
 
 
 def test_two_part_release_is_offered_its_fix_but_not_its_equal():
+    assert parse(metadata(VERSION), installed="0.7.0").version == VERSION
     assert parse(metadata(VERSION), installed="0.6.9").version == VERSION
     assert parse(metadata("0.6.0"), installed="0.6") is None
 

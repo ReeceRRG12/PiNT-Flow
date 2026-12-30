@@ -232,7 +232,14 @@ def _serve(args: argparse.Namespace, path: Path, emit) -> int:
                 else "Any reachable native client can use this one session. Peer identity is unverified."
             )
             emit({**server.status(), "exposure": exposure})
-            server.start()
+            try:
+                server.start()
+            except RuntimeError:
+                # A partial start may still own a child. Keep the control channel
+                # available for diagnosis and an explicit retry of Stop.
+                status = server.status()
+                if not status["running"] or status["state"] != "Failed":
+                    raise
             previous = None
             while not done.is_set():
                 current = server.status()
@@ -251,8 +258,15 @@ def _serve(args: argparse.Namespace, path: Path, emit) -> int:
                     try:
                         request = peer.recv(1)
                         if request == b"X":
-                            done.set()
-                            server.stop()
+                            try:
+                                server.stop()
+                            except RuntimeError as exc:
+                                reply = {**server.status(), "error": str(exc)}
+                                emit(reply)
+                                peer.sendall(json.dumps(reply).encode() + b"\n")
+                                continue
+                            else:
+                                done.set()
                         if request in (b"X", b"?"):
                             peer.sendall(json.dumps(server.status()).encode() + b"\n")
                     except OSError:
@@ -373,6 +387,8 @@ def main(argv: list[str] | None = None) -> int:
                 return _serve(args, path, emit)
             result = _request(path, args.action)
             emit({"schema": "network.server/1", **result})
+            if args.action == "stop" and (result.get("running") or result.get("error")):
+                return 1
             return 3 if result["state"] == "Inactive" else 0
     except (ValueError, RuntimeError, OSError) as exc:
         if args.json:

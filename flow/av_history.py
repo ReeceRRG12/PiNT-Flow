@@ -1,7 +1,7 @@
 """Read-only AV v1 evidence. Nothing here grants approval or replays a plan."""
 
 import json
-from math import isclose
+from math import ceil, isclose
 
 from .av.evidence import blank
 from .av.live import Link
@@ -57,8 +57,8 @@ def _origin(record, settings):
 def _trial(t):
     _check(isinstance(t, dict) and t.keys() == _TRIAL, "AV trial fields")
     _text(t["reason"], 2048)
-    _num(t["requested_mbps"], "AV request", count=True)
-    _num(t["duration_s"], "AV duration", count=True)
+    _num(t["requested_mbps"], "AV request", minimum=1, count=True)
+    _num(t["duration_s"], "AV duration", minimum=1, count=True)
     _num(t["observed_s"], "AV observation", maximum=t["duration_s"])
     _check(t["status"] in (*_INTERRUPTED, "clean", "borderline", "failed"), "AV status")
     worst = t["worst_interval"]
@@ -76,49 +76,99 @@ def _trial(t):
                 _num(row[key], key, count=key == "lost_packets")
         if row["loss_percent"] is not None:
             _check(row["loss_percent"] <= 100, "receiver loss")
-        if t["status"] == "clean":
-            _check(
-                row["loss_percent"] == row["lost_packets"] == 0
-                and row["jitter_ms"] is not None
-                and row["jitter_ms"] <= CRITERIA["max_jitter_ms"],
-                "clean AV receiver evidence",
-            )
     if t["sender_mbps"] is not None:
         _num(t["sender_mbps"], "sender rate")
+    if t["status"] not in _INTERRUPTED:
+        _scored_trial(t, worst)
+
+
+def _scored_trial(t, worst):
+    """Check what survives v1 scoring before a trial can advance the sequence."""
+    rate, duration = t["requested_mbps"], t["duration_s"]
+    sender, receiver = t["sender_mbps"], t["receiver_mbps"]
+    _check(
+        worst is not None
+        and t["observed_s"] == duration
+        and sender is not None
+        and sender >= rate * CRITERIA["min_sender_percent"] / 100
+        and receiver is not None,
+        "scored AV window",
+    )
+    for row in (t, worst):
+        _check(
+            row["lost_packets"] is not None
+            and row["loss_percent"] is not None
+            and row["jitter_ms"] is not None
+            and (row["lost_packets"] or row["loss_percent"] <= 0.00001),
+            "scored AV receiver diagnostics",
+        )
+
+    # v1 stores rates, not the two clocks or byte counts. Check only contradictions
+    # that hold across the entire 50 ms tolerance on each clock.
+    low, high = duration - 0.05, duration + 0.05
+    _check(receiver * low <= sender * high + 1e-8, "AV receiver total")
+    # The final loss denominator is sender packets. Interval packet counts are
+    # unavailable. Match the writer's 0.00001 percentage point tolerance.
+    lost_mbit = t["lost_packets"] * TRANSPORT["payload_bytes"] * 8 / 1_000_000
+    _check(
+        100 * lost_mbit / (sender * high) - 0.00001
+        <= t["loss_percent"]
+        <= 100 * lost_mbit / (sender * low) + 0.00001,
+        "AV packet loss",
+    )
+
+    _interval_bounds(t, worst)
+    # A failed trial may have missed the throughput floor in a different
+    # interval. v1 retains only the interval ranked worst by loss then jitter.
+    if t["status"] == "failed":
+        return
+    _check(
+        receiver >= rate * CRITERIA["min_receiver_percent"] / 100,
+        "AV receiver throughput",
+    )
+    loss = max(t["loss_percent"], worst["loss_percent"])
+    jitter = max(t["jitter_ms"], worst["jitter_ms"])
+    lost = max(t["lost_packets"], worst["lost_packets"])
     if t["status"] == "clean":
-        rate, duration = t["requested_mbps"], t["duration_s"]
         _check(
-            worst is not None
-            and t["observed_s"] == duration
-            and (t["sender_mbps"] or 0) >= rate * CRITERIA["min_sender_percent"] / 100
-            and (t["receiver_mbps"] or 0) >= rate * CRITERIA["min_receiver_percent"] / 100,
-            "clean AV window",
+            loss == lost == 0 and jitter <= CRITERIA["max_jitter_ms"],
+            "clean AV receiver evidence",
         )
-        # v1 keeps the scheduled duration, not the individual sender and receiver
-        # clocks. Even at the opposite 50 ms tolerances, receipt cannot exceed send.
+        # The 5 ms download overrun plus one rounded datagram fits inside this
+        # bound even at 1 Mbps. Never count those packets towards delivery.
+        _check(sender * low <= receiver * high + 1e-8, "clean AV sender total")
+    else:
         _check(
-            t["receiver_mbps"] * (duration - 0.05)
-            <= t["sender_mbps"] * (duration + 0.05) + 1e-8,
-            "AV receiver total",
+            loss <= CRITERIA["repeat_below_or_equal_loss_percent"]
+            and jitter <= CRITERIA["repeat_up_to_jitter_ms"]
+            and (lost > CRITERIA["max_lost_packets"] or jitter > CRITERIA["max_jitter_ms"]),
+            "borderline AV receiver evidence",
         )
-        # Only interval boundaries survive in v1. The writer tolerates 1 ms
-        # between their difference and iPerf3's measured interval length.
-        start, end = worst["start_s"], worst["end_s"]
-        span = end - start
-        _check(
-            end <= duration + 0.05
-            and span <= 1.051
-            and (span >= 0.949 or end >= duration - 0.05),
-            "clean AV interval timing",
-        )
+
+
+def _interval_bounds(t, worst):
+    # The boundary span can differ from measured length by 1 ms. Each
+    # preceding full interval allows another 1 ms between observations.
+    duration = t["duration_s"]
+    start, end = worst["start_s"], worst["end_s"]
+    span = end - start
+    preceding = ceil((start - 0.001) / 1.052)
+    _check(
+        preceding * 0.948 <= start + 0.001
+        and end <= duration + 0.05
+        and span <= 1.051
+        and (span >= 0.949 or end >= duration - 0.05),
+        "AV interval timing",
+    )
+    received = worst["receiver_mbps"]
+    if received is None:
+        return
+    max_total = min(t["receiver_mbps"], t["sender_mbps"]) * (duration + 0.05)
+    _check(received * (span - 0.001) <= max_total + 1e-8, "AV interval total")
+    if t["status"] != "failed":
         tail = start >= duration - 0.05 and span < 0.051
-        received = worst["receiver_mbps"]
-        if received is not None:
-            _check(
-                received > 0
-                and (tail or received >= rate * CRITERIA["min_interval_percent"] / 100),
-                "clean AV interval throughput",
-            )
+        minimum = t["requested_mbps"] * CRITERIA["min_interval_percent"] / 100
+        _check(received > 0 and (tail or received >= minimum), "AV interval throughput")
 
 
 def _steps(rates, clean):
@@ -180,7 +230,15 @@ def _validate(record):
     _check(record.keys() == summary.keys(), "AV result fields")
     for key, value in summary.items():
         actual = record[key]
-        if (
+        if key == "eligible_profiles":
+            # v1 requires unique members, independent of catalogue order.
+            ok = (
+                isinstance(actual, list)
+                and len(actual) == len(value)
+                and all(isinstance(profile, str) for profile in actual)
+                and set(actual) == set(value)
+            )
+        elif (
             key in ("confirmed_payload_mbps", "headroom_percent", "load_s")
             and value is not None
         ):
@@ -231,13 +289,10 @@ def _differences(a, b):
         yield "missing clean confirmation"
     # Only full intervals are subject to the pacing rule. v1 does not retain
     # the sender intervals. Keep unusual totals visible without claiming a gain.
-    if any(_outside_pacing(t) for r in (a, b) for t in r["trials"] if t["status"] == "clean"):
+    scored = [t for r in (a, b) for t in r["trials"] if t["status"] not in _INTERRUPTED]
+    if any(_outside_pacing(t) for t in scored):
         yield "sender rate outside the expected pacing range"
-    if any(
-        t["status"] == "clean" and t["worst_interval"]["receiver_mbps"] is None
-        for r in (a, b)
-        for t in r["trials"]
-    ):
+    if any(t["worst_interval"]["receiver_mbps"] is None for t in scored):
         yield "missing worst interval throughput"
     left, right = a["trials"], b["trials"]
     if len(left) != len(right) or any(

@@ -412,7 +412,7 @@ class VideoPath(QWidget):
         self.reveal.emit(self.stop)
         self.status.setText("Starting simulation…" if link is None else "Checking iPerf3…")
 
-        def run(emit):
+        def run(emit, engine):
             options = dict(
                 approved=approved,
                 cancel=self.cancel,
@@ -435,25 +435,36 @@ class VideoPath(QWidget):
                 )
             return live.run_client(settings, link, engine, token, **options)
 
+        def launch(engine):
+            try:
+                if link is not None:
+                    if (
+                        self.cancel.is_set()
+                        or self.owner.closing
+                        or not self.approve.isChecked()
+                    ):
+                        raise ValueError("Cancelled before pairing.")
+                    if not engine:
+                        raise ValueError("Check iPerf3 in Settings.")
+                    self._require_idle()
+                self.job = Task(self).start(
+                    lambda emit: run(emit, engine), self.finish, self.failed, self.progress
+                )
+                self.starting = False
+            except (RuntimeError, ValueError, OSError) as exc:
+                self.failed(str(exc))
+
+        if link is None:
+            launch(None)
+            return
         try:
-            if link is not None:
-                safety.require_live()
-                if self.owner is None or self.owner.closing:
-                    raise ValueError("Live testing requires the Flow window.")
-                # Reserve this computer until the worker has finished, including
-                # pairing and teardown. Managed workers only read the boolean.
-                self.testing = True
-                self._require_idle()
-                # Checking a new engine runs a nested Qt loop. A stop, close or edit
-                # in that loop revokes the approval before any pairing can start.
-                engine = self.owner.stock_engine()
-                if self.cancel.is_set() or self.owner.closing or not self.approve.isChecked():
-                    raise ValueError("Cancelled before pairing.")
-                if not engine:
-                    raise ValueError("Check iPerf3 in Settings.")
-                self._require_idle()
-            self.job = Task(self).start(run, self.finish, self.failed, self.progress)
-            self.starting = False
+            safety.require_live()
+            if self.owner is None or self.owner.closing:
+                raise ValueError("Live testing requires the Flow window.")
+            # Reserve this computer through capability checks, pairing and teardown.
+            self.testing = True
+            self._require_idle()
+            self.owner.prepare_av_engine(self.cancel, launch, self.failed)
         except (RuntimeError, ValueError, OSError) as exc:
             self.failed(str(exc))
 
@@ -558,15 +569,24 @@ class VideoPath(QWidget):
         self.feedback(f"{self.source} report copied.")
 
     def keep_result(self):
-        if not self.result or not self.owner:
+        if not self.result or not self.owner or not self.keep.isEnabled():
             return
-        try:
-            self.owner.history.keep_av(self.result)
-        except ValueError as exc:
-            self.feedback(f"Cannot keep this AV result. {public_message(str(exc))}")
-            return
+        result = self.result
         self.keep.setEnabled(False)
-        self.feedback(f"{self.source} result kept in local AV History.")
+
+        def saved():
+            if self.result is result:
+                self.feedback(f"{self.source} result kept in local AV History.")
+
+        def failed(message):
+            if self.result is result:
+                self.keep.setEnabled(True)
+                self.feedback(f"Cannot keep this AV result. {public_message(message)}")
+
+        try:
+            self.owner.history.keep_av(result, saved, failed)
+        except ValueError as exc:
+            failed(str(exc))
 
     def save_result(self):
         source = self.result["source"]

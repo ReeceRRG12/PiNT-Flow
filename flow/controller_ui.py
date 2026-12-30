@@ -331,7 +331,7 @@ class ControllerPage(QWidget):
             def done(error):
                 self.job.deleteLater()
                 self.job = None
-                if error and self.endpoint is ep:
+                if error and self.endpoint is ep and not self.disconnecting:
                     self._disconnect()
                     self.owner.notice(error[:320])
                 self._update()
@@ -478,7 +478,7 @@ class ControllerPage(QWidget):
             self.report.show()
         ep = self.endpoint
         busy = bool(ep and ep.busy)
-        if self.disconnecting and not busy:
+        if self.disconnecting and not busy and not self.job:
             self.disconnecting = False
             ep = self.endpoint = None
         if self.testing and not busy:
@@ -497,7 +497,9 @@ class ControllerPage(QWidget):
         ):
             w.setEnabled(not ep and not OFFLINE_NOTICE)
         self.identity.setText(
-            "Stopping test and saving the result…"
+            "Cancelling join…"
+            if self.disconnecting and self.job
+            else "Stopping test and saving the result…"
             if self.disconnecting
             else self._link(ep)
             if ep

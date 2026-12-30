@@ -25,6 +25,59 @@ PLAN = Plan(host="192.0.2.10", port=5201, rate=2, duration=10, direction="upload
 CLOCK = dict(method="minimum-rtt", samples=5, offset_ms=0, uncertainty_ms=1)
 
 
+def test_disconnect_during_preflight_never_attempts_join(monkeypatch):
+    ep = Endpoint(object(), Mock(), "Test desk", "", PLAN)
+    monkeypatch.setattr(ep, "_info", lambda: ep.close(wait=False))
+    dial = Mock(side_effect=AssertionError("Unexpected attempt"))
+    monkeypatch.setattr(device_module, "join", dial)
+    ep.connect("192.0.2.20", 5210, "placeholder")
+    dial.assert_not_called()
+    assert ep.closed.is_set() and ep.channel is None
+
+
+@pytest.mark.parametrize("stage", ["before", "connect", "handshake", "ticket", "reply"])
+@pytest.mark.parametrize("target", ["192.0.2.20", "fe80::1%3"])
+def test_unbound_join_cancellation_never_sends_a_late_ticket(monkeypatch, stage, target):
+    # Exercise the transport state transitions using inert endpoints only.
+    import hashlib
+
+    closed = threading.Event()
+    sock, context, channel = Mock(), Mock(), Mock()
+    fake_socket = Mock(socket=Mock(return_value=sock))
+    monkeypatch.setattr(transport, "socket", fake_socket)
+    monkeypatch.setattr(transport, "Channel", Mock(return_value=channel))
+    context.wrap_socket.return_value = sock
+    sock.connect_ex.return_value = 0
+    sock.getpeercert.return_value = b"sample"
+    pin = hashlib.sha256(b"sample").hexdigest()
+    if stage == "before":
+        closed.set()
+    elif stage == "connect":
+        sock.connect_ex.side_effect = lambda address: closed.set() or 0
+    elif stage == "handshake":
+        sock.do_handshake.side_effect = closed.set
+    elif stage == "ticket":
+        sock.getpeercert.side_effect = lambda **kw: closed.set() or b"sample"
+    else:
+
+        def no_reply(*args, **kwargs):
+            closed.set()
+            raise TimeoutError
+
+        channel.receive.side_effect = no_reply
+    with pytest.raises(ValueError, match="cancelled"):
+        transport._pair(context, target, 5210, pin, "placeholder", "", closed)
+    sock.bind.assert_not_called()
+    fake_socket.create_connection.assert_not_called()
+    if stage == "before":
+        fake_socket.socket.assert_not_called()
+    else:
+        address = ("fe80::1", 5210, 0, 3) if ":" in target else (target, 5210)
+        sock.connect_ex.assert_called_once_with(address)
+        sock.close.assert_called_once()
+    assert channel.send.call_count == int(stage == "reply")
+
+
 @pytest.fixture
 def controller(tmp_path, monkeypatch):
     gate = SimpleNamespace(port=5210, close=lambda: None)
@@ -350,7 +403,8 @@ def joined(controller, tmp_path, monkeypatch):
         host = {"name": "eth0", "kind": "Ethernet", "addresses": ["192.0.2.10", "2001:db8::10"]}
         monkeypatch.setattr(device_module, "interfaces", lambda: [host])
 
-        def dial(*_):
+        def dial(*_, cancel):
+            assert not cancel.is_set()
             here, there = queue.Queue(), queue.Queue()
             threading.Thread(
                 target=controller._register, args=(Link(there, here),), daemon=True

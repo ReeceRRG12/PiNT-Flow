@@ -63,6 +63,12 @@ def test_packages_carry_licences_and_real_versions(builder, monkeypatch, tmp_pat
 
 def test_notices_leave_versions_to_each_package():
     text = (ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+    # This notice also ships in the Linux archive without the desktop build tree.
+    assert (
+        f"](https://github.com/ReeceRRG12/PiNT-Flow/blob/v{VERSION}/scripts/build_iperf.py)"
+        in text
+    )
+    assert "](scripts/build_iperf.py)" not in text
     table = text[text.index("## Desktop packages") : text.index("## Included desktop")]
     assert not re.search(r"\d+\.\d+\.\d+", table)
     for file in (ROOT / "licences").iterdir():

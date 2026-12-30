@@ -1,6 +1,6 @@
 # Headless host
 
-PiNT Flow 0.7.0 provides a native TCP client and single-session server by IPv4 address. It retains the test protocol of the final 0.4 build. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
+PiNT Flow 0.7.1 provides a native TCP client and single-session server by IPv4 address. It retains the test protocol of the final 0.4 build. Earlier 0.4 packages use a different handshake. Use the base Python package on a Unix host with Python 3.11 or later. Native mode needs neither Qt nor an external measurement engine. The desktop provides server controls on Windows.
 
 ## Offline installation from source
 
@@ -72,7 +72,9 @@ pint-flow-host --json server status --instance bench
 pint-flow-host --json server stop --instance bench
 ```
 
-Closing the terminal or losing an SSH session also stops a server or `join`, along with any iPerf3 it started. Use `nohup` or the systemd example below to keep one running.
+If Stop reports an error and `running` is still true, treat the port as active. Check status and repeat the stop command for the same instance. The control endpoint stays available for a retry after a failed stop request.
+
+Closing the terminal or losing an SSH session also requests shutdown of a server or `join`, along with any iPerf3 it started. Use `nohup` or the systemd example below to keep one running.
 
 Use the original instance name and runtime directory. The standard instance name is `default`. Control uses a private Unix socket under `XDG_RUNTIME_DIR` or a per-user directory in `/tmp`. An inactive result means the local endpoint did not answer. Check process ownership before acting on a remaining helper after abnormal exit.
 

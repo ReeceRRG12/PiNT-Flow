@@ -294,15 +294,23 @@ class History(QWidget):
         self.runs.setVisible(not index)
         self.av.setVisible(bool(index))
         if index:
-            self.av.refresh(self.av.page, self.av.current.key if self.av.current else None)
+            self.av.refresh(self.av.page, self.av.selected_key)
         else:
             self.catch_up()
 
-    def keep_av(self, result):
-        data = json.dumps(result, allow_nan=False, ensure_ascii=False, indent=2).encode()
-        key = self.store.save_av(data)
-        self.tabs.setCurrentIndex(1)
-        self.av.refresh(select=key)
+    def keep_av(self, result, on_success, on_failure):
+        try:
+            data = json.dumps(result, allow_nan=False, ensure_ascii=False, indent=2).encode()
+        except (ValueError, TypeError) as exc:
+            on_failure(str(exc))
+            return
+
+        def kept(key):
+            self.av.refresh(select=key)
+            self.tabs.setCurrentIndex(1)
+            on_success()
+
+        self.av.save(data, kept, on_failure)
 
     def _work(self, fn, done):
         if self.job:
@@ -342,7 +350,7 @@ class History(QWidget):
 
     def refresh(self):
         if self.tabs.currentIndex():
-            self.av.refresh(self.av.page, self.av.current.key if self.av.current else None)
+            self.av.refresh(self.av.page, self.av.selected_key)
         else:
             self._load()
 

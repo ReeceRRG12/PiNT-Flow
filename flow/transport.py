@@ -285,17 +285,18 @@ def _wait_socket(sock, writing, cancel, deadline):
 
 
 def _bound_connect(sock, source, address, cancel, deadline):
-    """One non-blocking IPv4 attempt, cancellable even before TLS starts."""
+    """One non-blocking attempt. AV requires an explicit source, Controller does not."""
     _check_pairing(cancel, deadline)
     sock.setblocking(False)
-    sock.bind((validate_bind(source), 0))
+    if source:
+        sock.bind((validate_bind(source), 0))
     code = sock.connect_ex(address)
     if code in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
         _wait_socket(sock, True, cancel, deadline)
         code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     if code:
         raise OSError(code, "Connection failed")
-    if sock.getsockname()[0] != source:
+    if source and sock.getsockname()[0] != source:
         raise ValueError("The control connection left the approved address.")
 
 
@@ -326,14 +327,27 @@ def join(host: str, port: int, invite: str, *, source: str = "", cancel=None) ->
     # Offline endpoint identity comes exclusively from the trusted invitation.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
+    return _pair(context, target, port, pin, token, source, cancel)
+
+
+def _pair(context, target, port, pin, token, source, cancel):
     place = f"{target} on port {port}"
+    cancellable = bool(source) or cancel is not None
     try:
-        if source:
+        if cancellable:
             cancel = cancel if cancel is not None else threading.Event()
             deadline = monotonic() + 5
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            _check_pairing(cancel, deadline)
+            if ":" in target:
+                host, _, scope = target.partition("%")
+                address = (host, port, 0, int(scope or 0))
+                family = socket.AF_INET6
+            else:
+                address = (target, port)
+                family = socket.AF_INET
+            sock = socket.socket(family, socket.SOCK_STREAM)
             try:
-                _bound_connect(sock, source, (target, port), cancel, deadline)
+                _bound_connect(sock, source, address, cancel, deadline)
             except BaseException:
                 sock.close()
                 raise
@@ -353,7 +367,7 @@ def join(host: str, port: int, invite: str, *, source: str = "", cancel=None) ->
         "The secure connection failed. Check that both computers run the same version of Flow."
     )
     try:
-        if source:
+        if cancellable:
             sock = context.wrap_socket(sock, do_handshake_on_connect=False)
             _handshake(sock, cancel, deadline)
         else:
@@ -371,7 +385,7 @@ def join(host: str, port: int, invite: str, *, source: str = "", cancel=None) ->
         )
         sock.setblocking(False)
         channel = Channel(sock)
-        if source:
+        if cancellable:
             _check_pairing(cancel, deadline)
             channel.send({"ticket": token}, timeout=0.25)
             while True:
@@ -389,6 +403,6 @@ def join(host: str, port: int, invite: str, *, source: str = "", cancel=None) ->
         return channel
     except (OSError, ValueError):
         sock.close()
-        if source and cancel.is_set():
+        if cancellable and cancel.is_set():
             raise ValueError("Pairing cancelled.") from None
         raise ValueError(reason) from None

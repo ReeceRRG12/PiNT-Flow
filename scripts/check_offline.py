@@ -21,7 +21,7 @@ SUITES = {
     "redacted_copy_still_shows_a_roam",
     "contract": "*",
     "discovery": "*",
-    "engine": "bundled_location bundled_discovery only_an_endless_line_is_refused two_way_tests_need_named_directions",
+    "engine": "bundled_location bundled_discovery cancelled_probe_stops_helper_and_skips_next_check only_an_endless_line_is_refused two_way_tests_need_named_directions",
     "exchange": "*",
     "groups": "*",
     "latency": "distribution_and_loss invalid_port platform_arguments ping_formats one_failed_windows_ping_is_one_lost_attempt unavailable_vs_timeout refuses_iperf_alias phase_dispatch unanswered_probe_suggests_the_address_and_route",
@@ -36,6 +36,7 @@ SUITES = {
     "releases": "*",
     "runner": "plan udp_port_selection udp_port_exhaustion_and_unexpected_errors",
     "server": "bad_settings safe_preview",
+    "shutdown_offline": "*",
     "storage": "private_restart_duplicate_quota interrupted_write overlapping_save_waits_instead_of_losing_the_run migration search_looks_at_values_and_not_field_names details_can_be_added_to_a_saved_run annotation_respects_history_quota home_folder profiles",
     "update_storage": "*",
     "windows_package": "*",
@@ -50,6 +51,7 @@ if find_spec("PySide6") is not None:
         "history_arrow_keys_open_each_run_in_turn history_gives_the_focus_back "
         "native_ip_and_history_with_inert_peer client_refresh_finds_new_adapters_and_keeps_the_chosen_source "
         "refresh_never_follows_an_address_to_a_different_adapter path_check_always_ends "
+        "server_page_says_when_a_server_will_not_stop simulation_and_source_preview_are_offline "
         "live_av_blocks_client_and_server failed_join_shows_its_reason "
         "mac_path_check_blocks_start_before_helper_or_connection "
         "mac_automatic_preview_never_copies_an_unbound_ipv4_command"

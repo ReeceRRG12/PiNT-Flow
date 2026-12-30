@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,11 +44,19 @@ def command(args):
     return subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
 
 
-def probe(path, flag):
+def probe(path, flag, *, cancel=None):
+    if cancel is not None and cancel.is_set():
+        raise ValueError("Cancelled before pairing.")
     p = Managed([path, flag])
     try:
         p.start()
-        if p.wait(3) != 0 or p.truncated:
+        deadline = time.monotonic() + 3
+        if cancel is not None:
+            while p.poll() is None and time.monotonic() < deadline:
+                if cancel.wait(0.025):
+                    p.stop()
+                    raise ValueError("Cancelled before pairing.")
+        if p.wait(max(0, deadline - time.monotonic())) != 0 or p.truncated:
             raise ValueError("Failed iPerf3 capability check")
     except (OSError, subprocess.TimeoutExpired) as exc:
         p.stop()
@@ -63,7 +72,7 @@ def bundled_path() -> Path | None:
     return Path(sys._MEIPASS) / "engine" / binary
 
 
-def discover(path: str = "") -> Engine:
+def discover(path: str = "", *, cancel=None) -> Engine:
     bundled = None if path else bundled_path()
     if path:
         paths = [Path(path)]
@@ -93,10 +102,10 @@ def discover(path: str = "") -> Engine:
         if bundled and not resolved.is_relative_to(Path(sys._MEIPASS).resolve()):
             raise ValueError("Bundled iPerf3 points outside the application. Reinstall Flow.")
         exe = str(resolved)
-        version = probe(exe, "--version").partition("\n")[0].strip()
+        version = probe(exe, "--version", cancel=cancel).partition("\n")[0].strip()
         if not re.match(r"^iperf(?:3)?\s+3\.\d+", version, re.IGNORECASE):
             raise ValueError("Incompatible engine. Select iPerf3, not iPerf2.")
-        help_text = probe(exe, "--help")
+        help_text = probe(exe, "--help", cancel=cancel)
         flags = frozenset(re.findall(r"(?<!\S)--?[a-zA-Z0-9][\w-]*", help_text))
         engine = Engine(exe, version, flags)
         engine.require("-c", "-s", "-J", "-p", "-t")

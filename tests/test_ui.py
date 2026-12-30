@@ -1232,13 +1232,12 @@ def test_path_check_always_ends(window, monkeypatch):
     c.controls["duration"][1].setValue(9)
     ready.set()
     wait_for(window.app, lambda: c.path.text() == "No route to that address.")
-    c.check.thread.join(5)
+    assert c.check is None
     ready.clear()
     c.inspect()
     c.host.setText("192.0.2.9")
     ready.set()
-    c.check.thread.join(5)
-    window.app.processEvents()
+    wait_for(window.app, lambda: c.check is None)
     assert c.path.text() == "Check the route before testing."
 
 
@@ -1725,7 +1724,9 @@ def test_bundled_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(
         engine,
         "probe",
-        lambda _, flag: "iperf 3.22.2" if flag == "--version" else "-c -s -J -p -t",
+        lambda _, flag, *, cancel=None: (
+            "iperf 3.22.2" if flag == "--version" else "-c -s -J -p -t"
+        ),
     )
     app = QApplication.instance() or QApplication([])
     w = Window()

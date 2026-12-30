@@ -182,6 +182,7 @@ class Client(QWidget):
         self.window = window
         self.computer = socket.gethostname()
         self.route_preview = None
+        self.path_revision = 0
         self.job = self.check = self.scan = None
         self.testing = False
         self.cancel = threading.Event()
@@ -602,6 +603,7 @@ class Client(QWidget):
             self.window.notice(str(exc))
 
     def changed(self, *_):
+        self.path_revision += 1
         self.route_preview = None
         self.bind.setToolTip(self.bind.currentText())
         self.path_action.hide()
@@ -757,8 +759,16 @@ class Client(QWidget):
         self.preview()
         self.path_action.hide()
         self.path.setText("Checking local source…" if self.is_native else "Checking route…")
+        revision = self.path_revision
+        task = Task(self)
 
         def finish(result, failed=False):
+            task.deleteLater()
+            if self.check is not task:
+                return
+            self.check = None
+            if self.path_revision != revision:
+                return
             # A new address or mode has already replaced this text. Other settings don't matter.
             now = self.plan()
             same = (now.host, now.port, now.bind) == (p.host, p.port, p.bind)
@@ -778,7 +788,8 @@ class Client(QWidget):
                 self.path_action.setVisible(failed)
 
         sources = self.sources if use_native else None
-        self.check = Task(self).start(
+        self.check = task
+        task.start(
             lambda _: inspect(p.host, p.port, p.bind, expected_device=device),
             finish,
             lambda message: finish(message, failed=True),
@@ -811,7 +822,23 @@ class Client(QWidget):
 
         self._prepare("Simulating", "Offline example at 1 Mbps for two seconds each way.")
         self.estimate.setText("In-memory simulation · 1 Mbps for 2 s each way · no traffic")
-        self.job = Task(self).start(lambda _: simulate(cancel=self.cancel), self.finish, failed)
+        self._measure(lambda _: simulate(cancel=self.cancel), failed)
+
+    def _measure(self, work, failed, event=None):
+        task = self.job = Task(self)
+
+        def complete(callback, result):
+            task.deleteLater()
+            if self.job is task:
+                self.job = None
+                callback(result)
+
+        task.start(
+            work,
+            lambda result: complete(self.finish, result),
+            lambda message: complete(failed, message),
+            event,
+        )
 
     def _other_test(self):
         """Two tests at once on one computer would each measure the other's traffic."""
@@ -915,12 +942,7 @@ class Client(QWidget):
             return record
 
         self.testing = True
-        self.job = Task(self).start(
-            measure,
-            self.finish,
-            self.fail,
-            self.event_data,
-        )
+        self._measure(measure, self.fail, self.event_data)
 
     def tick(self):
         elapsed = time.monotonic() - self.origin
@@ -929,7 +951,11 @@ class Client(QWidget):
 
     def event_data(self, key, data):
         if key == "path":
+            self.path_revision += 1
+            self.route_preview = data
+            self.path_action.hide()
             self.path.setText(path_text(data, self.sources if self.is_native else None))
+            self.preview()
         elif key == "phase":
             self.phase = data["name"].title()
             self.chart.phase(data["name"], data["at"])

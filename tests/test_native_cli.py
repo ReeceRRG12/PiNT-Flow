@@ -110,6 +110,34 @@ def test_server_that_closes_without_answering(monkeypatch, capsys):
     assert cli.main(["--json", "server", "status"]) == 0
 
 
+def test_failed_stop_reports_failure_and_allows_a_manual_retry(monkeypatch, capsys):
+    args = cli._parser().parse_args(["server", "start"])
+    status = dict(state="Ready", running=True)
+    fake = Mock()
+    fake.status.side_effect = lambda: status.copy()
+
+    def stop():
+        if status["state"] == "Ready":
+            status.update(state="Failed", error="Shutdown not confirmed")
+            raise RuntimeError(status["error"])
+        status.update(state="Stopped", running=False, error="")
+
+    fake.stop.side_effect = stop
+    control, peer = Mock(), MagicMock()
+    peer.recv.side_effect = [b"X", b"?", b"X"]
+    control.accept.return_value = (peer, None)
+    monkeypatch.setattr(cli, "_server", lambda args: fake)
+    monkeypatch.setattr(cli, "_endpoint", lambda _: nullcontext(control))
+    assert cli._serve(args, None, Mock()) == 0
+    replies = [json.loads(c.args[0]) for c in peer.sendall.call_args_list]
+    assert [r["state"] for r in replies] == ["Failed", "Failed", "Stopped"]
+    assert replies[0]["running"] and not replies[-1]["running"]
+    monkeypatch.setattr(cli, "_path", lambda _: None)
+    monkeypatch.setattr(cli, "_request", lambda *_: replies[0])
+    assert cli.main(["--json", "server", "stop"]) == 1
+    assert json.loads(capsys.readouterr().out)["error"] == "Shutdown not confirmed"
+
+
 def test_group_files_are_read_as_utf8(monkeypatch, tmp_path, capsys):
     # Windows would read "Á" in its own code page and fail. Some editors add the mark.
     files = [tmp_path / name for name in ("shared", "separate")]

@@ -75,6 +75,7 @@ class Window(QMainWindow):
         self.store = store or Store()
         self.config = QSettings(str(home() / "preferences.ini"), QSettings.IniFormat)
         self.engine = None
+        self.av_lookup = None
         self.closing = False
         self.pages = QStackedWidget()
         self.group = QButtonGroup(self)
@@ -381,8 +382,40 @@ class Window(QMainWindow):
         return w
 
     def _revoke_av(self):
-        if self.video.role.currentData() != "simulation" and not self.video.testing:
+        if self.video.role.currentData() == "simulation":
+            return
+        if self.video.starting:
+            self.video.halt()
+        elif not self.video.testing:
             self.video.approve.setChecked(False)
+
+    def prepare_av_engine(self, cancel, ready, failed):
+        """Keep Stop and navigation responsive while checking a new engine."""
+        if OFFLINE_NOTICE:
+            failed(OFFLINE_NOTICE)
+            return
+        if self.engine is not None:
+            ready(self.engine)
+            return
+        self._lookup_av_engine(cancel, ready, failed)
+
+    def _lookup_av_engine(self, cancel, ready, failed):
+        path = self.file.text().strip()
+
+        def finish(engine, error=""):
+            self.av_lookup.deleteLater()
+            self.av_lookup = None
+            if self.closing or cancel.is_set() or path != self.file.text().strip():
+                failed("Cancelled before pairing.")
+            elif error or engine is None:
+                failed(error or "Check iPerf3 in Settings.")
+            else:
+                self._show_engine(engine, path)
+                ready(engine)
+
+        self.av_lookup = Task(self).start(
+            lambda _: discover(path, cancel=cancel), finish, lambda error: finish(None, error)
+        )
 
     def stock_engine(self):
         if OFFLINE_NOTICE:
@@ -422,40 +455,57 @@ class Window(QMainWindow):
             return
         path = self.file.text().strip()
         try:
-            self.engine = self._discover(path)
-            source = "Custom" if path else "System"
-            if not path and bundled_path():
-                source = "Bundled"
-            version = self.engine.version.split(" (")[0]
-            self.health.setText(f"{version}  ·  {source}  ·  Ready")
-            self.engine_note.setText(
-                self.engine.path
-                + "\n"
-                + self.engine.version
-                + "\n"
-                + "  ".join(sorted(self.engine.flags))
-            )
+            self._show_engine(self._discover(path), path)
             if save:
                 self.config.setValue("engine", path)
         except ValueError as e:
             self.engine = None
             self.health.setText("iPerf3 unavailable  ·  Open Settings")
             self.engine_note.setText(str(e))
+            self.client.preview()
 
+    def _show_engine(self, engine, path):
+        self.engine = engine
+        source = "Custom" if path else "Bundled" if bundled_path() else "System"
+        version = engine.version.split(" (")[0]
+        self.health.setText(f"{version}  ·  {source}  ·  Ready")
+        self.engine_note.setText(
+            engine.path + "\n" + engine.version + "\n" + "  ".join(sorted(engine.flags))
+        )
         self.client.preview()
 
     def closeEvent(self, event):
         if not self.closing:
             self.closing = True
-            self.setEnabled(False)
+            if self.server.task is not None:
+                # Keep shutdown errors and the server retry action reachable.
+                self.server_button.click()
+                self.home_key.setEnabled(False)
+                self.update_notice.setEnabled(False)
+                self.activity.hide()
+                for button in self.group.buttons():
+                    button.setEnabled(False)
+                self.server.stop.setFocus()
+            else:
+                self.setEnabled(False)
             self.about.shutdown()
             self.client.cancel.set()
             self.video.halt()
             self.server.shutdown()
             self.controller.shutdown()
+        if self.server.task is not None:
+            # The server requests close again once teardown is confirmed.
+            event.ignore()
+            return
         endpoint = self.controller.endpoint
-        if (endpoint and endpoint.busy) or any(
-            job and job.thread.is_alive() for job in (self.client.job, self.video.job)
+        if (
+            self.history.av.busy
+            or self.av_lookup
+            or (endpoint and endpoint.busy)
+            or any(
+                job and job.thread.is_alive()
+                for job in (self.client.job, self.video.job, self.controller.job)
+            )
         ):
             self.notice(
                 "Stopping the AV test…"

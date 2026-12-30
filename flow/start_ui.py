@@ -203,7 +203,13 @@ class Activity(QWidget):
         self.link.setEnabled(client.stop.isEnabled() and not client.cancel.is_set())
         self.host.setVisible(server)
         self.host.setEnabled(host.stop.isEnabled())
-        self.host.setText("Stop server" if host.stop.isEnabled() else "Stopping server…")
+        self.host.setText(
+            "Stopping server…"
+            if not host.stop.isEnabled()
+            else "Retry server stop"
+            if host.retry_stop
+            else "Stop server"
+        )
         self.av.setVisible(av)
         self.av.setEnabled(video.stop.isEnabled())
         self.av.setText("Stop AV" if video.stop.isEnabled() else "Stopping AV…")
@@ -211,7 +217,11 @@ class Activity(QWidget):
         self.group.setText("Stop group" if self._running(page.controller) else "View session")
         self.joined.setVisible(bool(page.endpoint))
         self.joined.setText(
-            "Stop joined test" if page.endpoint and page.endpoint.busy else "View join"
+            "Cancelling join…"
+            if page.disconnecting and page.job
+            else "Stop joined test"
+            if page.endpoint and page.endpoint.busy
+            else "View join"
         )
         self.update_stop.setVisible(update)
         self.setVisible(

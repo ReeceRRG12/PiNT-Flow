@@ -93,6 +93,129 @@ def test_changed_result_uses_selected_baseline_and_signed_units():
     assert reversed_rows["Receiver jitter"][2] == "-0.2 ms"
 
 
+@pytest.mark.parametrize(
+    "damage,field",
+    [
+        (lambda t: t[-1].update(sender_mbps=603), "sender total"),
+        (lambda t: t[6].update(sender_mbps=0), "scored AV window"),
+        (lambda t: t[-1]["worst_interval"].update(receiver_mbps=19000), "interval total"),
+        (lambda t: t[6]["worst_interval"].update(receiver_mbps=4000), "interval total"),
+        (lambda t: t[7].update(requested_mbps=0, sender_mbps=0), "AV request"),
+    ],
+)
+def test_contradictions_cannot_reach_the_recommendation_or_comparison(damage, field):
+    record = live_shape(sample("edge"))
+    damage(record["trials"])
+    with pytest.raises(ValueError, match=field):
+        read(record)
+
+
+def test_clean_clock_tolerance_and_rounded_download_tail_preserve_the_receiver_floor():
+    upload = live_shape(sample("edge"))
+    # Equal byte totals are possible with independent sender and receiver clocks.
+    upload["trials"][-1].update(sender_mbps=601.5)
+    assert read(upload) == upload
+    download = live_shape(sample("edge", local="decoder"))
+    # At 600 Mbps, 5 ms at the sender allows 312.5 datagrams, rounded up.
+    download["trials"][-1].update(sender_mbps=(600 * 30 + 313 * 0.0096) / 30.005)
+    assert read(download)["confirmed_payload_mbps"] == 600
+    download["trials"][-1].update(sender_mbps=603)
+    with pytest.raises(ValueError, match="sender total"):
+        read(download)
+
+
+@pytest.mark.parametrize("status", ["borderline", "failed"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda t: t.update(sender_mbps=692.99),
+        lambda t: t.update(sender_mbps=None),
+        lambda t: t.update(receiver_mbps=None),
+        lambda t: t.update(receiver_mbps=725),
+        lambda t: t.update(observed_s=4),
+        lambda t: t.update(jitter_ms=None),
+        lambda t: t.update(lost_packets=None),
+        lambda t: t.update(loss_percent=None),
+        lambda t: t.update(lost_packets=5000),
+        lambda t: t.update(worst_interval=None),
+        lambda t: t["worst_interval"].update(jitter_ms=None),
+        lambda t: t["worst_interval"].update(lost_packets=None),
+        lambda t: t["worst_interval"].update(loss_percent=None),
+        lambda t: t["worst_interval"].update(start_s=0.5, end_s=1.5),
+        lambda t: t["worst_interval"].update(start_s=5, end_s=6),
+    ],
+)
+def test_scored_steps_need_complete_evidence_before_a_lower_confirmation(status, damage):
+    record = live_shape(sample("edge"))
+    trial = record["trials"][6]
+    if status == "failed":
+        trial.update(status=status, jitter_ms=2.1)
+        record["load_s"] -= record["trials"].pop(7)["observed_s"]
+    assert read(record)["recommended_mbps"] == 485
+    damage(trial)
+    record["load_s"] = sum(t["observed_s"] for t in record["trials"])
+    with pytest.raises(ValueError, match="AV"):
+        read(record)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda t: t.update(receiver_mbps=692.99),
+        lambda t: t["worst_interval"].update(receiver_mbps=664.99),
+        lambda t: t["worst_interval"].update(loss_percent=0.101),
+        lambda t: t.update(jitter_ms=2.01),
+    ],
+)
+def test_a_failure_cannot_be_labelled_borderline(damage):
+    record = sample("edge")
+    damage(record["trials"][6])
+    with pytest.raises(ValueError):
+        read(record)
+
+
+def test_borderline_requires_a_retained_excursion_and_accepts_jitter_alone():
+    record = sample("edge")
+    trial = record["trials"][6]
+    for row in (trial, trial["worst_interval"]):
+        row.update(lost_packets=0, loss_percent=0, jitter_ms=1)
+    with pytest.raises(ValueError, match="borderline"):
+        read(record)
+    trial["worst_interval"]["jitter_ms"] = 2
+    assert read(record) == record
+
+
+def test_missing_interval_delivery_on_a_repeat_stays_unknown_and_blocks_deltas():
+    record = sample("edge")
+    record["trials"][7]["worst_interval"]["receiver_mbps"] = None
+    note, rows = table(sample("edge"), record)
+    assert "missing worst interval throughput" in note.casefold()
+    assert "Unavailable received" in rows["Trial 8"][1]
+    assert all(not delta for _, _, delta in rows.values())
+
+
+def test_eligible_profiles_are_unordered_and_the_supplied_order_is_preserved():
+    record = sample("ceiling")
+    profiles = record["eligible_profiles"]
+    assert len(profiles) == 2
+    profiles.reverse()
+    data = json.dumps(record).encode()
+    assert json.dumps(parse_result(data)).encode() == data
+    note, _ = table(sample("ceiling"), record)
+    assert "Comparable" in note
+    for invalid in (
+        None,
+        [],
+        profiles[:1],
+        profiles * 2,
+        profiles[:1] * 2,
+        ["variable", profiles[0]],
+        [profiles[0], {}],
+    ):
+        with pytest.raises(ValueError, match="eligible_profiles"):
+            read(record | {"eligible_profiles": invalid})
+
+
 def test_ceiling_bound_and_reverse_confirmation_are_diagnostic():
     forward = sample("ceiling")
     reverse = sample("ceiling", reverse=True)

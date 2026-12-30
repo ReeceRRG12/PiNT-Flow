@@ -54,3 +54,39 @@ def test_av_rejects_damaged_or_over_budget_import_without_mutating_archive(tmp_p
         store.annotate(ordinary["id"], notes="Change")
     assert store.path.read_bytes() == before and store.read_av(key) == data
     assert store.read(ordinary["id"]) == ordinary
+
+
+@pytest.mark.parametrize(
+    "summary",
+    ["{", "{}", "[]", '{"source":"live","profile":[]}', b"\xff", " " * 1025],
+)
+def test_one_unreadable_summary_leaves_healthy_rows_and_original_bytes(tmp_path, summary):
+    store = Store(tmp_path)
+    data = EXAMPLE.read_bytes()
+    healthy, damaged = store.save_av(data), store.save_av(data)
+    with store.db(write=True) as db:
+        db.execute(
+            "UPDATE av_results SET summary=cast(? AS text) WHERE id=?", (summary, damaged)
+        )
+    before = store.path.read_bytes()
+    rows, total = store.list_av()
+    assert total == 2 and rows[0] == (damaged, None)
+    assert rows[1][0] == healthy and rows[1][1]["source"] == "simulated"
+    page, saved, total = store.av_page(0, 25)
+    assert page == 0 and total == 2 and saved[0] == (damaged, None, data)
+    assert saved[1] == (*rows[1], data)
+    assert store.path.read_bytes() == before
+
+
+def test_av_page_bounds_and_selection_after_deletion(tmp_path):
+    store = Store(tmp_path)
+    data = EXAMPLE.read_bytes()
+    first, second, third = [store.save_av(data) for _ in range(3)]
+    store.delete_av(second)
+    page, rows, total = store.av_page(0, 1, select=first)
+    assert page == 1 and total == 2 and rows[0][0] == first
+    store.delete_av(first)
+    page, rows, total = store.av_page(1, 1)
+    assert page == 0 and total == 1 and rows[0][0] == third
+    with pytest.raises(ValueError):
+        store.av_page(0, 26)

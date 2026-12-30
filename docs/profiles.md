@@ -32,6 +32,10 @@ These examples need only the supplied JSON files. **Compare results** opens Hist
 
 ### Reading AV evidence
 
+Each temporary file has a number so two exports with the same name can be told apart. A saved result has its own archive number. Choose **Set baseline** to swap the two sides even when the other result is on a different page.
+
+History checks whether the recorded rates, receiver diagnostics and interval totals could support the reported outcome. It refuses contradictory files before saving them. The order of eligible profiles can differ between writers. Export preserves the supplied order.
+
 The assessment comes first. Compare the recorded source, simulation scenario or live addresses and ports, client location, direction, profile, target, mode, ceiling and trial timings. A live file records its own UTC start. The list shows when the file was kept locally. A different start date alone can still describe a comparable run. File claims cannot establish the actual physical route or authenticate the operator.
 
 Changes use selected minus baseline. Headroom changes are percentage points. Flow withholds deltas for incompatible conditions, missing confirmation, incomplete clean interval evidence or unexpected pacing. Inspect both columns even when there is no delta. **Unavailable** means the value was absent or inapplicable. Zero delivery can coexist with unknown loss. Check the reason and individual trials for missing receiver feedback, a stop or a failed confirmation.
@@ -39,6 +43,8 @@ Changes use selected minus baseline. Headroom changes are percentage points. Flo
 The five-second probe is provisional. Look for the highest clean 30-second request, the payload sustained across probe and confirmation, then the lower working budget. A negative headroom value is a deficit. Receiver loss, jitter and the worst interval at the top refer to the final trial. Each trial also shows its own evidence. Reverse tests diagnose decoder-to-encoder traffic and supply no forward recommendation.
 
 ### Retention and privacy
+
+You can still navigate and use Stop while History reads or saves results. Wait for confirmation that a result has been kept. If an archive summary is damaged, History uses the original evidence where possible. If the evidence itself is unreadable, check the saved number before using **Remove…**. Other records remain available.
 
 Open AV files are temporary. **Keep** stores the selected original bytes. **Close file** drops that temporary view. **Remove…** asks before deleting a local copy. **Export JSON…** writes the original AV evidence, including both live IP addresses. Share it privately. There is no AV settings reuse, approval or invitation restore. Ordinary run exports retain their own options.
 

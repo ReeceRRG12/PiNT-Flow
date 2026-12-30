@@ -113,7 +113,7 @@ class Server:
         self._ready = Event()
         self._device = ""
         self._state = "Idle"
-        self._error = self._client = ""
+        self._error = self._stop_error = self._client = ""
         self._start = self._end = 0.0
         self._process: Managed | None = None
         self._thread: Thread | None = None
@@ -182,17 +182,27 @@ class Server:
         except (OSError, RuntimeError, ValueError) as exc:
             failure = str(exc)
         finally:
-            if process.poll() is None:
-                try:
-                    process.stop()
-                except (OSError, psutil.Error, subprocess.TimeoutExpired) as exc:
-                    failure = f"Could not confirm iPerf3 shutdown. {exc}"
-            with self._lock:
-                self._end = monotonic()
-                self._client = ""
-                self._error = failure
-                self._state = "Failed" if failure else final
-                self._ready.set()
+            self._finish(process, final, failure)
+
+    def _finish(self, process: Managed | None, final: str, failure: str) -> None:
+        """Keep ownership after a failed stop, including on expiry or partial startup."""
+        self._cancelled.set()
+        stop_error = ""
+        if process is not None:
+            try:
+                # Managed.stop is idempotent and skips a child that has since exited.
+                process.stop()
+                if process.child is not None and process.poll() is None:
+                    stop_error = "Could not confirm iPerf3 shutdown."
+            except (OSError, RuntimeError, psutil.Error, subprocess.TimeoutExpired) as exc:
+                stop_error = f"Could not confirm iPerf3 shutdown. {exc}"
+        with self._lock:
+            self._end = 0.0 if stop_error else monotonic()
+            self._client = ""
+            self._error = failure
+            self._stop_error = stop_error
+            self._state = "Failed" if failure or stop_error else final
+            self._ready.set()
 
     def start(self, *, expected_device: str | None = None) -> None:
         with self._lock:
@@ -225,18 +235,14 @@ class Server:
                 self._thread.start()
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 self._thread = None
-                self._cancelled.set()
-                if self._process:
-                    self._process.stop()
-                self._state = "Failed"
-                self._end = monotonic()
-                self._error = f"Cannot start on {self.bind} port {self.port}. {exc}"
-                raise RuntimeError(self._error) from exc
+                failure = f"Cannot start on {self.bind} port {self.port}. {exc}"
+                self._finish(self._process, "Failed", failure)
+                raise RuntimeError(self.status()["error"]) from exc
         if not self._ready.wait(5):
             self.stop()
             raise RuntimeError("Listener startup timed out.")
-        if self._error:
-            raise RuntimeError(self._error)
+        if error := self.status()["error"]:
+            raise RuntimeError(error)
 
     def stop(self) -> None:
         with self._lock:
@@ -246,10 +252,17 @@ class Server:
                 self._state = "Stopping"
             self._cancelled.set()
             thread = self._thread
+            retry = bool(self._stop_error)
         if thread:
             thread.join(timeout=5)
             if thread.is_alive():
                 raise RuntimeError("Could not confirm iPerf3 shutdown.")
+        # The watcher already made the first attempt. A subsequent request must
+        # stop and check the actual child, even if the watcher has finished.
+        if retry:
+            self._finish(self._process, "Stopped", self._error)
+        if self._stop_error:
+            raise RuntimeError(self._stop_error)
 
     def status(self) -> dict:
         with self._lock:
@@ -270,10 +283,11 @@ class Server:
                 "mode": self.mode,
                 "elapsed": round(elapsed, 2),
                 "client": self._client,
-                "error": self._error,
+                "error": " ".join(filter(None, (self._error, self._stop_error))),
                 "example": example,
                 "addresses": self.addresses.copy(),
                 "limits": self.limits.copy(),
-                "running": self._state in {"Starting", "Ready", "Testing", "Stopping"},
+                "running": bool(self._stop_error)
+                or self._state in {"Starting", "Ready", "Testing", "Stopping"},
                 "engine": self.version,
             }
