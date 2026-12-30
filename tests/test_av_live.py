@@ -20,6 +20,7 @@ from flow.av.iperf import command
 from flow.av.live import Link, preview_live
 from flow.av.plan import FIXTURES
 from flow.av.supervision import Supervisor
+from scripts.check_av_hosted import check_stop, stop_after_feedback
 
 LINK = Link("192.0.2.1", "192.0.2.2")
 SCHEMA = Draft202012Validator(
@@ -429,6 +430,47 @@ def test_stop_in_progress_from_either_end(local, peer):
     assert results[peer]["outcome"] == "cancelled"
     assert all(len(e.starts) == e.stops == 1 for e in engines)
     assert all(result["recommended_mbps"] is None for result in results)
+
+
+def test_hosted_stop_waits_for_active_receiver_and_marks_once():
+    cancel = threading.Event()
+    mark = Mock()
+    progress = stop_after_feedback(cancel, mark)
+    progress("Probe · preparing 10 Mbps for 5 s")
+    progress("Probe · 10 Mbps · 1.0/5 s received")
+    assert not cancel.is_set()
+    mark.assert_not_called()
+    progress("Probe · 10 Mbps · 2.0/5 s received")
+    assert cancel.is_set()
+    progress("Probe · 10 Mbps · 3.0/5 s received")
+    mark.assert_called_once_with()
+
+
+def test_hosted_stop_requires_partial_receiver_evidence_and_no_recommendation():
+    results, _ = pair(
+        Settings(profile="custom", bitrate_mbps=8, ceiling_mbps=10),
+        client_fault="trickle",
+        peer_fault="trickle",
+        stop_at=False,
+        during=True,
+    )
+    result = results[0]
+    check_stop(result, requested=True)
+    (trial,) = result["trials"]
+    interrupted = result | dict(
+        outcome="inconclusive",
+        trials=[trial | dict(status="inconclusive", reason="Receiver ended early.")],
+    )
+    check_stop(interrupted, requested=False)
+    with pytest.raises(AssertionError):
+        check_stop(interrupted, requested=True)
+    for change in (
+        dict(recommended_mbps=8),
+        dict(trials=[trial | dict(worst_interval=None)]),
+        dict(trials=[trial | dict(observed_s=5)]),
+    ):
+        with pytest.raises(AssertionError):
+            check_stop(result | change, requested=True)
 
 
 @pytest.mark.parametrize("local", ["encoder", "decoder"])

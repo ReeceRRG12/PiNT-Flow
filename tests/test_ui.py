@@ -1769,7 +1769,49 @@ def test_bundled_settings(tmp_path, monkeypatch):
         w.close()
 
 
-def test_live_client(tmp_path, monkeypatch):
+def _stop_link(window, leg):
+    client, link = window.client, window.activity.link
+    assert client.job and client.job.thread.is_alive()
+    assert client.stop.isEnabled() and link.isEnabled() and not client.cancel.finished
+    if leg == "download":
+        window.show_start()
+        assert not client.isVisible() and link.isVisible()
+        link.click()
+    else:
+        assert client.stop.isVisible()
+        client.stop.click()
+    assert client.cancel.is_set()
+    assert not client.stop.isEnabled() and not link.isEnabled()
+
+
+def _check_interrupted_legs(record, leg):
+    assert record["outcome"] == "cancelled", record["warnings"]
+    expected = ["upload"] if leg == "download" else []
+    assert [s["direction"] for s in record["summaries"]] == expected
+    assert all(s["role"] == "receiver" and s["bytes"] > 0 for s in record["summaries"])
+
+
+def _observe_stock_leg(monkeypatch, client, leg):
+    """Keep the normal chart updates and observe traffic from just the target leg."""
+    measured = []
+    event_data = client.event_data
+
+    def observe(key, data):
+        event_data(key, data)
+        if (
+            key == "interval"
+            and data["direction"] == leg
+            and not data["omitted"]
+            and data["bytes"] > 0
+        ):
+            measured.append(data)
+
+    monkeypatch.setattr(client, "event_data", observe)
+    return measured
+
+
+@pytest.mark.parametrize("stop_leg", ["upload", "download"])
+def test_live_client(tmp_path, monkeypatch, stop_leg):
     import socket
 
     from flow import runner
@@ -1790,7 +1832,7 @@ def test_live_client(tmp_path, monkeypatch):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    server = Server(w.stock_engine(), port=port, mode="timed", seconds=30)
+    server = Server(w.stock_engine(), port=port, mode="timed", seconds=45)
     try:
         server.start()
         p = Plan(port=port, duration=1, direction="sequential", rate=3, interval=0.5)
@@ -1802,37 +1844,37 @@ def test_live_client(tmp_path, monkeypatch):
         assert len(client.last["summaries"]) == 2
         first = client.last["id"]
 
-        # Observe the second real client only. Qt event processing time varies by runner.
-        started, stopped = threading.Event(), threading.Event()
-        children = []
+        children, stopped = [], []
+        measured = _observe_stock_leg(monkeypatch, client, stop_leg)
 
         class ObservedClient(runner.Managed):
             def start(self):
                 process = super().start()
                 children.append(process)
-                started.set()
                 return process
 
             def stop(self):
                 super().stop()
-                stopped.set()
+                stopped.append(self)
 
         monkeypatch.setattr(runner, "Managed", ObservedClient)
         client.apply(replace(p, duration=10))
         client.start.click()
-        wait_for(app, lambda: started.is_set() or client.job is None, timeout=9)
-        assert started.is_set() and client.testing and client.stop.isEnabled(), (
-            client.detail.text()
-        )
-        assert len(children) == 1 and children[0].poll() is None
-        client.stop.click()
-        assert client.cancel.is_set()
+        wait_for(app, lambda: measured or client.job is None, timeout=21)
+        assert measured and client.testing, client.detail.text()
+        assert len(children) == (2 if stop_leg == "download" else 1)
+        active = children[-1]
+        assert Path(active.args[0]).samefile(path) and active.poll() is None
+        _stop_link(w, stop_leg)
         wait_for(app, client.start.isEnabled, timeout=9)
-        assert stopped.is_set() and children[0].poll() is not None
+        assert stopped == [active] and all(child.poll() is not None for child in children)
         assert client.state.text() == "Cancelled", client.detail.text()
         second = client.last["id"]
         assert second != first
-        assert w.store.read(second)["outcome"] == "cancelled"
+        saved = w.store.read(second)
+        _check_interrupted_legs(saved, stop_leg)
+        assert measured[0] in saved["intervals"]
+        assert [row["direction"] for row in saved["legs"]] == list(p.legs[: len(children)])
         assert w.store.read(first)["outcome"] == "completed"
     finally:
         try:
@@ -1844,7 +1886,28 @@ def test_live_client(tmp_path, monkeypatch):
             w.close()
 
 
-def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
+def _native_payload(monkeypatch, leg):
+    """Observe the receiving end of a real or in-memory 1 Mbps native transfer."""
+    from flow import native_protocol
+    from flow.cancellation import MeasurementStop
+
+    received = threading.Event()
+    read = native_protocol.Wire.read
+    chunk = native_protocol.Terms("sequential", 2, 1_000_000).chunk
+
+    def observe(wire, size, deadline):
+        result = read(wire, size, deadline)
+        client = isinstance(wire.guard.cancel, MeasurementStop)
+        if len(result) == chunk and client == (leg == "download"):
+            received.set()
+        return result
+
+    monkeypatch.setattr(native_protocol.Wire, "read", observe)
+    return received
+
+
+@pytest.mark.parametrize("stop_leg", [None, "upload", "download"])
+def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io, stop_leg):
     """Use an independent native client and server in one hosted desktop session."""
     import socket
 
@@ -1862,6 +1925,7 @@ def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
     window = Window()
     try:
         window.show()
+        window.client_button.click()
         client, server = window.client, window.server
         assert client.is_native and server.is_native and window.engine is None
         wait_for(app, lambda: server.scan is None)
@@ -1876,21 +1940,34 @@ def test_live_native_desktop_on_hosted_runner(tmp_path, monkeypatch, live_io):
         assert client.plan() == Plan(
             port=port, bind="127.0.0.1", rate=1, duration=2, direction="sequential"
         )
+        if stop_leg:
+            received = _native_payload(monkeypatch, stop_leg)
+            server.advertise.setChecked(False)
         server.start.click()
         wait_for(app, lambda: server.state.text() == "Ready")
         client.start.click()
-        deadline = time.monotonic() + 14
-        while not client.start.isEnabled() and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.02)
-        assert client.state.text() == "Completed", client.detail.text()
-        wait_for(app, lambda: server.start.isEnabled())
-        assert server.state.text() == "Completed"
+        if stop_leg:
+            wait_for(app, lambda: received.is_set() or client.job is None, timeout=10)
+            assert received.is_set(), client.detail.text()
+            _stop_link(window, stop_leg)
+        wait_for(app, client.start.isEnabled, timeout=14)
+        wait_for(app, server.start.isEnabled, timeout=6)
+        assert server.task is None and not server.stop.isEnabled()
         run = window.store.read(client.last["id"])
         assert run["engine"] == native.NAME
+        if stop_leg:
+            assert client.state.text() == "Cancelled", client.detail.text()
+            assert server.state.text() == "Failed", server.detail.text()
+            _check_interrupted_legs(run, stop_leg)
+            return
+        assert client.state.text() == "Completed", client.detail.text()
+        assert server.state.text() == "Completed"
         assert [s["direction"] for s in run["summaries"]] == ["upload", "download"]
         assert all(0 < s["bytes"] <= 250_000 for s in run["summaries"])
     finally:
+        if window.client.job:
+            window.client.stop.click()
+            wait_for(app, lambda: window.client.job is None, timeout=9)
         window.close()
         app.processEvents()
 

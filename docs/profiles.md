@@ -6,6 +6,8 @@ Choose **Test a link → Advanced** to find rate limits or iPerf3 controls. **Ho
 
 Use **Stop** on Client or **Stop link test** from any page while the test is running. Both controls switch off when you request a stop or measurement finishes. During **Saving result…**, the outcome is already decided. Wait for the result before starting another test. If saving fails, the result stays on screen with a warning. The offline example never adds a History entry.
 
+If you stop an upload-then-download test during the download, look for **Cancelled** in History. The completed upload can still have a receiver result. Any iPerf3 intervals from the interrupted download describe only that part of the transfer. Closing the window while Flow saves a finished test lets the save finish without changing its outcome.
+
 ## iPerf3 profiles
 
 Select a profile on Client, open Advanced, adjust the destination and controls, then choose Duplicate to save a named variant or Save changes to update your local preset. Choose the same profile again to undo your edits. A test with edited settings is saved as Custom, because it no longer matches the profile. Adding or removing a latency probe also makes the test Custom. Changing just the probe target keeps the profile name. The exact settings have a deterministic revision ID. Start is always separate. Enter the same experiment code across repeats for a common experiment ID. Labels and notes are operator claims. For Latency Under Load, verify the separately displayed authorised target after changing the destination.

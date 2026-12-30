@@ -20,7 +20,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Version lookup failed' }
 $setup = (Resolve-Path "dist\PiNT-Flow-$version-Windows-x64.exe").Path
 Get-FileHash -Algorithm SHA256 $setup
 if (-not $SmokeTest) { return }
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:PINT_FLOW_OFFLINE -or (Test-Path -LiteralPath '.local/offline-only')) {
     throw 'Use a GitHub-hosted Windows runner for this installation test'
 }
 # Exercise the installed Python package independently of the bundled iPerf3 binary.
@@ -61,6 +62,7 @@ if ((Get-FileHash (Join-Path $engine 'cygwin1.dll')).Hash -ne 'ed9d5379061e5de79
 }
 python scripts/check_bundled_engine.py (Join-Path $engine 'iperf3.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Bundled iPerf3 transfer checks failed' }
+$env:QT_ACCESSIBILITY = '1'
 $process = Start-Process -FilePath $binary -WorkingDirectory $testRoot -PassThru
 try {
     Start-Sleep -Seconds 8
@@ -70,6 +72,8 @@ try {
     $archive = Join-Path $env:FLOW_HOME 'measurements.sqlite3'
     if (!(Test-Path -LiteralPath $archive) -or (Get-Item $archive).Length -eq 0) { throw 'History did not initialise' }
     if (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object OwningProcess -EQ $process.Id) { throw 'Unexpected listener' }
+    python -I -B scripts/check_windows_stop.py $process.Id $binary
+    if ($LASTEXITCODE -ne 0) { throw 'Installed desktop Stop check failed' }
 } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit(5000) }
 }

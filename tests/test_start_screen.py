@@ -13,7 +13,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 import shiboken6
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
+from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -22,7 +23,14 @@ from flow.exchange import export, load
 from flow.model import Plan, new_run
 from flow.widgets import theme
 from tests.test_av_history import EXAMPLE, sample
-from tests.test_ui import offline_ui, wait_for
+from tests.test_ui import (
+    _check_interrupted_legs,
+    _native_payload,
+    _observe_stock_leg,
+    _stop_link,
+    offline_ui,
+    wait_for,
+)
 
 
 @pytest.fixture
@@ -267,16 +275,114 @@ def test_history_live_file_claim_and_local_start(desk, monkeypatch, tmp_path):
     assert desk.store.read(claim["id"]) == claim
 
 
-def test_link_stop_closes_before_history_save(desk):
+def test_installer_stop_route_with_recorded_stock_intervals(desk, monkeypatch):
+    from scripts.check_windows_stop import PLAN
+
+    def accessible(widget, field=QAccessible.Text.Name):
+        return QAccessible.queryAccessibleInterface(widget).text(field)
+
+    client = desk.client
+    assert accessible(desk.start.advanced) == "Advanced"
+    desk.start.advanced.click()
+    assert (
+        client.stock_choice.isVisible() and accessible(client.stock_choice) == "iPerf3 settings"
+    )
+    client.stock_choice.click()
+    assert client.plan() == Plan(direction="sequential")
+    duration = client.controls["duration"][1]
+    assert accessible(duration) == "Measured per leg"
+    duration.setValue(10)
+    assert client.plan() == PLAN
+    assert accessible(client.host) == "Destination"
+    assert accessible(client.host, QAccessible.Text.Value) == "127.0.0.1"
+    assert accessible(client.start) == "Start test" and not client.start.isEnabled()
+    assert accessible(desk.activity.link) == "Stop link test"
+    assert accessible(client.detail) == (
+        "Receiver rates take priority. Dashed traces show sender observations."
+    )
+    assert not client.job and not client.check
+
+    # Replay a fixture through the normal UI event queue. No engine or Start click.
+    record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+    record.update(outcome="cancelled", summaries=[])
+    point = record["intervals"][0]
+    measured = _observe_stock_leg(monkeypatch, client, "upload")
+    client._prepare("Preparing", "Fixture")
+    client.testing = True
+
+    def replay(emit):
+        emit("phase", dict(name="measured", at=0))
+        emit("interval", point | dict(direction="download"))
+        emit("interval", point | dict(omitted=True))
+        emit("interval", point | dict(bytes=0, mbps=0))
+        emit("interval", point)
+        assert client.cancel.wait(6)
+        return record
+
+    app = QApplication.instance()
+    client._measure(replay, client.fail, client.event_data, save=desk.store.save)
+    try:
+        wait_for(app, lambda: measured or client.job is None)
+        assert measured == [point]
+        assert accessible(client.detail).startswith("Upload")
+        assert "interval" in accessible(client.detail) and accessible(client.detail).endswith(
+            " Mbps"
+        )
+        assert desk.activity.link.isVisible() and desk.activity.link.isEnabled()
+        desk.activity.link.click()
+        assert client.cancel.is_set()
+    finally:
+        if client.job and client.stop.isEnabled():
+            client.stop.click()
+        wait_for(app, lambda: client.job is None)
+    assert accessible(client.state) == "Cancelled", client.detail.text()
+    assert desk.store.read(record["id"])["outcome"] == "cancelled"
+
+
+@pytest.mark.parametrize("leg", ["upload", "download"])
+def test_stop_while_native_payload_is_arriving_in_memory(desk, monkeypatch, leg):
+    app, client = QApplication.instance(), desk.client
+    desk.client_button.click()
+    received = _native_payload(monkeypatch, leg)
+    client.demo.click()
+    try:
+        wait_for(app, lambda: received.is_set() or client.job is None, timeout=7)
+        assert received.is_set(), client.detail.text()
+        _stop_link(desk, leg)
+    finally:
+        if client.job and client.stop.isEnabled():
+            client.stop.click()
+        wait_for(app, lambda: client.job is None)
+    assert client.state.text() == "Simulation stopped", client.detail.text()
+    assert client.last["source"] == "simulated"
+    _check_interrupted_legs(client.last, leg)
+    assert not desk.store.list_runs() and not desk.activity.link.isVisible()
+    assert all(t.name != "PiNT Flow simulated peer" for t in threading.enumerate())
+
+
+@pytest.mark.parametrize("close_window", [False, True], ids=["stay-open", "close-during-save"])
+def test_link_stop_closes_before_history_save(desk, close_window):
     app, client, link = QApplication.instance(), desk.client, desk.activity.link
     record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
     record.update(elapsed=2, outcome="completed")
-    saving, release = threading.Event(), threading.Event()
+    saving, release, saved = threading.Event(), threading.Event(), threading.Event()
+    close_attempts = []
+
+    class ObserveClose(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Close:
+                close_attempts.append(saved.is_set())
+            return False
+
+    if close_window:
+        observer = ObserveClose(desk)
+        desk.installEventFilter(observer)
 
     def save(result):
         saving.set()
-        assert release.wait(5)
+        assert release.wait(10)
         desk.store.save(result)
+        saved.set()
 
     client._prepare("Preparing", "Fixture")
     client.testing = True
@@ -292,12 +398,22 @@ def test_link_stop_closes_before_history_save(desk):
         assert not client.start.isEnabled() and not client.demo.isEnabled()
         link.click()
         client.stop.click()
-        client.cancel.set()  # Window close uses this same event.
+        if close_window:
+            assert not desk.close()
+            # Observe a real retry from the window's timer while the writer is blocked.
+            wait_for(app, lambda: len(close_attempts) >= 2)
+            assert desk.closing and desk.isVisible() and not any(close_attempts)
+            assert "finish saving" in desk.statusBar().currentMessage()
+            assert not client.stop.isEnabled() and not link.isEnabled()
         assert not client.cancel.is_set()
     finally:
         release.set()
-        wait_for(app, lambda: client.job is None)
-    assert not client.testing and client.setup.isEnabled() and not link.isVisible()
+        wait_for(app, lambda: client.job is None and not (desk.closing and desk.isVisible()))
+    if close_window:
+        assert close_attempts[-1] and not desk.isVisible()
+    else:
+        assert desk.isVisible() and client.setup.isEnabled()
+    assert not client.testing and not link.isVisible() and not client.cancel.is_set()
     assert client.state.text() == "Completed", client.detail.text()
     assert desk.store.read(record["id"])["outcome"] == "completed"
 

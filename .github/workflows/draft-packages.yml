@@ -1,7 +1,7 @@
 name: Verify Linux and Windows packages
 on:
   push:
-    branches: ['release/0.4', 'release/0.5', 'release/0.6', 'release/0.6.1', 'release/0.6.2', 'release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3']
+    branches: ['release/0.4', 'release/0.5', 'release/0.6', 'release/0.6.1', 'release/0.6.2', 'release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4']
   workflow_dispatch:
     inputs:
       release_id:
@@ -127,6 +127,7 @@ jobs:
             'tests/test_releases.py', 'tests/test_update_storage.py', 'tests/test_update_ui.py',
             'tests/test_ui.py', 'tests/test_engine.py', 'tests/test_native.py', 'tests/test_discovery.py',
             'tests/test_native_cli.py', 'tests/test_native_protocol.py', 'tests/test_native_io.py',
+            # No stock helper yet. The installer check exercises Stop with the bundled binary.
             '--deselect=tests/test_ui.py::test_live_client',
             '--deselect=tests/test_metrics.py::test_live_stream',
             '--deselect=tests/test_engine.py::test_stock',
@@ -144,7 +145,7 @@ jobs:
         run: python -I -B scripts/check_updates_hosted.py
       - name: Prepare the Cygwin build tools
         run: ./scripts/setup_cygwin.ps1
-      - name: Build and smoke-test the per-user installer
+      - name: Build the per-user installer and verify Stop in the installed app
         run: ./scripts/build_windows.ps1 -SmokeTest
       - uses: actions/upload-artifact@v4
         with:

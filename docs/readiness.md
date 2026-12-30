@@ -1,8 +1,8 @@
 # PiNT Flow readiness
 
-## 0.7.3 measurement modes
+## 0.7.4 measurement modes
 
-The [0.7.1 validation matrix](validation.md) records checks on that release. Its hosted results do not establish coverage for 0.7.3.
+The [0.7.1 validation matrix](validation.md) records checks on that release. Its hosted results do not establish coverage for 0.7.4.
 
 PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine is an explicit compatibility option. A live-capable build can also run the [offline example](../README.md#try-the-offline-example) without contacting a peer.
 
@@ -11,7 +11,8 @@ PiNT Flow TCP/1 is the default for a direct IP test. The standard iPerf3 engine 
 | Native doctor | Reports the local engine, default port and whether the process permits live operation | Server state, permissions and reachability |
 | In-memory simulation | Exercises TLS, endpoint and limit checks, pacing, receiver totals and portable evidence without real sockets | Operating system socket behaviour and network performance |
 | Start and History | Offscreen Qt tests exercise keyboard routes, review panels, visible cancellation, ordinary runs and AV v1 files in both themes. Temporary archives cover failed imports, quotas and preservation of original bytes. | Native window management, screen readers, file pickers and physical inputs need separate checks. Imported claims cannot prove live provenance. |
-| [AV video path](../flow/av/v1/README.md) | Offline checks cover both placements, reverse, approval, sequencing, receiver telemetry and termination. The [hosted Linux check](../scripts/check_av_hosted.py) uses the pinned engine at 10 Mbps across two isolated namespaces and compares both trial records | Live beta. High rates, physical paths, device behaviour, stop latency under congestion and AV pairing on Windows and macOS still need verification |
+| Link cancellation | [Offscreen tests](../tests/test_start_screen.py) interrupt in-memory transfers, replay recorded iPerf3 intervals and close the window during a blocked History save. [Hosted desktop tests](../tests/test_ui.py) wait for traffic in each direction. The [Windows installer check](../scripts/check_windows_stop.py) drives the installed app and checks the helper exits and History records cancellation. | Offline tests cannot establish Windows UI Automation behaviour, real helper shutdown or Stop timing on physical links. |
+| [AV video path](../flow/av/v1/README.md) | Offline checks cover both placements, reverse, approval, sequencing, receiver telemetry and termination. The [hosted Linux check](../scripts/check_av_hosted.py) compares completed trial records at 10 Mbps on an isolated virtual link and checks Stop from each operator in both placements. | Live beta. High rates, physical paths, device behaviour, stop latency under congestion and AV pairing on Windows and macOS still need verification |
 | Guarded offline suite | Exercises selected Python paths under an audit hook that blocks socket, resolver and child process attempts | Native extensions, packaged app behaviour and physical interfaces |
 | [mDNS discovery](integration/README.md#mdns-discovery) | In-memory checks decode announcements and withdrawals for the selected IPv4 address, custom port and test limits | LAN multicast, OS permissions, other mDNS responders and discovery in client apps |
 | Local source preview | Checks local addresses and the chosen adapter | LAN permission, forwarding and remote listener availability |
