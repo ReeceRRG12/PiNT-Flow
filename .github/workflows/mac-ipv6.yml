@@ -36,6 +36,5 @@ jobs:
           hdiutil attach -readonly -nobrowse -noautoopen -mountpoint mounted "$dmg"
           cp 'mounted/PiNT Flow.app/Contents/Frameworks/engine/iperf3' shipped/iperf3
           hdiutil detach mounted
-          brew install iperf3 || echo "No Homebrew iPerf3 to compare"
-      - name: Compare chosen IPv4 and IPv6 sources on a virtual link
-        run: python -B -u scripts/check_mac_ipv6.py shipped/iperf3
+      - name: Find which adapter a chosen IPv6 address uses
+        run: python -B -u scripts/check_mac_ipv6_link.py shipped/iperf3
