@@ -1,0 +1,43 @@
+name: Repeat the dropped-client group test
+# A temporary check on its own branch. Never merged.
+on:
+  push:
+    branches: ['check/partial-reconnect']
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: ${{ matrix.os }} / ${{ matrix.load }} at once / ${{ matrix.copy }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26]
+        load: [1, 3, 6]
+        copy: [a]
+        include:
+          - { os: macos-26, load: 3, copy: b }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -q '.[test]'
+      - name: Build the pinned iPerf3
+        run: python -c 'import sys; sys.path.insert(0, "scripts"); import build_iperf; build_iperf.build()' > /dev/null
+      - name: Repeat the test for four minutes
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sysctl -n hw.ncpu machdep.cpu.brand_string; sw_vers -productVersion
+          for i in $(seq ${{ matrix.load }}); do
+            FLOW_HOME="$RUNNER_TEMP/flow-$i" python -B -u scripts/check_partial_hosted.py build/engine/iperf3 240 > "out-$i.txt" 2>&1 &
+          done
+          wait; cat out-*.txt
