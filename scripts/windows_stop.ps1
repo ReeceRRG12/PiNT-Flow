@@ -37,21 +37,40 @@ $invoke = [System.Windows.Automation.InvokePattern]::Pattern
 (Find-FlowControl 'iPerf3 settings' $invoke).Invoke()
 $detail = Find-FlowControl 'Receiver rates take priority. Dashed traces show sender observations.'
 $destination = Find-FlowControl 'Destination' ([System.Windows.Automation.ValuePattern]::Pattern)
-if ($destination.Current.Value -ne '127.0.0.1') { throw 'Expected the default loopback destination' }
 # Keep the Quick Test cap and allow time for UI Automation on a busy runner.
 $duration = Find-FlowControl 'Measured per leg' ([System.Windows.Automation.RangeValuePattern]::Pattern)
 $duration.SetValue(10)
 $timer = [Diagnostics.Stopwatch]::StartNew()
 while ($duration.Current.Value -ne 10) {
-    if ($timer.Elapsed.TotalSeconds -ge 2) { throw 'Unexpected upload duration' }
+    if ($timer.Elapsed.TotalSeconds -ge 2) { throw 'Unexpected duration per leg' }
     Start-Sleep -Milliseconds 40
 }
-(Find-FlowControl 'Start test' $invoke).Invoke()
-$stop = Find-FlowControl 'Stop link test' $invoke
-$timer = [Diagnostics.Stopwatch]::StartNew()
-while ($detail.Current.Name -notmatch '^Upload.+interval.+[1-9][0-9]*\.[0-9]+ Mbps$') {
-    if ($timer.Elapsed.TotalSeconds -ge 8) { throw 'No measured upload interval' }
-    Start-Sleep -Milliseconds 40
+foreach ($leg in 'Upload', 'Download') {
+    $start = Find-FlowControl 'Start test' $invoke
+    if ($destination.Current.Value -ne '127.0.0.1') { throw 'Expected the default loopback destination' }
+    $start.Invoke()
+    $stop = Find-FlowControl 'Stop link test' $invoke
+    # The second run must finish its ten-second upload. Only the new leg can trigger Stop.
+    $limit = if ($leg -eq 'Download') { 20 } else { 8 }
+    $role = if ($leg -eq 'Download') { 'Receiver' } else { '(?:Sender|Receiver)' }
+    $interval = '^' + $leg + '.+' + $role + ' interval.+?([0-9]+\.[0-9]+) Mbps$'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        if ($detail.Current.Name -match $interval -and [double]$Matches[1] -gt 0) { break }
+        if ($timer.Elapsed.TotalSeconds -ge $limit) { throw "No measured $leg interval" }
+        Start-Sleep -Milliseconds 40
+    }
+    $stop.Invoke()
+    $null = Find-FlowControl 'Cancelled'
+    Write-Output "Stop confirmed during $leg"
+    if ($leg -eq 'Upload') {
+        # The watchdog must see the first helper exit before we start a second test.
+        $checked = Join-Path $root 'upload.checked'
+        [IO.File]::WriteAllText((Join-Path $root 'upload.stopped'), 'Cancelled')
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path -LiteralPath $checked)) {
+            if ($timer.Elapsed.TotalSeconds -ge 5) { throw 'Upload cleanup was not confirmed' }
+            Start-Sleep -Milliseconds 40
+        }
+    }
 }
-$stop.Invoke()
-$null = Find-FlowControl 'Cancelled'

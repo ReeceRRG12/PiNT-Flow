@@ -46,6 +46,8 @@ Changes use selected minus baseline. Headroom changes are percentage points. Flo
 
 The five-second probe is provisional. Look for the highest clean 30-second request, the payload sustained across probe and confirmation, then the lower working budget. A negative headroom value is a deficit. Receiver loss, jitter and the worst interval at the top refer to the final trial. The text report gives each trial’s requested, sender and receiver rates in Mbps. For example, `10 Mbps / 9.75 Mbps / unavailable` means the sender reported 9.75 Mbps and the receiver rate is unknown. Reverse tests diagnose decoder-to-encoder traffic and supply no forward recommendation.
 
+If you press **Stop** during the first 30-second confirmation, the clean probe remains visible. There is no confirmed rate, working bitrate or headroom. The other end may show **Inconclusive** if its helper exits before the Stop message arrives.
+
 ### Retention and privacy
 
 You can still navigate and stop other active tests while History reads or saves AV results. Wait for confirmation that a result has been kept. If an archive summary is damaged, History uses the original evidence where possible. If the evidence itself is unreadable, check the saved number before using **Remove…**. Other records remain available.

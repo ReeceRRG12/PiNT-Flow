@@ -6,6 +6,7 @@ import tomllib
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
+from uuid import uuid4
 
 import pytest
 from packaging.requirements import Requirement
@@ -22,53 +23,111 @@ def test_installed_stop_requires_a_hosted_runner(monkeypatch):
         installed.check(None, None)
 
 
-@pytest.mark.parametrize("scenario", ["clean", "probe only", "survivor", "hung driver"])
-def test_installed_stop_watches_the_transfer_helper(monkeypatch, scenario):
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "clean",
+        "probe only",
+        "upload survivor",
+        "no reverse",
+        "wrong direction",
+        "survivor",
+        "hung driver",
+    ],
+)
+def test_installed_stop_watches_the_transfer_helper(monkeypatch, scenario, tmp_path):
     monkeypatch.setenv("SystemRoot", "fixture")
     driver = MagicMock(returncode=0)
-    driver.poll.side_effect = [None, None] if scenario == "hung driver" else [None, 0, 0]
     shell = MagicMock()
     shell.Popen.return_value.__enter__.return_value = driver
     monkeypatch.setattr(installed, "subprocess", shell)
     clock = Mock()
-    clock.monotonic.side_effect = [0, 36 if scenario == "hung driver" else 1]
+    clock.monotonic.side_effect = [0, 51] if scenario == "hung driver" else range(8)
     monkeypatch.setattr(installed, "time", clock)
     probe = Mock()
     probe.cmdline.side_effect = installed.psutil.AccessDenied(1)
-    client = Mock()
-    client.cmdline.return_value = ["iperf3", "-c", "127.0.0.1", "-p", "5201"]
-    client.exe.return_value = __file__
-    client.is_running.return_value = scenario == "survivor"
+
+    def helper(*flags):
+        child = Mock()
+        child.cmdline.return_value = ["iperf3", "-c", "127.0.0.1", "-p", "5201", *flags]
+        child.exe.return_value = __file__
+        child.is_running.return_value = False
+        return child
+
+    first, second = helper(), helper()
+    if scenario == "upload survivor":
+        # Looking only after the second cancellation would miss this leak.
+        first.is_running.side_effect = [True, False]
+    reverse = helper() if scenario == "wrong direction" else helper("-R")
+    reverse.is_running.return_value = scenario == "survivor"
+
+    # Repeated observations of one process must not count as separate transfers.
+    def snapshots():
+        yield [probe]
+        if scenario != "probe only":
+            yield [first]
+            yield [first]
+        (tmp_path / "upload.stopped").touch()
+        yield []
+        yield []  # No children at the first cancellation.
+        assert (tmp_path / "upload.checked").is_file()
+        yield [second]
+        if scenario != "no reverse":
+            yield [reverse]
+        yield []  # No children at the second cancellation.
+
+    polls = 5 if scenario == "no reverse" else 6
+    driver.poll.side_effect = [None] * polls + [0, 0]
     app = Mock(pid=10)
-    app.children.side_effect = [[probe] if scenario == "probe only" else [probe, client], []]
+    app.children.side_effect = snapshots()
     if scenario == "hung driver":
         with pytest.raises(TimeoutError):
-            installed.exercise(app, Path(__file__))
+            installed.exercise(app, Path(__file__), tmp_path)
         driver.kill.assert_called_once_with()
     elif scenario == "clean":
-        installed.exercise(app, Path(__file__))
+        installed.exercise(app, Path(__file__), tmp_path)
         driver.kill.assert_not_called()
     else:
-        with pytest.raises(AssertionError, match="Expected one|survived Stop"):
-            installed.exercise(app, Path(__file__))
+        with pytest.raises(AssertionError, match="Unexpected installed|survived Stop"):
+            installed.exercise(app, Path(__file__), tmp_path)
+        if scenario == "upload survivor":
+            assert not (tmp_path / "upload.checked").exists()
+
+
+def installed_stop_records():
+    """Synthetic History from one interrupted upload and one interrupted download."""
+    fixture = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
+    point = fixture["intervals"][0] | dict(end=1, seconds=1, bytes=2_500_000, mbps=20)
+    first = fixture | dict(
+        app=VERSION,
+        source="live",
+        engine="fixture",
+        config=asdict(installed.PLAN),
+        outcome="cancelled",
+        legs=[dict(direction="upload")],
+        intervals=[point],
+        summaries=[],
+        raw=[],
+    )
+    second = first | dict(
+        id=str(uuid4()),
+        legs=[dict(direction="upload", exit=0), dict(direction="download")],
+        summaries=[fixture["summaries"][0] | dict(bytes=25_000_000, mbps=20)],
+        intervals=[
+            point | dict(end=10, seconds=10, bytes=25_000_000),
+            point | dict(direction="download", role="receiver", start=10, end=11),
+        ],
+    )
+    return first, second
 
 
 def test_installed_stop_requires_one_measured_cancelled_upload(tmp_path):
     store = Store(tmp_path)
     assert installed.history(store.path) == []
-    record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
-    record.update(
-        app=VERSION,
-        source="live",
-        engine="fixture",
-        config=asdict(installed.PLAN),
-        legs=[dict(direction="upload")],
-        outcome="cancelled",
-        summaries=[],
-    )
+    record, _ = installed_stop_records()
     store.save(record)
     (saved,) = installed.history(store.path)
-    installed.check_cancelled([saved], "fixture")
+    installed.check_cancelled(saved, "fixture", "upload")
     point = saved["intervals"][0]
     for change in (
         dict(outcome="completed"),
@@ -83,10 +142,45 @@ def test_installed_stop_requires_one_measured_cancelled_upload(tmp_path):
         dict(intervals=[point | dict(direction="download")]),
     ):
         with pytest.raises(AssertionError):
-            installed.check_cancelled([saved | change], "fixture")
-    with pytest.raises(ValueError):
-        installed.check_cancelled([saved, saved], "fixture")
+            installed.check_cancelled(saved | change, "fixture", "upload")
     assert installed.history(store.path) == [saved]
+
+
+def test_installed_download_requires_a_new_run_and_retains_only_the_upload(tmp_path):
+    store = Store(tmp_path)
+    first, second = installed_stop_records()
+    point, partial = second["intervals"]
+    (summary,) = second["summaries"]
+    store.save(first)
+    store.save(second)
+    rows = installed.history(store.path)
+    installed.check_history(rows, "fixture")
+    for invalid in (
+        rows[:1],
+        rows[::-1],
+        rows + rows[:1],
+        [first, second | dict(id=first["id"])],
+    ):
+        with pytest.raises(AssertionError):
+            installed.check_history(invalid, "fixture")
+    for change in (
+        dict(outcome="completed"),
+        dict(legs=first["legs"]),
+        dict(legs=[second["legs"][0] | dict(exit=1), second["legs"][1]]),
+        dict(legs=second["legs"] + [dict(direction="download")]),
+        dict(intervals=[point]),
+        dict(intervals=[point, partial | dict(omitted=True)]),
+        dict(intervals=[point, partial | dict(bytes=0)]),
+        dict(intervals=[point, partial | dict(role="sender")]),
+        dict(summaries=[]),
+        dict(summaries=[summary | dict(role="sender")]),
+        dict(summaries=[summary | dict(bytes=0)]),
+        dict(summaries=[summary | dict(direction="download")]),
+        dict(summaries=[summary, summary | dict(direction="download")]),
+    ):
+        with pytest.raises(AssertionError):
+            installed.check_history([first, second | change], "fixture")
+    assert installed.history(store.path) == rows
 
 
 def test_windows_installer():

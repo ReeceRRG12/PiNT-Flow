@@ -20,6 +20,7 @@ from flow.av.iperf import command
 from flow.av.live import Link, preview_live
 from flow.av.plan import FIXTURES
 from flow.av.supervision import Supervisor
+from flow.storage import Store
 from scripts.check_av_hosted import check_stop, stop_after_feedback
 
 LINK = Link("192.0.2.1", "192.0.2.2")
@@ -148,7 +149,7 @@ class MemoryEngine:
 
     def ready(self):
         assert self.peer and self.active
-        if self.fault == "bind":
+        if self.fault == "bind" or (self.fault == "confirm-bind" and self.starts[-1][1] == 30):
             raise ValueError("Port unavailable.")
         return True
 
@@ -174,6 +175,7 @@ def pair(
     stop_at=None,
     other=None,
     during=False,
+    stop_phase=None,
 ):
     """Execute the actual plan comparison, two trial loops, guards and independent scoring."""
     queues = [queue.Queue(maxsize=256), queue.Queue(maxsize=256)]
@@ -201,6 +203,12 @@ def pair(
         def progress(message):
             if stop_at == peer and ("received" if during else "preparing") in message:
                 stop.set()
+
+        def mark():
+            assert ends[peer].active
+
+        if stop_at == peer and stop_phase:
+            progress = stop_after_feedback(stop, mark, stop_phase)
 
         try:
             return live._paired(plan, link, ch, ends[peer], peer, stop, progress)
@@ -432,45 +440,100 @@ def test_stop_in_progress_from_either_end(local, peer):
     assert all(result["recommended_mbps"] is None for result in results)
 
 
-def test_hosted_stop_waits_for_active_receiver_and_marks_once():
+@pytest.mark.parametrize("phase,seconds", [("probe", 5), ("confirm", 30)])
+def test_hosted_stop_waits_for_active_receiver_and_marks_once(phase, seconds):
     cancel = threading.Event()
     mark = Mock()
-    progress = stop_after_feedback(cancel, mark)
-    progress("Probe · preparing 10 Mbps for 5 s")
-    progress("Probe · 10 Mbps · 1.0/5 s received")
+    progress = stop_after_feedback(cancel, mark, phase)
+    if phase == "confirm":
+        for second in range(1, 6):
+            progress(f"Probe · 10 Mbps · {second}.0/5 s received")
+        progress("Repeat · 10 Mbps · 1.0/30 s received")
+    progress(f"{phase.title()} · preparing 10 Mbps for {seconds} s")
+    progress(f"{phase.title()} · 10 Mbps · 1.0/{seconds} s received")
     assert not cancel.is_set()
     mark.assert_not_called()
-    progress("Probe · 10 Mbps · 2.0/5 s received")
+    progress(f"{phase.title()} · 10 Mbps · 2.0/{seconds} s received")
     assert cancel.is_set()
-    progress("Probe · 10 Mbps · 3.0/5 s received")
+    progress(f"{phase.title()} · 10 Mbps · 3.0/{seconds} s received")
     mark.assert_called_once_with()
 
 
-def test_hosted_stop_requires_partial_receiver_evidence_and_no_recommendation():
+@pytest.mark.parametrize("local", ["encoder", "decoder"])
+@pytest.mark.parametrize("peer", [False, True])
+def test_hosted_confirmation_stop_from_either_operator(local, peer, tmp_path):
+    results, engines = pair(
+        Settings(local=local, profile="custom", bitrate_mbps=8, ceiling_mbps=10),
+        client_fault="trickle",
+        peer_fault="trickle",
+        stop_at=peer,
+        stop_phase="confirm",
+    )
+    assert all(engine.starts == [(10, 5), (10, 30)] for engine in engines)
+    assert results[0]["trials"][0] == results[1]["trials"][0]
+    assert results[peer]["trials"][1]["observed_s"] == 2
+    store = Store(tmp_path)
+    for side, result in enumerate(results):
+        check_stop(result, requested=side == peer, phase="confirm")
+        data = json.dumps(result).encode()
+        assert store.read_av(store.save_av(data)) == data
+
+
+def test_unready_confirmation_is_not_an_active_stop():
+    results, engines = pair(
+        Settings(profile="custom", bitrate_mbps=8, ceiling_mbps=10),
+        peer_fault="confirm-bind",
+        stop_at=False,
+        stop_phase="confirm",
+    )
+    assert engines[0].starts == [(10, 5)]
+    assert engines[1].starts == [(10, 5), (10, 30)]
+    for result in results:
+        assert result["outcome"] == "inconclusive" and result["highest_clean_probe_mbps"] == 10
+        assert result["trials"][1]["observed_s"] == 0
+        with pytest.raises(AssertionError):
+            check_stop(result, requested=False, phase="confirm")
+
+
+@pytest.mark.parametrize("phase", ["probe", "confirm"])
+def test_hosted_stop_requires_partial_receiver_evidence_and_no_recommendation(phase):
     results, _ = pair(
         Settings(profile="custom", bitrate_mbps=8, ceiling_mbps=10),
         client_fault="trickle",
         peer_fault="trickle",
         stop_at=False,
-        during=True,
+        stop_phase=phase,
     )
     result = results[0]
-    check_stop(result, requested=True)
-    (trial,) = result["trials"]
+    check_stop(result, requested=True, phase=phase)
+    *prior, trial = result["trials"]
     interrupted = result | dict(
         outcome="inconclusive",
-        trials=[trial | dict(status="inconclusive", reason="Receiver ended early.")],
+        trials=[*prior, trial | dict(status="inconclusive", reason="Receiver ended early.")],
     )
-    check_stop(interrupted, requested=False)
+    check_stop(interrupted, requested=False, phase=phase)
     with pytest.raises(AssertionError):
-        check_stop(interrupted, requested=True)
+        check_stop(interrupted, requested=True, phase=phase)
     for change in (
         dict(recommended_mbps=8),
-        dict(trials=[trial | dict(worst_interval=None)]),
-        dict(trials=[trial | dict(observed_s=5)]),
+        dict(highest_clean_mbps=10),
+        dict(confirmed_payload_mbps=10),
+        dict(ceiling_reached_cleanly=True),
+        dict(headroom_percent=0),
+        dict(trials=prior),
+        dict(trials=[*prior, trial | dict(worst_interval=None)]),
+        dict(trials=[*prior, trial | dict(observed_s=trial["duration_s"])]),
     ):
         with pytest.raises(AssertionError):
-            check_stop(result | change, requested=True)
+            check_stop(result | change, requested=True, phase=phase)
+    if phase == "confirm":
+        for change in (
+            dict(highest_clean_probe_mbps=None),
+            dict(trials=[trial]),
+            dict(trials=[prior[0] | dict(status="failed"), trial]),
+        ):
+            with pytest.raises(AssertionError):
+                check_stop(result | change, requested=True, phase=phase)
 
 
 @pytest.mark.parametrize("local", ["encoder", "decoder"])

@@ -2,7 +2,7 @@ name: Full test suite on hosted loopback
 # Every test with a freshly built iPerf3, including the managed groups that no other job runs.
 on:
   push:
-    branches: ['release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4']
+    branches: ['release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4', 'release/0.7.5']
   workflow_dispatch:
 
 permissions:
@@ -101,7 +101,7 @@ jobs:
         if: failure() && runner.os == 'Windows' && steps.tests.outcome == 'failure'
         shell: pwsh
         run: netsh interface ipv4 show excludedportrange protocol=udp
-      - name: Check supervised AV transfers and Stop at either end of the isolated 10 Mbps link
+      - name: Check AV transfers and Stop during probes and confirmation on the isolated 10 Mbps link
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -121,7 +121,7 @@ jobs:
           check_av_side() {
             sudo ip netns exec "$1" sudo -u "$(id -un)" env \
               GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-              timeout 180 "$py" -I -B scripts/check_av_hosted.py "$1" "$handoff"
+              timeout --kill-after=5s 240 "$py" -I -B scripts/check_av_hosted.py "$1" "$handoff"
           }
           check_av_side avpeer &
           pid=$!
@@ -132,8 +132,12 @@ jobs:
           for location in encoder decoder; do
             cmp "$handoff/avclient-$location.json" "$handoff/avpeer-$location.json"
             for operator in avclient avpeer; do
+              prefix="$location-$operator"
               for side in avclient avpeer; do
-                test -s "$handoff/$side-$location-$operator.stopped"
+                test -s "$handoff/$side-$prefix-probe.stopped"
+                test -s "$handoff/$side-$prefix-confirm.stopped"
               done
+              cmp "$handoff/avclient-$prefix-confirm.probe.json" \
+                  "$handoff/avpeer-$prefix-confirm.probe.json"
             done
           done

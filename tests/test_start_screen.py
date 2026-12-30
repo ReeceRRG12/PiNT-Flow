@@ -276,7 +276,8 @@ def test_history_live_file_claim_and_local_start(desk, monkeypatch, tmp_path):
 
 
 def test_installer_stop_route_with_recorded_stock_intervals(desk, monkeypatch):
-    from scripts.check_windows_stop import PLAN
+    from scripts.check_windows_stop import PLAN, check_history, history
+    from tests.test_windows_package import installed_stop_records
 
     def accessible(widget, field=QAccessible.Text.Name):
         return QAccessible.queryAccessibleInterface(widget).text(field)
@@ -302,41 +303,50 @@ def test_installer_stop_route_with_recorded_stock_intervals(desk, monkeypatch):
     )
     assert not client.job and not client.check
 
-    # Replay a fixture through the normal UI event queue. No engine or Start click.
-    record = load(Path(__file__).parent / "fixtures/v1/tcp-forward.json")
-    record.update(outcome="cancelled", summaries=[])
-    point = record["intervals"][0]
-    measured = _observe_stock_leg(monkeypatch, client, "upload")
-    client._prepare("Preparing", "Fixture")
-    client.testing = True
+    # The installed app handles both cancellations in one session. Replay the
+    # same sequence through the real event queue without pressing Start.
+    def interrupt(record, leg, patch):
+        point = record["intervals"][-1]
+        measured = _observe_stock_leg(patch, client, leg)
+        client._prepare("Preparing", "Fixture")
+        client.testing = True
 
-    def replay(emit):
-        emit("phase", dict(name="measured", at=0))
-        emit("interval", point | dict(direction="download"))
-        emit("interval", point | dict(omitted=True))
-        emit("interval", point | dict(bytes=0, mbps=0))
-        emit("interval", point)
-        assert client.cancel.wait(6)
-        return record
+        def replay(emit):
+            emit("phase", dict(name="measured", at=0))
+            if leg == "download":
+                emit("interval", record["intervals"][0])
+                emit("summary", record["summaries"][0])
+            else:
+                emit("interval", point | dict(direction="download"))
+            emit("interval", point | dict(omitted=True))
+            emit("interval", point | dict(bytes=0, mbps=0))
+            emit("interval", point)
+            assert client.cancel.wait(6)
+            return record
 
-    app = QApplication.instance()
-    client._measure(replay, client.fail, client.event_data, save=desk.store.save)
-    try:
-        wait_for(app, lambda: measured or client.job is None)
-        assert measured == [point]
-        assert accessible(client.detail).startswith("Upload")
-        assert "interval" in accessible(client.detail) and accessible(client.detail).endswith(
-            " Mbps"
-        )
-        assert desk.activity.link.isVisible() and desk.activity.link.isEnabled()
-        desk.activity.link.click()
-        assert client.cancel.is_set()
-    finally:
-        if client.job and client.stop.isEnabled():
-            client.stop.click()
-        wait_for(app, lambda: client.job is None)
-    assert accessible(client.state) == "Cancelled", client.detail.text()
-    assert desk.store.read(record["id"])["outcome"] == "cancelled"
+        app = QApplication.instance()
+        client._measure(replay, client.fail, client.event_data, save=desk.store.save)
+        try:
+            wait_for(app, lambda: measured or client.job is None)
+            assert measured == [point]
+            label = accessible(client.detail)
+            assert label.startswith(leg.title()) and label.endswith("20.00 Mbps")
+            assert f"{point['role'].title()} interval" in label
+            assert desk.activity.link.isVisible() and desk.activity.link.isEnabled()
+            desk.activity.link.click()
+            assert client.cancel.is_set()
+        finally:
+            if client.job and client.stop.isEnabled():
+                client.stop.click()
+            wait_for(app, lambda: client.job is None)
+        assert accessible(client.state) == "Cancelled", client.detail.text()
+        assert client.plan() == PLAN
+        assert desk.store.read(record["id"])["outcome"] == "cancelled"
+
+    for record, leg in zip(installed_stop_records(), PLAN.legs, strict=True):
+        with monkeypatch.context() as patch:
+            interrupt(record, leg, patch)
+    check_history(history(desk.store.path), "fixture")
 
 
 @pytest.mark.parametrize("leg", ["upload", "download"])

@@ -1,7 +1,7 @@
 name: Verify Linux and Windows packages
 on:
   push:
-    branches: ['release/0.4', 'release/0.5', 'release/0.6', 'release/0.6.1', 'release/0.6.2', 'release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4']
+    branches: ['release/0.4', 'release/0.5', 'release/0.6', 'release/0.6.1', 'release/0.6.2', 'release/0.6.3', 'release/0.6.4', 'release/0.6.5', 'release/0.6.6', 'release/0.6.7', 'release/0.6.8', 'release/0.6.9', 'release/0.7.0', 'release/0.7.1', 'release/0.7.2', 'release/0.7.3', 'release/0.7.4', 'release/0.7.5']
   workflow_dispatch:
     inputs:
       release_id:
@@ -145,7 +145,7 @@ jobs:
         run: python -I -B scripts/check_updates_hosted.py
       - name: Prepare the Cygwin build tools
         run: ./scripts/setup_cygwin.ps1
-      - name: Build the per-user installer and verify Stop in the installed app
+      - name: Build the per-user installer and verify upload and download Stop
         run: ./scripts/build_windows.ps1 -SmokeTest
       - uses: actions/upload-artifact@v4
         with:
@@ -170,7 +170,7 @@ jobs:
         with:
           name: windows-installer
           path: dist
-      - name: Verify the same installer without Cygwin build tools
+      - name: Verify the same installer and both Stop directions without Cygwin build tools
         run: |
           python -m pip install .
           if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }

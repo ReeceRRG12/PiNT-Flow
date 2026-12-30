@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Event
 
 HOSTS = {"avclient": "192.0.2.21", "avpeer": "192.0.2.22"}
+DURATIONS = {"probe": 5, "confirm": 30}
 
 
 def isolated(side):
@@ -48,13 +49,15 @@ def take_invitation(path):
     raise RuntimeError("No invitation from the hosted peer.")
 
 
-def stop_after_feedback(cancel, mark):
-    """Wait for two receiver updates so both supervisors have seen traffic."""
+def stop_after_feedback(cancel, mark, phase="probe"):
+    """Only count active receiver updates from the requested trial."""
+    prefix = f"{phase.title()} · 10 Mbps · "
+    suffix = f"/{DURATIONS[phase]} s received"
     updates = 0
 
     def progress(message):
         nonlocal updates
-        if message.endswith(" s received"):
+        if message.startswith(prefix) and message.endswith(suffix):
             updates += 1
             if updates == 2:
                 mark()
@@ -63,10 +66,20 @@ def stop_after_feedback(cancel, mark):
     return progress
 
 
-def check_stop(result, requested):
-    (trial,) = result["trials"]
-    assert trial["phase"] == "probe" and trial["requested_mbps"] == 10
-    assert 0 < trial["observed_s"] < trial["duration_s"] == 5
+def check_stop(result, requested, phase="probe"):
+    trials = result["trials"]
+    expected = ["probe", "confirm"] if phase == "confirm" else ["probe"]
+    assert [t["phase"] for t in trials] == expected
+    assert all(t["requested_mbps"] == 10 for t in trials)
+    if phase == "confirm":
+        probe = trials[0]
+        assert probe["status"] == "clean" and probe["worst_interval"]
+        assert probe["observed_s"] == probe["duration_s"] == DURATIONS["probe"]
+        assert probe["receiver_mbps"] > 0 and result["highest_clean_probe_mbps"] == 10
+    else:
+        assert result["highest_clean_probe_mbps"] is None
+    trial = trials[-1]
+    assert 0 < trial["observed_s"] < trial["duration_s"] == DURATIONS[phase]
     assert trial["worst_interval"] and trial["worst_interval"]["receiver_mbps"] > 0
     # The supervisor stops iPerf3 before sending halt. Its counterpart can see
     # the helper exit first and report incomplete evidence instead of a halt.
@@ -76,8 +89,9 @@ def check_stop(result, requested):
     else:
         assert result["outcome"] in ("cancelled", "inconclusive")
     assert result["profile_verdict"] == "inconclusive"
-    assert result["highest_clean_probe_mbps"] is result["highest_clean_mbps"] is None
+    assert result["highest_clean_mbps"] is None and not result["ceiling_reached_cleanly"]
     assert result["confirmed_payload_mbps"] is result["recommended_mbps"] is None
+    assert result["headroom_percent"] is None
 
 
 def main(side, directory):
@@ -92,7 +106,9 @@ def main(side, directory):
     peer = side == "avpeer"
     other = "avclient" if peer else "avpeer"
     failures = []
-    for i, (operator, location) in enumerate(product((None, *HOSTS), ("encoder", "decoder"))):
+    stops = [(None, None), *product(DURATIONS, HOSTS)]
+    cases = product(stops, ("encoder", "decoder"))
+    for i, ((phase, operator), location) in enumerate(cases):
         link = live.Link(HOSTS[side], HOSTS[other], 5201 + i, 5212 + i)
         opposite = "decoder" if location == "encoder" else "encoder"
         local = opposite if peer else location
@@ -100,7 +116,7 @@ def main(side, directory):
         if not operator:
             print(side, live.preview_live(settings, link, peer=peer), flush=True)
         assert settings.rates() == [10]
-        case = f"{location}-{operator}" if operator else location
+        case = f"{location}-{operator}-{phase}" if operator else location
         ticket = directory / case
         stamp = ticket.with_suffix(".stop")
 
@@ -119,7 +135,7 @@ def main(side, directory):
         cancel = Event()
         opts = dict(approved=True, cancel=cancel, progress=lambda _: None)
         if operator == side:
-            opts["progress"] = stop_after_feedback(cancel, mark)
+            opts["progress"] = stop_after_feedback(cancel, mark, phase)
         if peer:
             result = live.run_peer(settings, link, engine, invite=invite, **opts)
         else:
@@ -128,15 +144,26 @@ def main(side, directory):
         assert result["measurement"]["supervised_by"] == receiver
         assert result["settings"]["local"] == location
         if operator:
-            # The two network namespaces share a monotonic clock. Both sides
-            # must return before the rest of the probe can run to completion.
+            # A failed or borderline probe cannot silently skip a confirmation Stop.
+            assert stamp.is_file(), f"{case} did not reach two {phase} receiver updates"
+            # The two network namespaces share a monotonic clock.
             elapsed = time.monotonic() - float(stamp.read_text())
             assert 0 <= elapsed < 2
             assert cancel.is_set() == (operator == side)
             assert not process.children(recursive=True)
             assert not process.net_connections(kind="inet")
-            check_stop(result, operator == side)
-            print(side, case, result["outcome"], f"Stop in {elapsed:.3f} s", flush=True)
+            check_stop(result, operator == side, phase)
+            if phase == "confirm":
+                probe = directory / f"{side}-{case}.probe.json"
+                probe.write_text(json.dumps(result["trials"][0]))
+            observed = result["trials"][-1]["observed_s"]
+            print(
+                side,
+                case,
+                result["outcome"],
+                f"Stop in {elapsed:.3f} s, received {observed:.3f}/{DURATIONS[phase]} s",
+                flush=True,
+            )
             (directory / f"{side}-{case}.stopped").write_text(result["outcome"])
             continue
         print(side, location, result["outcome"], json.dumps(result["trials"]), flush=True)
