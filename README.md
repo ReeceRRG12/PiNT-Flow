@@ -145,3 +145,5 @@ Issues are public. Omit client and network identifiers, credentials, other secre
 ### Security vulnerabilities
 
 [Report a suspected vulnerability privately on GitHub](https://github.com/ReeceRRG12/PiNT-Flow/security/advisories/new). Keep the details out of public issues.
+
+[Buy me a PiNT](https://ko-fi.com/pinetworktools)
