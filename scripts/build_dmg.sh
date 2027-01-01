@@ -9,6 +9,7 @@ image="$PWD/dist/PiNT-Flow-$version-macOS-arm64.dmg"
 [ ! -e "$image" ] || { echo "Move the existing DMG before rebuilding." >&2; exit 1; }
 codesign --verify --deep --strict "dist/$app"
 lipo "dist/$app/Contents/MacOS/PiNT Flow" -verify_arch arm64
+mkdir -p build
 work=$(mktemp -d "$PWD/build/dmg.XXXXXX")
 stage="$work/stage"
 mount="$work/mounted"
@@ -21,7 +22,19 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$stage" "$mount"
-ditto --noextattr --norsrc "dist/$app" "$stage/$app"
+case "${1:-}" in
+    --signed)
+        xcrun stapler validate "dist/$app"
+        ditto "dist/$app" "$stage/$app"
+        signing='The app is Developer ID signed and notarised by Apple.'
+        ;;
+    '')
+        ditto --noextattr --norsrc "dist/$app" "$stage/$app"
+        signing='The app is ad hoc signed. It has no Developer ID signature
+or notarisation. Follow your organisation’s policy if macOS blocks it.'
+        ;;
+    *) exit 2 ;;
+esac
 ln -s /Applications "$stage/Applications"
 cp LICENSE THIRD_PARTY.md "$stage/"
 cat > "$stage/Read me.txt" <<EOF
@@ -29,8 +42,7 @@ PiNT Flow $version | Apple Silicon
 
 Requires macOS $minimum or later.
 Drag PiNT Flow to Applications and eject the disk image.
-The app is ad hoc signed. It has no Developer ID signature
-or notarisation. Follow your organisation's policy if macOS blocks it.
+$signing
 
 PiNT Flow TCP/1 is the default engine. Use Run simulation in Client
 for the fixed example. No network performance is measured.
@@ -60,7 +72,12 @@ for name in GPL-3.0 LGPL-3.0 Python PyObjC VERSIONS; do
     test -s "$mount/$app/Contents/Resources/licences/$name.txt"
 done
 cat "$mount/$app/Contents/Resources/licences/VERSIONS.txt"
-python scripts/check_bundled_engine.py "$engine"
+# The protected signer must never execute candidate code.
+if [ "${1:-}" = --signed ]; then
+    cmp "dist/$app/Contents/Frameworks/engine/iperf3" "$engine"
+else
+    python scripts/check_bundled_engine.py "$engine"
+fi
 hdiutil detach "$mount"
 attached=false
 mv "$work/package.dmg" "$image"

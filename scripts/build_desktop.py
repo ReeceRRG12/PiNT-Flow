@@ -157,6 +157,7 @@ if __name__ == "__main__":
         plist = bundle / "Contents" / "Info.plist"
         info = plistlib.loads(plist.read_bytes())
         info["CFBundleShortVersionString"] = VERSION
+        info["CFBundleVersion"] = VERSION
         qt = bundle / "Contents/Frameworks/PySide6/Qt/lib/QtCore.framework/Versions/A/QtCore"
         build_iperf.check_target(qt)
         info["LSMinimumSystemVersion"] = build_iperf.MACOS

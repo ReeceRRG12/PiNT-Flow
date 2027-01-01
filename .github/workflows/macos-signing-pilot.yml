@@ -1,0 +1,102 @@
+name: Protected Flow macOS signing
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Full reviewed main commit for the Apple Silicon DMG
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flow-macos-signing
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'ReeceRRG12/PiNT-Flow' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor == 'ReeceRRG12' && github.triggering_actor == 'ReeceRRG12' &&
+      github.run_attempt == '1' && inputs.release_sha == github.sha
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Build and test on a disposable Mac without signing credentials
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          python -m pip install '.[desktop,test,build]'
+          python -m pip check
+          python scripts/check_offline.py
+          python scripts/build_desktop.py
+          python scripts/check_macos_startup.py
+          python scripts/check_bundled_engine.py 'dist/PiNT Flow.app/Contents/Frameworks/engine/iperf3'
+          ditto -c -k --sequesterRsrc --keepParent 'dist/PiNT Flow.app' candidate.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-candidate-arm64
+          path: candidate.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: >-
+      github.repository == 'ReeceRRG12/PiNT-Flow' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor == 'ReeceRRG12' && github.triggering_actor == 'ReeceRRG12' &&
+      github.run_attempt == '1' && inputs.release_sha == github.sha
+    runs-on: macos-26
+    environment: flow-macos-signing
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-candidate-arm64
+          path: input
+      - name: Inspect candidate without credentials
+        run: |
+          ditto -x -k input/candidate.zip dist
+          git diff --quiet HEAD --
+          /usr/bin/python3 -I -B scripts/macos_pilot.py inspect
+      - name: Confirm main has not moved during review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Sign, notarize and seal
+        env:
+          REVIEWED_SHA: ${{ inputs.release_sha }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          PILOT_ARCHIVE_PASSWORD: ${{ secrets.PILOT_ARCHIVE_PASSWORD }}
+        run: /usr/bin/python3 -I -B scripts/macos_pilot.py sign
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Check signed startup after credential cleanup
+        run: |
+          python -m pip install --only-binary=:all: 'psutil>=6,<8'
+          python scripts/check_macos_startup.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: encrypted-flow-arm64-${{ github.run_id }}
+          path: private-pilot.dmg
+          if-no-files-found: error
+          retention-days: 1

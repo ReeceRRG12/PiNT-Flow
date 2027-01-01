@@ -121,3 +121,89 @@ def test_udp_counter_fix_refuses_unreviewed_source(monkeypatch):
 
     with pytest.raises(ValueError, match="Review the UDP interval fix"):
         build_iperf.udp_interval_fix(b"unreviewed upstream revision")
+
+
+def test_signed_dmg_matches_updater(monkeypatch, tmp_path):
+    """Exercise the release path with inert Apple tools, no keychain or launch."""
+    import json
+    import plistlib
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from flow.releases import parse_release
+    from scripts import macos_pilot as pilot
+
+    monkeypatch.chdir(tmp_path)
+    Path("flow").mkdir()
+    Path("flow/brand.py").write_bytes((ROOT / "flow/brand.py").read_bytes())
+    app = pilot.APP
+    app.mkdir(parents=True)
+    helper = app / "Contents/Frameworks/engine/iperf3"
+    name = f"PiNT-Flow-{VERSION}-macOS-arm64.dmg"
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        if args == ("sh", "scripts/build_dmg.sh", "--signed"):
+            (app.parent / name).touch()
+        if args[:3] == ("xcrun", "notarytool", "submit"):
+            return '{"status":"Accepted","id":"simulated"}'
+        if args[:2] == ("hdiutil", "create"):
+            assert "AES-256" in args and "-stdinpass" in args
+            args[-1].touch()
+        if args[:2] == ("hdiutil", "isencrypted"):
+            return plistlib.dumps({"encrypted": True, "passphrase-count": 1}).decode()
+        return ""
+
+    monkeypatch.setattr(pilot, "run", fake)
+    monkeypatch.setattr(pilot, "identity", lambda *_: nullcontext(("--sign", "test")))
+    monkeypatch.setattr(pilot, "verify", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pilot, "check_app", lambda _: {})
+    env = dict.fromkeys(pilot.KEYS, "simulation" * 3)
+    env.update(
+        APPLE_TEAM_ID="9B85V7LF9V",
+        GITHUB_EVENT_NAME="workflow_dispatch",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_REPOSITORY="ReeceRRG12/PiNT-Flow",
+        GITHUB_ACTOR="ReeceRRG12",
+        GITHUB_TRIGGERING_ACTOR="ReeceRRG12",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_SHA="0" * 40,
+        REVIEWED_SHA="0" * 40,
+        RUNNER_ENVIRONMENT="github-hosted",
+    )
+    system = SimpleNamespace(
+        environ=env, getenv=env.get, umask=lambda _: None, readlink=lambda _: "/Applications"
+    )
+    monkeypatch.setattr(pilot, "os", system)
+    monkeypatch.setattr(pilot, "inventory", lambda _: (VERSION, [helper, app]))
+    monkeypatch.setattr(
+        pilot, "tempfile", SimpleNamespace(TemporaryDirectory=lambda: nullcontext(tmp_path))
+    )
+    pilot.main("sign")
+    assert not set(env).intersection(pilot.KEYS)
+    dmg = tmp_path / "assets" / name
+    assert [c[-1] for c in calls if c[:2] == ("codesign", "--sign")] == [helper, app, dmg]
+    assert [c[-1] for c in calls if c[:3] == ("xcrun", "stapler", "staple")] == [app, dmg]
+    url = f"https://github.com/ReeceRRG12/PiNT-Flow/releases/download/v{VERSION}/{dmg.name}"
+    asset = dict(
+        name=dmg.name,
+        state="uploaded",
+        size=1,
+        digest="sha256:" + "a" * 64,
+        browser_download_url=url,
+    )
+    payload = dict(tag_name=f"v{VERSION}", draft=False, prerelease=False, assets=[asset])
+    assert parse_release(json.dumps(payload), "darwin", "arm64", installed="0.7.7").url == url
+
+
+def test_macos_signing_fails_closed(monkeypatch):
+    from scripts import macos_pilot as pilot
+
+    monkeypatch.setattr(pilot.os, "environ", {"GITHUB_EVENT_NAME": "push"})
+    monkeypatch.setattr(pilot.os, "umask", lambda _: None)
+    with pytest.raises(SystemExit, match="Hosted dispatch only"):
+        pilot.main("sign")
+    monkeypatch.setattr(pilot, "run", lambda *_: '{"status":"Invalid"}')
+    with pytest.raises(SystemExit, match="Notarization incomplete"):
+        pilot.notarize("submission.zip", pilot.APP, dict.fromkeys(pilot.KEYS, "fixture"))

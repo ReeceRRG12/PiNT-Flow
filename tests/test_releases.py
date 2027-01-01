@@ -74,6 +74,8 @@ def test_stable_release_for_running_build(system, cpu, index):
         "0.7.3",
         "0.7.4",
         "0.7.5",
+        "0.7.6",
+        "0.7.7",
         VERSION,
     ],
 )
